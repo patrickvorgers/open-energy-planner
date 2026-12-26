@@ -155,6 +155,41 @@ With the sensor configured, open the relevant device under **Settings > Applianc
 
 If the available PV and battery power cannot cover demand, or fixed PV output cannot be used or curtailed, the plan can be infeasible. OEP keeps the zero grid limits and reports the failure.
 
+### Monthly peak target
+
+Set an optional **Monthly peak target (kW)** under **Connection and household**.
+Leave it empty to keep ordinary planning. The target applies to average grid
+import within one complete quarter. The planner calculates the measured peak
+from the grid import sensors configured in Home Assistant Energy when fine
+quarter boundary measurements are available. This automatic import requires a
+paired Home Assistant connection. Hourly estimates are excluded.
+The import scans each quarter once. If a quarter is missing when scanned,
+the app leaves it out for that month. The available maximum can therefore be
+lower than the meter's actual monthly peak.
+
+Optionally select a **Monthly peak sensor**, in W or kW, that reports the
+highest quarter-hour import of the current month and resets at the next
+month. Its reading takes the place of the calculated peak. The highest
+saved value is retained for the meter and month through restarts. If a
+write fails, the app logs the failure and retries when the next report
+arrives. If no current-month readings are available, the configured
+target remains in use.
+
+Open **Planning → Grid exchange comparison** and inspect the **Monthly peak
+limit** line. Use its tooltip or open **Monthly peak details** within
+the graph for the measured and planned values. The line starts at the
+configured target or higher measured peak,
+steps up when a quarter is planned above it, and starts again from the
+configured target in the next month. Planned peaks remain forecasts. Only
+measured values raise the starting limit of future plans. An 11 kW on/off
+charger still charges at its configured vehicle power when active. The
+planner looks for the least excess above the limit after meeting device
+needs and physical limits. Peak search uses at most two seconds and at most
+one fifth of the remaining solver time. A difficult case can keep the best
+peak found and continue planning. Select **Seen** in Notifications to
+acknowledge a warning.
+A partially elapsed first quarter is estimated over its remaining time.
+
 ### Allow grid feed-in
 
 **Allow grid feed-in** is on by default. Turn it off and save to forbid planned export for the whole installation. This stores **Maximum grid export** as **0 kW**. Existing installations already configured with a zero export limit show the option off. The same limit applies to both the cost and consumption optimization goals.

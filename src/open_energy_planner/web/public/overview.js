@@ -793,6 +793,7 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
         return balanceNotes(bar, axisTime);
     }
     if (!items.length || ["forecast-chart", "reference-chart", "self-consumption-chart"].includes(id)) return "";
+    if (id === "energy-chart") return monthlyPeakTooltip(items);
     if (id === "price-chart") return dailyPriceNotes(
         Number.isFinite(priceHoverTime) ? priceHoverTime : items[0].parsed.x
     );
@@ -1111,6 +1112,7 @@ function overviewDataset(entry, index, id, unit) {
         yAxisID: entry.axis || "y",
         unit: entry.unit || unit,
         tooltipGroup: entry.tooltipGroup,
+        peakMonths: entry.peakMonths,
         calibration: entry.calibration,
         deviceState: entry.deviceState,
         ...style,
@@ -1621,8 +1623,70 @@ function gridExchangeSeries(plan, comparison = null, baseline = null) {
     const series = [{name: $("optimizer-heading").textContent, legendId: "optimizer", points: ems}];
     if (reference.length) series.push({name: $("self-consumption-heading").textContent, legendId: "self-consumption", points: reference, color: palette[2]});
     if (bareReference.length) series.push({name: $("reference-heading").textContent, legendId: "without-battery", points: bareReference, color: palette[1]});
+    renderMonthlyPeakDetails(plan.monthly_peaks || []);
+    const peak = monthlyPeakSeries(plan.monthly_peaks);
+    if (peak) series.push(peak);
     return series;
 }
+
+/** Draw the conditional peak ceiling as a step line across the original forecast. */
+function monthlyPeakSeries(months) {
+    if (!months?.length || !inspectSteps.length) return null;
+    const points = [], end = inspectSteps.at(-1).end, start = inspectSteps[0].start;
+    for (const month of months) for (const [at, kw] of month.limit_changes) {
+        const time = Math.max(start, Date.parse(at));
+        if (points.length) points.push([time, points.at(-1)[1]]);
+        points.push([time, kw * 1000]);
+    }
+    points.push([end, points.at(-1)[1]]);
+    return {name: message("Monthly peak limit"), legendId: "monthly-peak", points,
+        color: "#99530c", borderDash: [6, 4], peakMonths: months};
+}
+
+/** Explain the applicable month and distinguish the expected peak from measured evidence. */
+function monthlyPeakTooltip(items) {
+    const {chart: instance, parsed: {x: time}} = items[0];
+    const threshold = instance.data.datasets.find((dataset, index) => dataset.peakMonths && instance.isDatasetVisible(index));
+    if (!threshold) return [];
+    const row = threshold.peakMonths.findLast(month => Date.parse(month.limit_changes[0][0]) <= time);
+    return row ? monthlyPeakLabels(row) : [];
+}
+
+/** Keep the chart tooltip and its accessible text presentation consistent. */
+function monthlyPeakLabels(row) {
+    const kw = value => value == null ? message("Unavailable") : number(value) + " kW";
+    return [
+        message("Peak target") + ": " + kw(row.target_kw),
+        message("Measured peak") + ": " + kw(row.measured_kw),
+        message("Planned peak") + ": " + kw(row.planned_kw),
+        ...monthlyPeakExplanations(row),
+    ];
+}
+
+/** Present the available months as readable text inside the grid exchange chart. */
+function renderMonthlyPeakDetails(months) {
+    const details = $("monthly-peak-details");
+    details.hidden = !months.length;
+    const elements = months.map(row => {
+        const description = document.createElement("p");
+        const month = when(row.month + "-01T00:00:00Z", {month: "long", year: "numeric"}, "UTC");
+        description.textContent = [month, ...monthlyPeakLabels(row)].join(": ");
+        return description;
+    });
+    $("monthly-peak-detail-values").replaceChildren(...elements);
+}
+
+/** Explain which measured or planned condition changed the monthly limit. */
+function monthlyPeakExplanations(row) {
+    const descriptions = [
+        [row.effective_kw > row.target_kw, "This month already has a higher measured peak. Planning can use that headroom."],
+        [row.partial_quarter, "The planned peak for the current quarter uses its remaining time."],
+        [row.exceeds_target && row.ev_sessions.length, "The planned peak exceeds the limit while EV charging is scheduled. Review the departure time and charge target."],
+        [row.exceeds_target && !row.ev_sessions.length, "The planned peak exceeds the limit after meeting device needs and connection limits."],
+    ];
+    return descriptions.filter(([visible]) => visible).map(([, text]) => message(text));
+}
+
 /** Display each independently supplied reference chart and its original issue together. */
 function renderComparisonCharts({withoutBattery, selfConsumption}, plan, samePlan) {
     for (const [chartId, entry, issueId] of [["reference-chart", withoutBattery, "reference-issue"], ["self-consumption-chart", selfConsumption, "self-consumption-issue"]]) {
@@ -1736,6 +1800,7 @@ function resetPlanSelection(id) {
     clearLinkedInspection();
     clearBatteryPlan();
     clearSelectedPlanCharts(clearPrices);
+    renderMonthlyPeakDetails([]);
     resetSelectedPlanDetails(id);
 }
 

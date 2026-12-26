@@ -49,6 +49,30 @@ def test_quarter_thinning_keeps_first_plan_and_active_plan_without_changing_shar
     assert plans.list_plans(before="thinning-18")[0]["plan_id"] == "thinning-15"
 
 
+def test_thinning_keeps_peak_warning_plan_until_seen(settlement):
+    """The notification link keeps its original plan available across archive thinning."""
+    _runtime, _store, docs, _engine, plans = settlement
+    original = plans.get_plan("original-plan")
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
+    for index in range(3):
+        generated = now - timedelta(days=2) + timedelta(minutes=index)
+        plans.state["plan"] = {
+            **deepcopy(original),
+            "plan_id": f"peak-retention-{index}",
+            "generated_at": generated.isoformat(),
+        }
+        plans.save()
+    plans.state["monthly_peak_notice"] = {"plan_id": "peak-retention-1"}
+    plans.save()
+    thin(docs, now, "Europe/Amsterdam")
+    assert plans.get_plan("peak-retention-1") is not None
+
+    plans.state.pop("monthly_peak_notice")
+    plans.save()
+    thin(docs, now, "Europe/Amsterdam")
+    assert plans.get_plan("peak-retention-1") is None
+
+
 def test_last_day_retains_every_plan_and_old_days_keep_local_calendar_anchors(settlement):
     """Recent ad-hoc publications survive while old plans retain separate HA calendar-day anchors."""
     _runtime, _store, docs, _engine, plans = settlement

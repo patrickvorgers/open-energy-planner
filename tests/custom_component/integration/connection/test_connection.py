@@ -562,6 +562,7 @@ def test_missing_history_requests_preserve_failure_episodes():
     peer = SimpleNamespace(
         forecast_history_bridge=object(),
         settlement_bridge=object(),
+        monthly_peak_bridge=object(),
         history_failures={
             forecast: (0, True, "TimeoutError"),
             settlement: (0, True, "TimeoutError"),

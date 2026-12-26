@@ -88,6 +88,7 @@ from .optimization.strategy_api import register as register_strategy
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
 from .runtime.connection_check import register_connection_check
+from .runtime.diagnostics.monthly_peak_notice import next_peak_notice, register_peak_notice
 from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
@@ -493,6 +494,7 @@ def _restore_live_configuration(live, installation, repository):
 
 def _register_archive_lifecycle(app, repository, lock, save_state):
     """Register the durability worker before any task that uses the archive."""
+    register_peak_notice(app, app[NOTIFICATIONS], repository, lock, save_state)
 
     async def archive_lifecycle(_app):
         """Flush background revocations and close last, after planning/source writers have drained."""
@@ -870,6 +872,13 @@ async def _publish_candidate(
         repository.state["plan"] = document
         try:
             cancellation = await complete_write(appliances.accept_plan, document)
+            notice = next_peak_notice(
+                repository.state.get("monthly_peak_notice"),
+                repository.state.get("monthly_peak_seen", ()),
+                document,
+            )
+            if notice is not None:
+                repository.state["monthly_peak_notice"] = notice
             await save_state()
             if cancellation is not None:
                 raise cancellation
@@ -1275,10 +1284,21 @@ def _register_ingress(app, ingress_peer, solve_capture):
     )
 
 
+def _authorized_recorder_peer(request):
+    """Use the confirmed pairing to authorize the optional Recorder evidence."""
+    from .home_assistant.routes import PEER_AUTHORIZATION
+    from .pairing import PAIRING_KEY
+
+    pairing = request.app.get(PAIRING_KEY)
+    return bool(pairing and pairing.authorized(request.headers.get(PEER_AUTHORIZATION, "")))
+
+
 def _register_local_pairing(app, *, directory, token, instance_id, discovery_options):
     """Expose local pairing and enable discovery when the caller supplied options."""
+    from .home_assistant.routes import RECORDER_PEER_AUTH
     from .pairing import Pairing, register_pairing
 
+    app[RECORDER_PEER_AUTH] = _authorized_recorder_peer
     pairing = Pairing(directory, instance_id)
     register_pairing(app, pairing)
     if discovery_options is not None:

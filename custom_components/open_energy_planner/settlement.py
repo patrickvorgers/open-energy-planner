@@ -71,7 +71,9 @@ def _settlement_entities(bindings, imports, exports, start):
     return entities
 
 
-def _recorder_endpoints(hass, entities, start, end):
+def _recorder_endpoints(
+    hass, entities, start, end, *, periods=(("5minute", STATISTIC_SECONDS), ("hour", HOUR_SECONDS))
+):
     """Read normalized sums and states through bounded batches for each supported interval."""
     metadata = {}
     for batch in channel_batches(entities):
@@ -82,7 +84,7 @@ def _recorder_endpoints(hass, entities, start, end):
         if entity_item in metadata and usable_recorder_energy_sum(metadata[entity_item])
     }
     datasets = []
-    for period, seconds in (("5minute", STATISTIC_SECONDS), ("hour", HOUR_SECONDS)):
+    for period, seconds in periods:
         rows = {}
         for batch in channel_batches(usable):
             rows.update(

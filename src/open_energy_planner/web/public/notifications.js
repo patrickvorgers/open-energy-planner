@@ -6,6 +6,7 @@ import {connectEvents, observeEvents} from "./events.js";
 
 const NOTIFICATION_READ_TIMEOUT_MILLISECONDS = 5000;
 const GRID_PHASE_NOTICE = "grid_phase_settings";
+const MONTHLY_PEAK_NOTICE = "monthly_peak_exceeded";
 const PHASE_ACKNOWLEDGEMENT_EVENT = "oep-phase-settings-seen";
 let banner, metadata = {}, controller, generation = 0, focusedReadGeneration = 0, lastDocument, lastSignature, token = "";
 let center, popup, notificationButton, notificationCount, centerItems, centerWarning, centerSignature, hostFrame;
@@ -85,7 +86,7 @@ function bindContentNotifications(main) {
     banner.hidden = true;
     main.prepend(banner);
     document.addEventListener(PHASE_ACKNOWLEDGEMENT_EVENT, event => {
-        if (typeof event.detail?.complete === "function") event.detail.complete(acknowledgePhaseSettings());
+        if (typeof event.detail?.complete === "function") event.detail.complete(acknowledgeNotice(event.detail.code, event.detail.key));
     });
     observeEvents(message => {
         if (message.reset || message.events?.some(event => event.topic === "notifications")) refreshNotifications();
@@ -366,18 +367,18 @@ function renderPageNotice(notice) {
 }
 
 /** Acknowledge the phase migration through the content page's own authenticated session. */
-function acknowledgeFromWorkspace() {
+function acknowledgeFromWorkspace(notice) {
     const frame = document.getElementById("workspace-content");
     let result;
     frame?.contentDocument?.dispatchEvent(new CustomEvent(PHASE_ACKNOWLEDGEMENT_EVENT, {
-        detail: {complete: request => { result = request; }},
+        detail: {code: notice.code, key: notice.key, complete: request => { result = request; }},
     }));
     return result ?? Promise.reject(new Error("Notification session unavailable"));
 }
 
 /** Show the source-owned acknowledgement on the existing notification item. */
 function appendPhaseAcknowledgement(parent, notice) {
-    if (notice.code !== GRID_PHASE_NOTICE || notice.stale) return;
+    if (![GRID_PHASE_NOTICE, MONTHLY_PEAK_NOTICE].includes(notice.code) || notice.stale) return;
     const button = document.createElement("button"), status = document.createElement("p");
     button.type = "button";
     button.className = "secondary";
@@ -388,7 +389,7 @@ function appendPhaseAcknowledgement(parent, notice) {
         status.textContent = "";
         try {
             await (document.body.classList.contains("workspace-shell")
-                ? acknowledgeFromWorkspace() : acknowledgePhaseSettings());
+                ? acknowledgeFromWorkspace(notice) : acknowledgeNotice(notice.code, notice.key));
         } catch {
             status.textContent = translate("Acknowledgement could not be saved. Try again.");
             button.disabled = false;
@@ -398,16 +399,19 @@ function appendPhaseAcknowledgement(parent, notice) {
 }
 
 /** Persist the acknowledgement before refreshing the shared bell and recovery panel. */
-async function acknowledgePhaseSettings() {
+async function acknowledgeNotice(code, key) {
     const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-    const response = await fetch(new URL("v1/setup/phase-settings-seen", base), {
+    const endpoint = code === MONTHLY_PEAK_NOTICE
+        ? "v1/notifications/monthly-peak-seen?" + new URLSearchParams({key})
+        : "v1/setup/phase-settings-seen";
+    const response = await fetch(new URL(endpoint, base), {
         method: "POST",
         headers: token ? {Authorization: `Bearer ${token}`} : {},
         cache: "no-store",
         redirect: "error",
         signal: AbortSignal.timeout(NOTIFICATION_READ_TIMEOUT_MILLISECONDS),
     });
-    if (!response.ok) throw new Error("Phase settings acknowledgement failed");
+    if (!response.ok) throw new Error("Notification acknowledgement failed");
     await refreshNotifications();
 }
 

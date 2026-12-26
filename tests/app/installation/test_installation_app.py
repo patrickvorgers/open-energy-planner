@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from custom_components.open_energy_planner.protocol import Plan as WirePlan
 from open_energy_planner.app import create_app
+from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.installation import api as installation_api
 from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.model import (
@@ -66,7 +67,7 @@ def installation(count=0):
     }
 
 
-async def observe(session, url, configuration, *, unavailable=None):
+async def observe(session, url, configuration, *, unavailable=None, peak_w=0, peer=False):
     """Forward normalized sensor readings for exactly the selected generation, or one explicit source fault."""
     now = datetime.now(UTC).isoformat()
     readings, issues = [], []
@@ -80,7 +81,9 @@ async def observe(session, url, configuration, *, unavailable=None):
                 {
                     "key": binding["key"],
                     "entity_id": binding["entity_id"],
-                    "value": 50 if binding["quantity"] == "soc" else 0,
+                    "value": {"grid.monthly_peak": peak_w}.get(
+                        binding["key"], 50 if binding["quantity"] == "soc" else 0
+                    ),
                     "unit": "%" if binding["quantity"] == "soc" else "W",
                     "observed_at": now,
                     "reported_at": now,
@@ -95,7 +98,15 @@ async def observe(session, url, configuration, *, unavailable=None):
         "issues": issues,
         "location": asdict(SITE),
     }
-    async with session.post(url + "/v1/observations", json=body) as response:
+    headers = (
+        {
+            "X-OEP-View": "commands",
+            **{header: BUILD_INFO[field] or "" for field, header in HEADER_FIELDS.items()},
+        }
+        if peer
+        else {}
+    )
+    async with session.post(url + "/v1/observations", json=body, headers=headers) as response:
         assert response.status == 200, await response.text()
         return await response.json()
 
@@ -168,6 +179,62 @@ def test_healthy_calibration_write_failure_still_rejects_capture(tmp_path, monke
                 )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fail_write", [False, True])
+def test_monthly_peak_ingress_keeps_receipt_independent_of_calibration(
+    tmp_path, monkeypatch, fail_write
+):
+    """A real peer capture durably stores the peak, or still accepts live data if its write fails."""
+    from aiohttp.test_utils import TestServer
+
+    from open_energy_planner.installation.storage import InstallationStore, sources
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+
+    physical = {
+        **installation(int(fail_write)),
+        "monthly_peak_target_kw": 5,
+        "monthly_peak_entity": "sensor.p1_monthly_peak",
+    }
+    if fail_write:
+        physical["batteries"][0]["calibration_enabled"] = True
+    settings = parse_installation(physical)
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        InstallationStore(SqlDocuments(repository.engine, "installation")).save(settings)
+
+    if fail_write:
+        write = SqlDocuments.write
+
+        def reject_peak_only(self, name, value):
+            """Reject only the optional write and leave calibration and other state usable."""
+            if name == "measured-monthly-peak.json":
+                raise OSError("Synthetic monthly peak storage error")
+            return write(self, name, value)
+
+        monkeypatch.setattr(SqlDocuments, "write", reject_peak_only)
+
+    async def scenario():
+        """Receive a confirmed HA receipt even after the optional sensor disappears."""
+        async with (
+            TestServer(create_app(tmp_path, TOKEN, source="home_assistant")) as server,
+            ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
+        ):
+            configuration = asdict(sources(settings))
+            url = str(server.make_url("")).rstrip("/")
+            receipt = await observe(session, url, configuration, peak_w=5800, peer=True)
+            assert receipt["accepted"] is True
+            receipt = await observe(
+                session, url, configuration, unavailable="grid.monthly_peak", peer=True
+            )
+            assert receipt["accepted"] is True
+
+    asyncio.run(scenario())
+    with closing(SqlPlanRepository(tmp_path)) as reopened:
+        documents = SqlDocuments(reopened.engine, "installation")
+        if fail_write:
+            assert not documents.exists("measured-monthly-peak.json")
+        else:
+            assert documents.read("measured-monthly-peak.json")["peak_kw"] == 5.8
 
 
 def test_calibration_observation_completes_off_loop_without_forecasts(tmp_path, monkeypatch):

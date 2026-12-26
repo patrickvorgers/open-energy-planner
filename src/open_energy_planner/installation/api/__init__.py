@@ -156,6 +156,9 @@ def _validate_links(candidate, solar):
 
 def register(request):
     """Register bounded compare-and-set settings without provider access or physical control."""
+    from .monthly_peak import register_peak_history
+
+    register_peak_history(request)
     app = request.app
     store = request.store
     solar = request.solar

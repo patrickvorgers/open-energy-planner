@@ -27,6 +27,7 @@ FAILURE_LOG_INTERVAL_SECONDS = 300
 OPTIONAL_HISTORY_OPERATIONS = {
     ("POST", FORECAST_HISTORY_PATH),
     ("POST", "/v1/settlement"),
+    ("POST", "/v1/ha/monthly-peak"),
 }
 _LOGGER = logging.getLogger(__name__)
 
