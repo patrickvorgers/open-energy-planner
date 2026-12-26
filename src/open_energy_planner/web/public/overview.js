@@ -1663,17 +1663,20 @@ function monthlyPeakLabels(row) {
     ];
 }
 
+/** Present the available months as readable text inside the grid exchange chart. */
 function renderMonthlyPeakDetails(months) {
     const details = $("monthly-peak-details");
     details.hidden = !months.length;
     const elements = months.map(row => {
         const description = document.createElement("p");
-        description.textContent = [row.month, ...monthlyPeakLabels(row)].join(" · ");
+        const month = when(row.month + "-01T00:00:00Z", {month: "long", year: "numeric"}, "UTC");
+        description.textContent = [month, ...monthlyPeakLabels(row)].join(": ");
         return description;
     });
     $("monthly-peak-detail-values").replaceChildren(...elements);
 }
 
+/** Explain which measured or planned condition changed the monthly limit. */
 function monthlyPeakExplanations(row) {
     const descriptions = [
         [row.effective_kw > row.target_kw, "This month already has a higher measured peak. Planning can use that headroom."],
@@ -1797,6 +1800,7 @@ function resetPlanSelection(id) {
     clearLinkedInspection();
     clearBatteryPlan();
     clearSelectedPlanCharts(clearPrices);
+    renderMonthlyPeakDetails([]);
     resetSelectedPlanDetails(id);
 }
 

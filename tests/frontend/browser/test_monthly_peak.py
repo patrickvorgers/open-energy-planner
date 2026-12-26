@@ -81,7 +81,9 @@ def test_monthly_peak_plan_and_seen_action(app_page):
     details = peak.locator("#monthly-peak-details summary")
     details.focus()
     details.press("Enter")
-    expect(peak.locator("#monthly-peak-detail-values")).to_contain_text("Planned peak: 11 kW")
+    expect(peak.locator("#monthly-peak-detail-values")).to_contain_text(
+        "October 2026: Peak target: 5 kW: Measured peak: 4 kW: Planned peak: 11 kW"
+    )
     details.press("Enter")
     peak.screenshot(path=f"results/ci/monthly-peak-plan-{page.viewport_size['width']}.png")
     page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
@@ -92,6 +94,13 @@ def test_monthly_peak_plan_and_seen_action(app_page):
     expect(warning).to_be_hidden()
     assert seen == ["POST"]
     expect(peak.locator(".planning-series").filter(has_text="Monthly peak limit")).to_be_visible()
+
+    selector = page.locator("#plan-version")
+    selector.evaluate("element => element.add(new Option('Unavailable plan', 'missing-plan'))")
+    page.route("**/v1/plans/missing-plan/comparison?view=plan", lambda route: route.abort())
+    selector.select_option("missing-plan")
+    expect(peak.locator("#monthly-peak-details")).to_be_hidden()
+    expect(peak.locator("#monthly-peak-detail-values")).to_be_empty()
 
 
 def test_monthly_peak_setting_saves_and_reopens_optional_goal(app_page):

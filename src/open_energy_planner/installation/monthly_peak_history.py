@@ -4,11 +4,15 @@ import logging
 from math import isfinite
 from zoneinfo import ZoneInfo
 
+from open_energy_planner.core.units import SECONDS_PER_DAY, SECONDS_PER_MINUTE
+
 from .monthly_peak import QUARTER_HOURS, QUARTER_SECONDS, local_month
 
 _LOGGER = logging.getLogger(__name__)
 
-MAX_QUARTERS = 96
+MAX_QUARTERS = SECONDS_PER_DAY // QUARTER_SECONDS
+RECORDER_DELAY_SECONDS = 5 * SECONDS_PER_MINUTE
+MAX_QUARTER_IMPORT_KWH = 1_000_000
 DOCUMENT = "recorded-monthly-peak.json"
 
 
@@ -69,7 +73,9 @@ class RecordedMonthlyPeak:
         first = int(local.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp())
         saved_start = self._matching(identity).get("until")
         start = saved_start if type(saved_start) is int and saved_start >= first else first
-        complete = (int(now.timestamp()) - 300) // QUARTER_SECONDS * QUARTER_SECONDS
+        complete = (
+            (int(now.timestamp()) - RECORDER_DELAY_SECONDS) // QUARTER_SECONDS * QUARTER_SECONDS
+        )
         end = min(complete, start + MAX_QUARTERS * QUARTER_SECONDS)
         if end <= start:
             return None
@@ -104,6 +110,10 @@ class RecordedMonthlyPeak:
 
 def _quarter_kw(value):
     """Convert measured grid import to average power at a complete quarter boundary."""
-    if type(value) not in (int, float) or not isfinite(value) or not 0 <= value <= 1_000_000:
+    if (
+        type(value) not in (int, float)
+        or not isfinite(value)
+        or not 0 <= value <= MAX_QUARTER_IMPORT_KWH
+    ):
         raise ValueError("Invalid grid import energy")
     return value / QUARTER_HOURS
