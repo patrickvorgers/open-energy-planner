@@ -2,7 +2,7 @@ import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
-import {SaveBar} from "./save-bar.js";
+import {guardNavigation, SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
 import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
@@ -1362,11 +1362,25 @@ async function loadConnectionCheck() {
     }
 }
 $("run-connection-check").addEventListener("click", loadConnectionCheck);
+window.addEventListener("hashchange", event => {
+    if (!installationReady || location.hash !== "#connection-check") return;
+    if (guardNavigation(() => {
+        history.replaceState(history.state, "", event.newURL);
+        location.reload();
+    })) {
+        history.replaceState(history.state, "", event.oldURL);
+        return;
+    }
+    showStep(-1);
+});
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (step !== -1 && location.hash === "#connection-check") {
+        history.replaceState(history.state, "", location.pathname + location.search);
+    }
     if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
@@ -2084,6 +2098,7 @@ async function previewWizard() {
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
+    const changedInstallation = config.installation?.version !== result.installation.version;
     config.demand = result.demand;
     config.inverter_names = result.inverter_names;
     inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
@@ -2093,7 +2108,10 @@ function acceptSavedInstallation(result) {
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
     pendingSolarSources = [];
     installationBaseline = JSON.stringify(installationValues());
-    return translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length)
+    const confirmation = changedInstallation
+        ? translate("Installation saved. Refreshing Home Assistant measurements before recalculating.")
+        : translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length);
+    return confirmation
         + (result.warnings.length ? " " + translate("Fixed PV may exceed the configured export limit. Check the Home Assistant notification.") : "");
 }
 

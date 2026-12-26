@@ -225,7 +225,7 @@ def register(request):
                 await persist(
                     store.save,
                     candidate,
-                    lambda _value: live.install_configuration(measurement),
+                    lambda _value: live.install_configuration(measurement, installation_saved=True),
                     contract_input=True,
                 )
         return await snapshot(request)

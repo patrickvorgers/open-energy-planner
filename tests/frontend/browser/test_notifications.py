@@ -17,7 +17,13 @@ from open_energy_planner.runtime.diagnostics.planning_notifications import (
 )
 from open_energy_planner.synthetic import capture
 from tests.app.notifications.support import measurement_evidence, notification_document
-from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    discover,
+    installation_area,
+    open_primary_navigation,
+    sign_in,
+)
 
 
 def _text_line_count(locator):
@@ -223,6 +229,71 @@ def test_release_mismatch_explains_how_to_refresh_marketplace(app_page):
     expect(link).to_have_attribute("href", url + "/setup#planning-notifications")
     width = page.viewport_size["width"]
     popup.screenshot(path=f"results/ci/release-mismatch-marketplace-{width}.png")
+
+
+@pytest.mark.parametrize("app_site", ["calibration_overdue_hold"], indirect=True)
+@pytest.mark.parametrize("workspace", [False, True])
+def test_installation_report_delay_links_to_connection_check(app_page, workspace):
+    """Open the connection area from the post-save warning on desktop and mobile."""
+    from open_energy_planner.home_assistant.notifications import _installation_report_notice
+    from open_energy_planner.notifications.model import Notification
+
+    page, url = app_page
+    discover(page, url)
+    sign_in(page)
+    notice = Notification(
+        "planning:waiting_for_measurements",
+        "waiting_for_measurements",
+        _installation_report_notice(timedelta(seconds=31)),
+    )
+    page.route(
+        "**/v1/notifications",
+        lambda route: route.fulfill(json={"notifications": [notice.document("planning")]}),
+    )
+    page.goto(url + ("/workspace?page=%2Fsetup" if workspace else "/setup"))
+    content = page.frame_locator("#workspace-content") if workspace else page
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    popup = page.get_by_role("dialog", name="Notifications", exact=True)
+    link = popup.get_by_role(
+        "link", name="Home Assistant has not confirmed the updated measurements"
+    )
+    destination = "/setup?embedded=1" if workspace else "/setup"
+    expect(link).to_have_attribute("href", url + destination + "#connection-check")
+    expect(popup).to_contain_text("Your installation settings are saved")
+    expect(popup).to_contain_text(
+        "Planning retries automatically. If this message persists, the connection check can help."
+    )
+    if not workspace:
+        popup.screenshot(
+            path=f"results/ci/installation-report-delay-{page.viewport_size['width']}.png"
+        )
+    link.click()
+    check = content.get_by_role("heading", name="Home Assistant connection check")
+    expect(check).to_be_visible()
+    installation_area(content, 2)
+    expect(check).to_be_hidden()
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    link.click()
+    expect(check).to_be_visible()
+    installation_area(content, 0)
+    original_import = content.locator("#import").input_value()
+    content.get_by_role("button", name="Edit installation", exact=True).click()
+    draft = content.get_by_label("Maximum grid import (kW)", exact=True)
+    draft.fill("6" if original_import != "6" else "7")
+    draft_value = draft.input_value()
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    link.click()
+    confirmation = content.get_by_role("alertdialog", name="Leave without saving?")
+    confirmation.get_by_role("button", name="Cancel", exact=True).click()
+    expect(draft).to_have_value(draft_value)
+    expect(check).to_be_hidden()
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    link.click()
+    confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
+    expect(check).to_be_visible()
+    installation_area(content, 0)
+    expect(content.locator("#import")).to_have_value(original_import)
+    expect(content.get_by_role("button", name="Edit installation", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["measurement_ingress"], indirect=True)

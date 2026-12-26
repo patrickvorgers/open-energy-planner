@@ -726,6 +726,10 @@ def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
     toggle.uncheck()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Refreshing Home Assistant measurements before recalculating."
+    )
+    page.screenshot(path=str(screenshots / f"saved-refresh-{page.viewport_size['width']}.png"))
     disabled = read_settings(page, url)["installation"]["batteries"][0]
     assert disabled["calibration_enabled"] is False
     assert disabled["calibration_interval_days"] == 180
