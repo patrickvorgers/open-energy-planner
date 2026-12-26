@@ -1121,7 +1121,15 @@ def _register_configuration_endpoints(
     )
     _register_installation_and_solar(
         InstallationApiRequest(
-            app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
+            app,
+            installation,
+            solar,
+            live,
+            lock,
+            persist_then_install,
+            snapshot,
+            setup_catalogue,
+            _authorized_recorder_peer,
         )
     )
     return setup_catalogue
@@ -1282,6 +1290,15 @@ def _register_ingress(app, ingress_peer, solve_capture):
     register_solver_capture(
         app, solve_capture, administrator=administrator, mark_command_free=mark_command_free
     )
+
+
+def _authorized_recorder_peer(request):
+    """Use the confirmed pairing to authorize the optional Recorder evidence."""
+    from .home_assistant.routes import PEER_AUTHORIZATION
+    from .pairing import PAIRING_KEY
+
+    pairing = request.app.get(PAIRING_KEY)
+    return bool(pairing and pairing.authorized(request.headers.get(PEER_AUTHORIZATION, "")))
 
 
 def _register_local_pairing(app, *, directory, token, instance_id, discovery_options):
@@ -1848,6 +1865,7 @@ def create_app(
         setup_catalogue=setup_catalogue,
         synthetic_batteries=synthetic_batteries,
         planner=planner,
+        authorized_recorder_peer=_authorized_recorder_peer,
     )
     register_lifecycle(app, RELEASE, source)
     return app

@@ -21,7 +21,6 @@ from open_energy_planner.home_assistant.observation_wire import (
 from open_energy_planner.home_assistant.source_choices import configured_sources
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings as installation_warnings
-from open_energy_planner.installation.api.monthly_peak import authorized_recorder_peer
 from open_energy_planner.installation.storage import document as installation_document
 from open_energy_planner.runtime.diagnostics.http import phase, timed_lock, timed_thread
 from open_energy_planner.solar.basis import forecast_usable as solar_usable
@@ -168,6 +167,7 @@ def create_snapshot_handler(
     setup_catalogue,
     synthetic_batteries,
     planner,
+    authorized_recorder_peer,
 ):
     """Bind the snapshot to app-owned services and return its shared request handler.
 

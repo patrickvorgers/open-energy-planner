@@ -132,6 +132,7 @@ class InstallationApiRequest:
     persist: object
     snapshot: object
     membership: object
+    authorized_recorder_peer: object
 
 
 def _validate_links(candidate, solar):
