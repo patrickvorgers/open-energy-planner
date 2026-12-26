@@ -172,7 +172,6 @@ for (const list of document.querySelectorAll('.contract-help [role="tablist"]'))
 function addPriceRuleDates(box, inputs, value, previous) {
     const dates = fieldGroup(box, "Effective dates");
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
-    inputs.name = field(dates, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
     inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), message("The whole rule starts at 00:00 in {0}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.", timezone));
@@ -201,6 +200,7 @@ function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
     const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
+    inputs.name = field(box, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
     addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
