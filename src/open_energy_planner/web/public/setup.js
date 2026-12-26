@@ -35,6 +35,10 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
 onBrowserSignOut(() => {
     token = "";
     sessionAuthenticated = false;
+    ++configurationGeneration;
+    ++strategyRequestVersion;
+    clearTimeout(discoveryTimer);
+    clearTimeout(strategyRetryTimer);
 });
 const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
@@ -1750,11 +1754,12 @@ async function load(refresh = false, discard = false, signal) {
     if (generation !== configurationGeneration) return;
     if (nextConfig.mode !== "home_assistant")
         throw new Error("Installation setup requires Home Assistant mode.");
+    await refreshInstallationPreferences(refresh, discard, signal);
+    if (generation !== configurationGeneration) return;
     config = nextConfig;
     inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
     loadGeneratedSolarNames(config.inverter_names);
     installationReady = false;
-    await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
 }

@@ -211,9 +211,18 @@ def set_session_cookie(response, request, token, *, revoked, changes):
         and trust_allowed(request)
         and SESSION_REVOCATION_BLOCK_ALL not in revoked
     )
+    if trusted:
+        # Keep logout authoritative even when a trusted sign-in response is still in transit.
+        identity = trusted_session_identity(
+            request.cookies.get(SESSION_COOKIE, ""), token, revoked=revoked, allow_expired=True
+        )
+        _write_session_cookie(
+            response, request, token, trusted=True, session_id=identity[0] if identity else None
+        )
+        return
     if _revoke_trusted_cookie(request, token, revoked, changes.save_revocations):
         changes.generation += 1
-    _write_session_cookie(response, request, token, trusted=trusted)
+    _write_session_cookie(response, request, token, trusted=False)
 
 
 def renew_session_cookie(response, request, token, *, now=None, revoked=None):

@@ -259,12 +259,14 @@ browser storage.
 
 Without **Trust this browser**, `oep_session` is a browser-session cookie with
 no Max-Age or Expires and a 64-character HMAC derived from the administration
-token. With the explicit opt-in on HTTPS or a loopback host, the app encrypts a random session
-identity and Unix expiry with Fernet using a dedicated key derived from the
-administration token. The cookie has Max-Age 400 days and is
-renewed on authenticated use while preserving its session identity. An explicit
-sign-in creates a new identity and revokes the previous trusted one. Invalid,
-tampered, expired or signed-out session identities are rejected. Replacing the
+token. With the explicit opt-in on HTTPS or a loopback host, the app encrypts a
+random session identity and Unix expiry with Fernet using a dedicated key
+derived from the administration token. The cookie has Max-Age 400 days and is
+renewed on authenticated use. Trusted sign-in with a valid installation token
+preserves the identity of a recognized, unrevoked trusted cookie. This lets
+sign-out revoke the identity even when a replacement cookie is in transit.
+Without such a cookie, trusted sign-in creates a new server-generated identity.
+Invalid, tampered, expired or signed-out cookies cannot authenticate requests. Replacing the
 administration token invalidates every trusted cookie because the encryption
 key depends on the current token. The token form binds its browser-session and
 optional trust decision to a same-origin `POST /setup/sign-in` before the page
@@ -278,7 +280,10 @@ Standalone cookie-authenticated writes keep the existing same-origin Origin
 check. `POST /setup/sign-out` requires the same Origin and clears the cookie
 before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
 session identity so an overlapping response cannot restore a renewed cookie.
-The private revocation list is persisted in app state across restarts.
+The private revocation list is persisted in app state across restarts. A
+point-in-time restore can roll that list back. Follow the
+[standalone restore procedure](../users/install.md#restoring-standalone-app-data)
+to preserve revocations that happened after the backup.
 Same-origin views clear their in-memory installation token before attempting a
 reload, using a broadcast channel if writing to browser storage fails. An
 editor kept open with an unsaved draft can sign in again without reloading it.

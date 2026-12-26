@@ -208,40 +208,67 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     asyncio.run(scenario())
 
 
-def test_explicit_browser_sign_in_rotates_existing_trusted_identity(tmp_path):
-    """Issue a server-generated identity and retire the earlier signed browser cookie."""
+def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path):
+    """Sign-out with the earlier cookie revokes a replacement already issued by the server."""
 
     async def scenario():
+        application = create_app(tmp_path, TEST_TOKEN)
+        issued = asyncio.Event()
+        deliver = asyncio.Event()
+
+        @web.middleware
+        async def hold_sign_in(request, handler):
+            response = await handler(request)
+            if request.path == "/setup/sign-in":
+                issued.set()
+                await deliver.wait()
+            return response
+
+        application.middlewares.insert(0, hold_sign_in)
         old_cookie = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, time.time() + 60)
-        async with TestClient(
-            TestServer(create_app(tmp_path, TEST_TOKEN)), cookie_jar=DummyCookieJar()
-        ) as client:
-            response = await client.post(
+        async with TestClient(TestServer(application), cookie_jar=DummyCookieJar()) as client:
+            origin = str(client.make_url("/").origin())
+            old_headers = {"Origin": origin, "Cookie": f"{SESSION_COOKIE}={old_cookie}"}
+            async with asyncio.TaskGroup() as requests:
+                login = requests.create_task(
+                    client.post(
+                        "/setup/sign-in",
+                        headers={
+                            **old_headers,
+                            "Authorization": f"Bearer {TEST_TOKEN}",
+                            TRUST_REQUEST_HEADER: "1",
+                        },
+                    )
+                )
+                try:
+                    await asyncio.wait_for(issued.wait(), timeout=5)
+                    signed_out = await client.post(
+                        "/setup/sign-out", headers=old_headers, allow_redirects=False
+                    )
+                    assert signed_out.status == 303
+                finally:
+                    deliver.set()
+            late_response = login.result()
+            assert late_response.status == 204
+            replacement = late_response.cookies[SESSION_COOKIE]
+            assert replacement.value != old_cookie
+            assert replacement["max-age"] == str(MAX_AGE_SECONDS)
+            for value in (old_cookie, replacement.value):
+                cookie_headers = {"Cookie": f"{SESSION_COOKIE}={value}"}
+                assert (await client.get("/v1/readiness", headers=cookie_headers)).status == 401
+            fresh = await client.post(
                 "/setup/sign-in",
                 headers={
-                    "Origin": str(client.make_url("/").origin()),
+                    **old_headers,
                     "Authorization": f"Bearer {TEST_TOKEN}",
                     TRUST_REQUEST_HEADER: "1",
-                    "Cookie": f"{SESSION_COOKIE}={old_cookie}",
                 },
             )
-            assert response.status == 204
-            cookie = response.cookies[SESSION_COOKIE]
-            new_identity, _ = trusted_session_identity(cookie.value, TEST_TOKEN)
-            assert new_identity != SESSION_ID
-            assert cookie["max-age"] == str(MAX_AGE_SECONDS)
-            old = await client.get(
-                "/v1/readiness", headers={"Cookie": f"{SESSION_COOKIE}={old_cookie}"}
+            assert fresh.status == 204
+            fresh_identity, _ = trusted_session_identity(
+                fresh.cookies[SESSION_COOKIE].value, TEST_TOKEN
             )
-            assert old.status == 401
-            active = await client.get(
-                "/v1/readiness", headers={"Cookie": f"{SESSION_COOKIE}={cookie.value}"}
-            )
-            assert active.status == 200
-            renewed_identity, _ = trusted_session_identity(
-                active.cookies[SESSION_COOKIE].value, TEST_TOKEN
-            )
-            assert renewed_identity == new_identity
+            assert fresh_identity != SESSION_ID
 
     asyncio.run(scenario())
 

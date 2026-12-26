@@ -65,7 +65,9 @@ not released. After release, use a bootstrap backup consistent with the released
 target. Never restore pre-migration connection settings that reactivate the source
 and hide newer target writes. If necessary, recover the target first and perform
 a reverse migration. Do not delete a destination that may hold post-release data.
-Do not publish journals or URLs in support logs.
+Do not publish journals or URLs in support logs. Preserve newer browser session
+revocations when restoring standalone app data. See
+[restoring standalone app data](../users/install.md#restoring-standalone-app-data).
 
 For a Home Assistant app, enable optional `recover_storage` in the app's
 configuration and start the app. This applies only to an unreleased migration.

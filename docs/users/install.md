@@ -277,6 +277,19 @@ This route uses the manual connection form instead of automatic Supervisor
 pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)
 describes the local discovery and pairing flow for standalone containers.
 
+### Restoring standalone app data
+
+If you use **Trust this browser**, stop OEP before restoring an older app-data
+backup. Preserve the latest `browser-session-revocations.json` from the same
+installation and place it in the restored app data directory before restarting.
+A backup predating a sign-out may otherwise make the old cookie valid again.
+
+If the latest revocations are unavailable, move the restored
+`administration-token` out of the app data directory while OEP is stopped. Keep
+that file private. At startup OEP generates a fresh token and invalidates all
+prior browser sessions. Retrieve the new token as in step 4, update the
+**Local API token** in your Home Assistant integration, and sign in again.
+
 ## Configure your first plan
 
 Check **Settings > Dashboards > Energy** in Home Assistant first. OEP reuses
