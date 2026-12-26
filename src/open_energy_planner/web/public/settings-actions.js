@@ -70,7 +70,10 @@ function openBrowserSession(authorization, trusted) {
         method: "POST", headers, cache: "no-store", mode: "same-origin", redirect: "error",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)]),
     }).finally(() => {
-        if (browserLoginController === controller) browserLoginController = undefined;
+        if (browserLoginController === controller) {
+            browserLoginController = undefined;
+            browserSessionExchange = undefined;
+        }
     });
     return browserSessionExchange;
 }

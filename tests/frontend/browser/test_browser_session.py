@@ -81,6 +81,28 @@ def test_failed_browser_cookie_exchange_prevents_token_only_login(app_page):
     assert _session_cookie(page, url)["expires"] == -1
 
 
+def test_overview_refresh_uses_cookie_after_failed_sign_in_in_this_tab(app_page):
+    """A later overview refresh can use the cookie issued to another tab."""
+    page, url = app_page
+    page.goto(url + "/overview")
+    page.route("**/setup/sign-in", lambda route: route.fulfill(status=503))
+    form = page.locator("#overview-connect")
+    form.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    form.get_by_role("button", name="Connect", exact=True).click()
+    status = page.locator("#overview-status")
+    expect(status).to_contain_text("503")
+
+    other_tab = page.context.new_page()
+    other_tab.goto(url + "/setup")
+    other_tab.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    other_tab.get_by_role("button", name="Connect", exact=True).click()
+    expect(other_tab.locator("#installation-shell")).to_be_visible()
+    other_tab.close()
+
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(status).to_have_text("Connected")
+
+
 def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_page):
     """Checking trust persists the session across browser restarts until sign-out clears it."""
     page, url = app_page
