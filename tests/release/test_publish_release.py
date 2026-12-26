@@ -55,6 +55,7 @@ def release_cli(tmp_path, monkeypatch):
         "publication_failure": None,
         "events": [],
         "tag": "v1.2.3",
+        "title": "Open Energy Planner v1.2.3",
     }
 
     def output(arguments, **kwargs):
@@ -67,13 +68,14 @@ def release_cli(tmp_path, monkeypatch):
             "view",
             state["tag"],
             "--json",
-            "assets,isDraft,isPrerelease",
+            "assets,isDraft,isPrerelease,name",
         ]
         return json.dumps(
             {
                 "assets": [{"name": name} for name in state["assets"]],
                 "isDraft": state["is_draft"],
                 "isPrerelease": state["is_prerelease"],
+                "name": state["title"],
             }
         )
 
@@ -97,12 +99,16 @@ def release_cli(tmp_path, monkeypatch):
                 if name != state["missing_staged_asset"]:
                     (directory / name).write_bytes(state["assets"][name])
         elif arguments[:3] == ["gh", "release", "edit"]:
-            assert arguments == ["gh", "release", "edit", state["tag"], "--draft=false"]
-            state["events"].append("publish-release")
+            expected = ["gh", "release", "edit", state["tag"], "--title", "Open Energy Planner"]
+            if state["is_draft"]:
+                expected.append("--draft=false")
+            assert arguments == expected
+            state["events"].append("publish-release" if state["is_draft"] else "repair-title")
             if state["publication_failure"] == "before":
                 raise subprocess.CalledProcessError(1, arguments)
             if state["publication_failure"] != "ignored":
                 state["is_draft"] = False
+                state["title"] = arguments[arguments.index("--title") + 1]
             if state["publication_failure"] == "after":
                 raise subprocess.CalledProcessError(1, arguments)
         else:
@@ -151,6 +157,7 @@ def test_retry_before_any_upload_uses_successful_quality_attempt(release_cli, mo
     }.items():
         monkeypatch.setenv(name, value)
     runpy.run_path(publish_release.__file__, run_name="__main__")
+    assert state["title"] == "Open Energy Planner"
     assert state["downloads"] == ["installation-bundle-amd64-1"]
     assert json.loads(state["assets"]["release-manifest.json"])["build"] == "42.1"
 
@@ -342,6 +349,22 @@ def test_final_release_publication_retry_preserves_original_assets(release_cli, 
     assert len(state["uploads"]) == 4
     assert state["is_draft"] is False
     assert state["events"].count("publish-release") == (2 if failure == "before" else 1)
+
+
+def test_retry_repairs_public_title_without_republishing_or_replacing_assets(release_cli):
+    """A public release with the original assets may still need its title corrected."""
+    state, _ = release_cli
+    publish_release.publish("v1.2.3", "1001", "42", "1")
+    original_assets = dict(state["assets"])
+    state["title"] = "Open Energy Planner v1.2.3"
+
+    publish_release.publish("v1.2.3", "1001", "42", "2")
+
+    assert state["title"] == "Open Energy Planner"
+    assert state["assets"] == original_assets
+    assert len(state["uploads"]) == 4
+    assert state["events"].count("publish-release") == 1
+    assert state["events"][-1] == "repair-title"
 
 
 def test_missing_staged_asset_after_batch_download_stops_before_bundle_fetch(release_cli):

@@ -12,6 +12,7 @@ from script.release.publish_app_repository import publish_app_repository
 
 ARTIFACT_NAMES = ("open_energy_planner.zip", "ha-app-repository.tar.gz")
 ASSET_NAMES = ("release-manifest.json", "SHA256SUMS", *ARTIFACT_NAMES)
+RELEASE_TITLE = "Open Energy Planner"
 
 
 def _verify_tested_assets(bundle, expected, previous, existing):
@@ -33,10 +34,10 @@ def _verify_tested_assets(bundle, expected, previous, existing):
 
 
 def _release_status(tag):
-    """Read draft visibility, prerelease status and staged assets from GitHub."""
+    """Read release metadata and staged assets from GitHub."""
     return json.loads(
         subprocess.check_output(
-            ["gh", "release", "view", tag, "--json", "assets,isDraft,isPrerelease"], text=True
+            ["gh", "release", "view", tag, "--json", "assets,isDraft,isPrerelease,name"], text=True
         )
     )
 
@@ -102,11 +103,19 @@ def _upload_missing_assets(tag, bundle, existing):
             subprocess.run(["gh", "release", "upload", tag, str(bundle / name)], check=True)
 
 
-def _publish_draft(tag):
-    """Require GitHub to confirm that the verified draft became public."""
-    subprocess.run(["gh", "release", "edit", tag, "--draft=false"], check=True)
-    if _release_status(tag)["isDraft"]:
+def _publish_release(tag, release):
+    """Set the Marketplace-facing title on publication and recover a partially accepted edit."""
+    if not release["isDraft"] and release["name"] == RELEASE_TITLE:
+        return
+    command = ["gh", "release", "edit", tag, "--title", RELEASE_TITLE]
+    if release["isDraft"]:
+        command.append("--draft=false")
+    subprocess.run(command, check=True)
+    release = _release_status(tag)
+    if release["isDraft"]:
         raise ValueError("GitHub has not completed release publication")
+    if release["name"] != RELEASE_TITLE:
+        raise ValueError("GitHub release title differs from the publication title")
 
 
 def publish(tag, run_id, run_number, attempt):
@@ -141,8 +150,7 @@ def publish(tag, run_id, run_number, attempt):
         _upload_missing_assets(tag, bundle, existing)
         if not release["isPrerelease"]:
             publish_app_repository(bundle, os.environ["GH_REPO"])
-        if release["isDraft"]:
-            _publish_draft(tag)
+        _publish_release(tag, release)
 
 
 if __name__ == "__main__":
