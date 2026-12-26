@@ -1126,6 +1126,7 @@ export const dutch = {
     "Saved configuration loaded.": "Opgeslagen configuratie geladen.",
     "Saving changes…": "Wijzigingen opslaan…",
     "Saving installation…": "Installatie opslaan…",
+    "Signing out…": "Bezig met uitloggen…",
     "Select the cumulative AC solar production meter. Battery discharge must not be included.": "Kies de cumulatieve AC-zonneproductiemeter. Batterijontlading mag niet meetellen.",
     "Sensor": "Sensor",
     "Settings changed on the server. Reload before saving again.": "Instellingen zijn gewijzigd op de server. Laad opnieuw voordat je weer opslaat.",

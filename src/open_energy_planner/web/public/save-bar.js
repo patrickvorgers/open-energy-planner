@@ -50,6 +50,20 @@ export function allowUnloadAfterConsent(content = document) {
     content.dispatchEvent(new CustomEvent("oep-allow-unload"));
 }
 
+/** Lock the active draft editor while a confirmed sign-out request is pending. */
+export function lockSignOutNavigation(content = document) {
+    let locked = false;
+    content.dispatchEvent(new CustomEvent("oep-lock-for-signout", {
+        detail: {onLock: () => { locked = true; }},
+    }));
+    return locked;
+}
+
+/** Restore editor controls when a pending sign-out request fails. */
+export function releaseSignOutLock(content = document) {
+    content.dispatchEvent(new CustomEvent("oep-release-signout-lock"));
+}
+
 /** Ask the draft owner only before a link leaves the loaded app page. */
 function guardStandaloneLink(event) {
     const link = navigationLink(event);
@@ -114,6 +128,14 @@ export class SaveBar {
         document.addEventListener("oep-allow-unload", () => {
             this.allowUnload = true;
             setTimeout(() => { this.allowUnload = false; }, 0);
+        });
+        document.addEventListener("oep-lock-for-signout", event => {
+            if (this.busy) return;
+            this.begin(message("Signing out…"));
+            event.detail?.onLock?.();
+        });
+        document.addEventListener("oep-release-signout-lock", () => {
+            if (this.busy) this.end();
         });
         document.addEventListener("click", event => guardStandaloneLink(event));
     }

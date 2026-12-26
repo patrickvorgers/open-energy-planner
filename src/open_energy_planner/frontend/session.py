@@ -257,7 +257,12 @@ def sign_out_response(
             request.cookies.get(SESSION_COOKIE, ""), token, revoked=None
         )
         if identity is not None:
-            revoked[identity[0]] = identity[1]
+            retained = max(
+                identity[1],
+                _timestamp() + TRUSTED_SESSION_MAX_AGE_SECONDS,
+                revoked.get(identity[0], 0),
+            )
+            revoked[identity[0]] = retained
             if save_revocations is not None:
                 save_revocations()
     response = web.HTTPSeeOther(location="/")

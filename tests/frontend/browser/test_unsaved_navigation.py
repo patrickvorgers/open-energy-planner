@@ -248,6 +248,7 @@ def test_sign_out_confirms_draft_and_keeps_unload_guard_for_delayed_post(app_pag
             break
         page.wait_for_timeout(20)
     assert held
+    expect(capacity).to_be_disabled()
     assert any(cookie["name"] == "oep_session" for cookie in page.context.cookies(url))
     page.evaluate("setTimeout(() => location.reload(), 0)")
     for _ in range(100):

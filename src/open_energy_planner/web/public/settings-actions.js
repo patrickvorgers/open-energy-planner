@@ -1,5 +1,10 @@
 import {bindLanguageControl, localizePage, message} from "./app-language.js";
-import {allowUnloadAfterConsent, guardNavigation} from "./save-bar.js";
+import {
+    allowUnloadAfterConsent,
+    guardNavigation,
+    lockSignOutNavigation,
+    releaseSignOutLock,
+} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
@@ -312,6 +317,8 @@ export function bindSettingsActions() {
             const button = signOut.querySelector("button");
             const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
             button.disabled = true;
+            const contentDocument = navigationContentDocument();
+            const lockedEditor = lockSignOutNavigation(contentDocument);
             try {
                 const response = await fetch(new URL("setup/sign-out", base), {
                     method: "POST",
@@ -321,14 +328,16 @@ export function bindSettingsActions() {
                     redirect: "manual",
                 });
                 if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
+                    if (lockedEditor) releaseSignOutLock(contentDocument);
                     button.disabled = false;
                     return;
                 }
                 try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
                 catch { /* Storage can be unavailable in private or embedded contexts. */ }
-                allowUnloadAfterConsent(navigationContentDocument());
+                allowUnloadAfterConsent(contentDocument);
                 location.reload();
             } catch {
+                if (lockedEditor) releaseSignOutLock(contentDocument);
                 button.disabled = false;
             }
         };

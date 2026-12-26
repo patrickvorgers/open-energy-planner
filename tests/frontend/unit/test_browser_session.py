@@ -269,3 +269,29 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             assert (await client.get("/v1/notifications")).status == 401
 
     asyncio.run(scenario())
+
+
+def test_sign_out_revocation_covers_latest_renewal_window(tmp_path):
+    """Sign-out retains its session identity through the latest possible renewal expiry."""
+    now = int(time.time())
+    short = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 30)
+
+    async def scenario():
+        """Sign out a short-lived trusted cookie and verify the retained invalidation window."""
+        app = create_app(tmp_path, TEST_TOKEN)
+        async with TestClient(TestServer(app)) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            signed_out = await client.post(
+                "/setup/sign-out",
+                headers={"Origin": origin, "Cookie": f"{SESSION_COOKIE}={short}"},
+                allow_redirects=False,
+            )
+            assert signed_out.status == 303
+        retained = app["session_revocations"][SESSION_ID]
+        assert retained >= now + MAX_AGE_SECONDS - 5
+        later = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
+        assert (
+            trusted_session_expiry(later, TEST_TOKEN, now + 31, app["session_revocations"]) is None
+        )
+
+    asyncio.run(scenario())
