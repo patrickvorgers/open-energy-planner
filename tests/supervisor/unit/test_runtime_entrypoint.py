@@ -11,10 +11,12 @@ from open_energy_planner.runtime import entrypoint
 def test_public_help_describes_market_area(monkeypatch, capsys):
     """The public command describes the unchanged market-area argument using the product term."""
     monkeypatch.setattr(sys, "argv", ["open_energy_planner.app", "--help"])
+    monkeypatch.setenv("COLUMNS", "60")
     with pytest.raises(SystemExit) as result:
         app.main()
     assert result.value.code == 0
-    assert "Enable price inputs for this market area, e.g. NL" in capsys.readouterr().out
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Enable price inputs for this market area, e.g. NL" in output
 
 
 @pytest.mark.parametrize("mode", ["none", "token", "socket"])
