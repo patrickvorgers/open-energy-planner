@@ -616,6 +616,7 @@ export const dutch = {
     "Forecast availability": "Beschikbaarheid van voorspellingen",
     "Collecting price source status.": "Status van prijsbronnen verzamelen.",
     "Wizard actions": "Wizardacties",
+    "Select a step or use Back and Continue at the bottom of the page.": "Selecteer een stap of gebruik Terug en Doorgaan onderaan de pagina.",
     "Back": "Terug",
     "Continue": "Doorgaan",
     "Your installation": "Je installatie",

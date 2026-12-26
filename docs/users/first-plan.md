@@ -25,6 +25,10 @@ Only a Docker or standalone deployment uses the
 
 Open **Settings > Installation**. An incomplete installation opens the five-stage wizard. An existing complete installation opens saved summaries instead. Choose **Edit installation** only for the values you need to change.
 
+Select a step at the top or use **Back** and **Continue** at the bottom of the page.
+Selecting a step that is not available yet advances to the next step once the
+current one is valid.
+
 The **Home Assistant** stage reuses the sources you already selected in **Home Assistant Settings > Dashboards > Energy**. Check the detected grid import/export channels, each solar source and each battery. Review current readings and the available household history. If setup is blocked, select **Open Home Assistant Energy settings** and follow the instructions for each affected source. When opened inside Home Assistant 2026.12 or later, **Edit battery** opens that battery's settings. Otherwise edit the battery under **Home battery storage**. Save in Home Assistant, then return to the wizard and select **Refresh Home Assistant data**.
 
 Solar and batteries are optional. A source can be detected before its readings or history are ready. [Before you start](before-you-start.md#prepare-home-assistant-energy) explains energy counters, power directions and avoiding overlapping meters.

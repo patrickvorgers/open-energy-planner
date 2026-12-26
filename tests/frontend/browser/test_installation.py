@@ -2298,6 +2298,117 @@ def test_failed_installation_refresh_keeps_existing_fields_editable(app_page):
     expect(page.get_by_role("button", name="Save installation", exact=True)).to_be_enabled()
 
 
+def test_wizard_step_buttons_advance_without_skipping_validation(app_page):
+    """Step buttons open visited stages and advance through new stages in order."""
+    page, url = app_page
+    discover(page, url)
+    sign_in(page)
+    steps = page.get_by_role("list", name="Installation setup")
+    current = steps.locator("[aria-current=step]")
+    review = steps.get_by_role("button", name="Review", exact=True)
+    expect(steps).to_have_attribute(
+        "title", "Select a step or use Back and Continue at the bottom of the page."
+    )
+
+    review.click()
+    expect(current).to_have_text("Connection")
+    importing = page.get_by_label("Maximum grid import (kW)", exact=True)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
+    page.get_by_label("Maximum grid export (kW)", exact=True).fill("4")
+    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
+    importing.fill("")
+    review.click()
+    expect(current).to_have_text("Connection")
+    expect(importing).to_be_focused()
+
+    importing.fill("5")
+    review.press("Enter")
+    expect(current).to_have_text("Solar")
+    review.click()
+    expect(current).to_have_text("Battery")
+    with page.expect_response("**/v1/setup/preview") as preview:
+        review.click()
+    assert preview.value.ok
+    expect(current).to_have_text("Review")
+
+    steps.get_by_role("button", name="Connection", exact=True).click()
+    importing.fill("")
+    review.click()
+    expect(current).to_have_text("Connection")
+    importing.fill("5")
+    preview_path = "**/v1/setup/preview"
+    held = []
+    page.route(preview_path, held.append)
+    with page.expect_request(preview_path):
+        review.click()
+    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("4500")
+    previous = held[0].fetch()
+    assert previous.ok
+    held[0].fulfill(response=previous)
+    wait_for_product_reads(page)
+    expect(current).to_have_text("Connection")
+    page.unroute(preview_path)
+
+    with page.expect_response(preview_path) as preview:
+        review.click()
+    assert preview.value.ok
+    expect(current).to_have_text("Review")
+    expect(page.locator("#review")).to_contain_text("4500 kWh")
+    expect(page.locator("#save")).to_be_enabled()
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=f"results/ci/wizard-step-navigation-{page.viewport_size['width']}.png")
+
+
+def test_wizard_step_buttons_revisit_diagram_steps_and_confirm_changed_battery(app_page):
+    """The diagram marks a stage visited and a changed hybrid connection needs confirmation."""
+    page, url = app_page
+    discover(page, url, devices=True)
+    connect(page)
+    grid(page)
+    for index, name in enumerate(("roof", "shed")):
+        _configure_shared_solar_inverter(page, index, name, index == 0, "3")
+        source = page.locator("#solar-rows > fieldset").nth(index)
+        source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+
+    steps = page.get_by_role("list", name="Installation setup")
+    current = steps.locator("[aria-current=step]")
+    connection = steps.get_by_role("button", name="Connection", exact=True)
+    battery = steps.get_by_role("button", name="Battery", exact=True)
+    review = steps.get_by_role("button", name="Review", exact=True)
+    connection.click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    diagram.locator("""button[data-diagram-device^='["battery",0,']""").click()
+    expect(current).to_have_text("Battery")
+    connection.click()
+    battery.click()
+    expect(current).to_have_text("Battery")
+
+    for index in range(2):
+        page.locator("#installation-battery").select_option(str(index))
+        editor = page.locator("#battery-rows > fieldset").nth(index)
+        editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+        editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
+    page.locator("#installation-battery").select_option("0")
+    link = page.get_by_role("group", name="Battery", exact=True).get_by_label("Solar connection")
+    link.select_option("roof")
+    review.click()
+    expect(current).to_have_text("Review")
+
+    steps.get_by_role("button", name="Solar", exact=True).click()
+    page.locator("#installation-solar").select_option("0")
+    page.get_by_role(
+        "checkbox", name="Hybrid inverter with battery connection", exact=True
+    ).uncheck()
+    review.click()
+    expect(current).to_have_text("Battery")
+    expect(link).to_have_value("standalone")
+    with page.expect_response("**/v1/setup/preview") as preview:
+        review.click()
+    assert preview.value.ok
+    expect(current).to_have_text("Review")
+
+
 def test_installation_design_first_run_review_and_readonly_maintenance(app_page):
     """A grid-only first run saves at review. Maintenance Edit/Cancel never persists an abandoned limit."""
     page, url = app_page
