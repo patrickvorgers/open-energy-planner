@@ -198,7 +198,7 @@ function recoveryTarget(notice) {
     try { target = new URL(notice.action_path.replace(/^\//, ""), base); } catch { return null; }
     if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return null;
     if (new URL(location.href).searchParams.get("embedded") === "1" || document.body.classList.contains("workspace-shell")) target.searchParams.set("embedded", "1");
-    target.hash = "planning-notifications";
+    if (!target.hash) target.hash = "planning-notifications";
     return target;
 }
 

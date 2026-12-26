@@ -173,11 +173,16 @@ class Solver:
 
 
 @asynccontextmanager
-async def running_app(path, future=None, solver=None):
+async def running_app(path, future=None, solver=None, *, price_factory=None):
     """Run an authenticated isolated live app over real local HTTP and always clean up its runner."""
     runner = web.AppRunner(
         create_app(
-            path, TOKEN, source="home_assistant", basis_source=future, solver=solver or Solver()
+            path,
+            TOKEN,
+            source="home_assistant",
+            basis_source=future,
+            solver=solver or Solver(),
+            price_factory=price_factory,
         )
     )
     await runner.setup()
@@ -896,6 +901,162 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
             assert battery["initial_kwh"] == 0.25
             await send(session, url, config, soc=25)
             assert solver.attempts == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("sensor_fault", [False, True])
+def test_installation_save_replans_once_from_current_measurements(
+    tmp_path, monkeypatch, sensor_fault
+):
+    """Announce synchronization and recalculate off schedule only after usable current inputs."""
+    from open_energy_planner.live_inputs import LiveInputs
+    from open_energy_planner.prices.service import PriceService
+    from open_energy_planner.prices.storage.adapters.store import PriceStore
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from tests.app.contract.support.settings import settings
+    from tests.app.contract.test_contract_prices import price_series
+
+    original_init = LiveInputs.__init__
+    instances = []
+
+    def observe_init(live, *args, **kwargs):
+        """Retain the live clock seam for deterministic notification aging."""
+        original_init(live, *args, **kwargs)
+        instances.append(live)
+
+    async def hold_schedule(_live, _boundary, _sleep):
+        """Ensure no periodic tick can trigger the tested second calculation."""
+        await asyncio.Future()
+
+    monkeypatch.setattr(LiveInputs, "__init__", observe_init)
+    monkeypatch.setattr(LiveInputs, "_wait_until", hold_schedule)
+
+    class GridBasis:
+        """Supply independent current forecast and price fixtures for one grid meter."""
+
+        available = True
+
+        def current(self, config, now, **_context):
+            """Keep the plan basis published only while the fixture provider is available."""
+            return basis(config, now=now, battery=False) if self.available else None
+
+    @asynccontextmanager
+    async def prices(engine):
+        """Supply fresh cached prices for a complete planning horizon."""
+        now = datetime.now(UTC)
+        start = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
+        series = price_series((0.2,) * 192)
+        offset = start - series.points[0].start
+        store = PriceStore(SqlDocuments(engine, "prices"))
+        store.save(
+            (
+                replace(
+                    series,
+                    received_at=now,
+                    issued_at=now,
+                    points=tuple(
+                        replace(point, start=point.start + offset, end=point.end + offset)
+                        for point in series.points
+                    ),
+                ),
+            )
+        )
+        yield PriceService("NL", None, None, store)
+
+    async def scenario():
+        """Save real settings, decline stale or incomplete evidence, and publish one new plan."""
+        future = GridBasis()
+        async with running_app(tmp_path, future, price_factory=prices) as (session, url):
+            async with session.put(url + "/v1/contracts", json=settings()) as response:
+                assert response.ok, await response.text()
+            physical = {
+                "grid_power_entity": "sensor.grid",
+                "import_limit_w": 5000,
+                "export_limit_w": 4000,
+            }
+            async with session.put(url + "/v1/installation", json=physical) as response:
+                assert response.ok, await response.text()
+                initial = await response.json()
+            old = replace(
+                configuration(battery=False), revision=initial["measurement_config"]["revision"]
+            )
+            async with session.post(
+                url + "/v1/observations", json=report_body(old, now=datetime.now(UTC))
+            ) as response:
+                assert response.ok, await response.text()
+            first = (await wait_ready(session, url))["plan"]
+            revision = initial["installation"]["configuration"]["version"]
+            async with session.put(
+                url + "/v1/installation",
+                json={**physical, "export_limit_w": 3500, "expected_version": revision},
+            ) as response:
+                assert response.ok, await response.text()
+                saved = await response.json()
+            assert saved["plan"] is None
+            current = replace(old, revision=saved["measurement_config"]["revision"])
+            assert current.revision != old.revision
+
+            async def waiting_notice():
+                """Read the real notification matching the active measurement wait."""
+                async with session.get(url + "/v1/notifications") as response:
+                    assert response.ok
+                    notices = (await response.json())["notifications"]
+                return next(
+                    notice for notice in notices if notice["code"] == "waiting_for_measurements"
+                )
+
+            notice = await waiting_notice()
+            assert notice["title"] == "Installation saved. Updating measurements"
+            live = instances[0]
+            clock = live.clock
+            live.clock = lambda: clock() + timedelta(seconds=31)
+            assert (await waiting_notice())["action_path"] == "/setup#connection-check"
+            live.clock = clock
+
+            async with session.post(
+                url + "/v1/observations",
+                headers={"X-OEP-View": "commands"},
+                json=report_body(old, now=datetime.now(UTC)),
+            ) as response:
+                assert response.status == 409
+            if sensor_fault:
+                await assert_sensor_blocker(session, url, current)
+            future.available = False
+            async with session.post(
+                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+            ) as response:
+                assert response.ok, await response.text()
+                assert (await response.json())["plan"] is None
+            future.available = True
+            async with session.post(
+                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+            ) as response:
+                assert response.ok, await response.text()
+            updated = (await wait_ready(session, url))["plan"]
+            assert updated["config_revision"] == current.revision
+            assert updated["plan_id"] != first["plan_id"]
+            assert live.installation_saved_at is None
+            async with session.post(
+                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+            ) as response:
+                assert response.ok, await response.text()
+            assert len(list_plans(tmp_path)) == 2
+
+    async def assert_sensor_blocker(session, url, current):
+        """A matching report with a missing reading names the source and still blocks planning."""
+        incomplete = report_body(current, now=datetime.now(UTC))
+        reading = incomplete["readings"].pop()
+        incomplete["issues"].append(
+            {"key": reading["key"], "entity_id": reading["entity_id"], "reason": "unavailable"}
+        )
+        async with session.post(url + "/v1/observations", json=incomplete) as response:
+            assert response.ok, await response.text()
+            assert (await response.json())["plan"] is None
+        async with session.get(url + "/v1/notifications") as response:
+            notices = (await response.json())["notifications"]
+        (problem,) = [row for row in notices if row["code"] == "required_measurement_unavailable"]
+        assert "sensor.grid" in problem["message"]
 
     asyncio.run(scenario())
 

@@ -40,6 +40,14 @@ prices, dated contract rules, demand forecast, PV forecast and measured storage
 states. Hardware control and physical safety remain in user-owned HA automations.
 For the setup sequence and visible controls, use the [user installation guide](../users/installation.md). This reference defines ownership and runtime contracts. It is not a declaration of a stable product release.
 
+A durable physical installation save publishes the new measurement revision
+through the existing Home Assistant plan-status watch. The integration reads
+its selected entities and sends a fresh capture for that revision. The first
+round with usable inputs after the save can start outside the periodic window.
+If an older calculation is draining, the recovery worker revalidates the
+latest inputs before submitting. One submission consumes this priority.
+Startup and ordinary measurement captures keep their existing scheduling rules.
+
 ## Initial data preparation and background priority
 
 The planning coordinator owns the foreground work and the first successfully

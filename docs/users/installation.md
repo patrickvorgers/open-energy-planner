@@ -132,6 +132,13 @@ Open **Settings > Installation** and choose **Overview** under **Installation ar
 
 ## Check the Home Assistant connection
 
+After you save a changed installation, OEP asks Home Assistant for fresh
+measurements for those settings. Planning starts automatically once the
+measurements and other required inputs are ready. If the matching report
+does not arrive, the notification links to the Home Assistant connection
+check. If a report identifies an unavailable required sensor, the notification
+names that sensor.
+
 Open **Settings > Installation**, then select **Home Assistant** under **Installation area**. The first card shows the configured Energy sources, their entity IDs, the timezone and the evidence behind the annual consumption estimate. The **Home Assistant connection check** underneath reads the latest accepted measurements. Use **Run connection check** to check again. It sends no device commands.
 
 [![Home Assistant configuration and connection check with a rooftop solar source, a measured hour of production, an accepted plan and unverified battery execution.](../assets/installation-connection-check.png)](../assets/installation-connection-check.png)

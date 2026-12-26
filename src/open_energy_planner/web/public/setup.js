@@ -1362,6 +1362,9 @@ async function loadConnectionCheck() {
     }
 }
 $("run-connection-check").addEventListener("click", loadConnectionCheck);
+window.addEventListener("hashchange", () => {
+    if (installationReady && location.hash === "#connection-check") showStep(-1);
+});
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
@@ -2084,6 +2087,7 @@ async function previewWizard() {
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
+    const changedInstallation = config.installation?.version !== result.installation.version;
     config.demand = result.demand;
     config.inverter_names = result.inverter_names;
     inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
@@ -2093,7 +2097,10 @@ function acceptSavedInstallation(result) {
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
     pendingSolarSources = [];
     installationBaseline = JSON.stringify(installationValues());
-    return translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length)
+    const confirmation = changedInstallation
+        ? translate("Installation saved. Refreshing Home Assistant measurements before recalculating.")
+        : translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length);
+    return confirmation
         + (result.warnings.length ? " " + translate("Fixed PV may exceed the configured export limit. Check the Home Assistant notification.") : "");
 }
 

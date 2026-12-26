@@ -326,7 +326,7 @@ class SetupWorkflow:
             """Revoke obsolete commands before acknowledging the saved settings."""
             nonlocal activated
             if measurement is not None:
-                self.live.install_configuration(measurement)
+                self.live.install_configuration(measurement, installation_saved=True)
             else:
                 self.live.invalidate(
                     "demand_forecast_pending"
