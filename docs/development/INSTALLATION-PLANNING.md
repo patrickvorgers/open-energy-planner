@@ -276,6 +276,8 @@ check. `POST /setup/sign-out` requires the same Origin and clears the cookie
 before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
 session identity so an overlapping response cannot restore a renewed cookie.
 The private revocation list is persisted in app state across restarts.
+If existing revocation state is unreadable, persistent trust is disabled until
+that state can be read.
 Other same-origin views are told to reload and drop any in-memory token. MCP and
 other Bearer API clients never accept `oep_session` as a Bearer replacement.
 HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their

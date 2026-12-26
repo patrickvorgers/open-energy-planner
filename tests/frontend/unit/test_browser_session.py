@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.frontend.session import (
+    SESSION_REVOCATION_BLOCK_ALL,
     trusted_session_cookie_value,
     trusted_session_expiry,
 )
@@ -147,6 +148,10 @@ def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
         trusted_session_expiry("é" * 32 + "." + parts[1] + "." + parts[2], TEST_TOKEN, now) is None
     )
     assert trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_ID: now + 60}) is None
+    assert (
+        trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_REVOCATION_BLOCK_ALL: 2**63 - 1})
+        is None
+    )
 
     async def scenario():
         """Send a cookie signed by the old token to an app configured with the rotated token."""

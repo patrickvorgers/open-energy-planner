@@ -45,6 +45,11 @@ export function guardNavigation(navigate, content = document, reason = "navigati
     return !content.dispatchEvent(new CustomEvent("oep-before-navigation", {cancelable: true, detail: {navigate, reason}}));
 }
 
+/** Exempt only the imminent approved reload from native unload protection. */
+export function allowUnloadAfterConsent(content = document) {
+    content.dispatchEvent(new CustomEvent("oep-allow-unload"));
+}
+
 /** Ask the draft owner only before a link leaves the loaded app page. */
 function guardStandaloneLink(event) {
     const link = navigationLink(event);
@@ -106,6 +111,10 @@ export class SaveBar {
             event.preventDefault();
             this.leave(event.detail.navigate);
         });
+        document.addEventListener("oep-allow-unload", () => {
+            this.allowUnload = true;
+            setTimeout(() => { this.allowUnload = false; }, 0);
+        });
         document.addEventListener("click", event => guardStandaloneLink(event));
     }
 
@@ -135,11 +144,7 @@ export class SaveBar {
             if (!accepted) return;
             if (this.busy || JSON.stringify(this.read()) !== draft) { this.update(message("Settings changed while confirmation was open. Review your changes before leaving.")); return; }
             this.allowUnload = true;
-            try {
-                const result = navigate();
-                if (result === false) this.allowUnload = false;
-                else if (result && typeof result.then === "function") await result;
-            }
+            try { if (navigate() === false) this.allowUnload = false; }
             catch (error) { this.allowUnload = false; throw error; }
             finally { setTimeout(() => { this.allowUnload = false; }, 0); }
         } finally { this.navigationPending = false; }

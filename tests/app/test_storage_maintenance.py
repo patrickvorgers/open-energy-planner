@@ -7,7 +7,11 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from open_energy_planner.runtime.maintenance import MAINTENANCE, create_managed_app
+from open_energy_planner.runtime.maintenance import (
+    MAINTENANCE,
+    SESSION_REVOCATIONS_FILE,
+    create_managed_app,
+)
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     JOURNAL_FILE,
     SELECTION_FILE,
@@ -313,6 +317,31 @@ def test_in_flight_migration_check_cannot_restore_signed_out_browser(tmp_path, m
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_unreadable_revocation_state_disables_persistent_trust(tmp_path):
+    """Malformed persisted revocations fail closed to a session-only browser cookie."""
+
+    async def scenario():
+        """Start with unreadable revocation state and request persistent browser trust."""
+        write_private(tmp_path, SESSION_REVOCATIONS_FILE, ["malformed"])
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert response.status == 200
+            cookie = response.cookies["oep_session"]
+            assert "." not in cookie.value
+            assert not cookie.get("max-age")
 
     asyncio.run(scenario())
 

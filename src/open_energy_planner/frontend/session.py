@@ -18,6 +18,7 @@ from open_energy_planner.home_assistant.names import energy_source_names
 SESSION_COOKIE = "oep_session"
 BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
 TRUST_REQUEST_HEADER = "X-OEP-Trust-Browser"
+SESSION_REVOCATION_BLOCK_ALL = "*"
 TRUSTED_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _SESSION_CONTEXT = b"open-energy-planner-browser-session"
 _TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted"
@@ -63,6 +64,8 @@ def trusted_session_identity(value, token, now=None, revoked=None):
     if len(session_id) != 32 or any(character not in string.hexdigits for character in session_id):
         return None
     if not expires_text.isascii() or not expires_text.isdigit() or len(expires_text) > 16:
+        return None
+    if revoked is not None and SESSION_REVOCATION_BLOCK_ALL in revoked:
         return None
     expected_signature = hmac.new(
         token.encode("utf-8"),
@@ -186,7 +189,11 @@ def set_session_cookie(response, request, token, *, now=None, revoked=None):
     existing = trusted_session_identity(
         request.cookies.get(SESSION_COOKIE, ""), token, now, revoked
     )
-    trusted = existing is not None or (_trust_requested(request) and trust_allowed(request))
+    trusted = existing is not None or (
+        _trust_requested(request)
+        and trust_allowed(request)
+        and (revoked is None or SESSION_REVOCATION_BLOCK_ALL not in revoked)
+    )
     _write_session_cookie(
         response,
         request,

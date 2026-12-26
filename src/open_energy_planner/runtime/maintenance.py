@@ -16,6 +16,7 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
 from open_energy_planner.frontend.session import (
+    SESSION_REVOCATION_BLOCK_ALL,
     has_session_cookie,
     renew_session_cookie,
     same_origin_write,
@@ -83,21 +84,27 @@ ACTIVE_PHASES = frozenset(
 def _load_session_revocations(root):
     """Load only future signed-session revocations from the private app state file."""
     now = int(time.time())
+    blocked = {SESSION_REVOCATION_BLOCK_ALL: 2**63 - 1}
+    if not (Path(root) / SESSION_REVOCATIONS_FILE).exists():
+        return {}
     try:
         document = read_private(root, SESSION_REVOCATIONS_FILE)
     except (OSError, ValueError, TypeError):
-        return {}
+        return blocked
     entries = document.get("revocations") if isinstance(document, dict) else None
     if not isinstance(entries, dict):
-        return {}
-    return {
-        session_id: expiry
-        for session_id, expiry in entries.items()
-        if isinstance(session_id, str)
-        and len(session_id) == 32
-        and type(expiry) is int
-        and expiry > now
-    }
+        return blocked
+    revoked = {}
+    for session_id, expiry in entries.items():
+        if (
+            not isinstance(session_id, str)
+            or (session_id != SESSION_REVOCATION_BLOCK_ALL and len(session_id) != 32)
+            or type(expiry) is not int
+        ):
+            return blocked
+        if expiry > now:
+            revoked[session_id] = expiry
+    return revoked
 
 
 def _log_migration_phase(phase):

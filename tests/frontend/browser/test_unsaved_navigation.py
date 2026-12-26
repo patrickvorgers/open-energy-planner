@@ -249,9 +249,15 @@ def test_sign_out_confirms_draft_and_keeps_unload_guard_for_delayed_post(app_pag
         page.wait_for_timeout(20)
     assert held
     assert any(cookie["name"] == "oep_session" for cookie in page.context.cookies(url))
+    page.evaluate("setTimeout(() => location.reload(), 0)")
+    for _ in range(100):
+        if native_dialogs:
+            break
+        page.wait_for_timeout(20)
+    assert native_dialogs == ["beforeunload"]
     held[0].continue_()
     expect(content.locator("#connect")).to_be_visible()
-    assert native_dialogs == []
+    assert native_dialogs == ["beforeunload"]
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

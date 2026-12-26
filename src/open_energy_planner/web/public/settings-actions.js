@@ -1,5 +1,5 @@
 import {bindLanguageControl, localizePage, message} from "./app-language.js";
-import {guardNavigation} from "./save-bar.js";
+import {allowUnloadAfterConsent, guardNavigation} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
@@ -326,6 +326,7 @@ export function bindSettingsActions() {
                 }
                 try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
                 catch { /* Storage can be unavailable in private or embedded contexts. */ }
+                allowUnloadAfterConsent(navigationContentDocument());
                 location.reload();
             } catch {
                 button.disabled = false;
