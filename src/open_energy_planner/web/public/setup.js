@@ -1686,15 +1686,18 @@ function loadMonthlyPeakSensor(catalogue) {
     const value = config.installation?.monthly_peak_entity;
     field.replaceChildren();
     const matches = entity => matchesSensor(entity, "power", value);
-    const entities = catalogue.data.entities || [];
+    let entities = catalogue.data.entities || [];
     const load = () => fetchSourceChoice(
         sourceChoiceApi, "monthly_peak", AbortSignal.timeout(SOURCE_WAIT_MS),
         async (choices, signal) => {
             signal.throwIfAborted();
-            return Array.from(new Map([...entities, ...choices.entities].map(entity => [entity.entity_id, entity])).values());
+            if (!trigger.button.isConnected) return null;
+            entities = Array.from(new Map([...entities, ...choices.entities].map(entity => [entity.entity_id, entity])).values());
+            trigger.update(entities, matches);
+            return entities;
         },
     );
-    installationSensorField(field, {
+    const trigger = installationSensorField(field, {
         title: translate("Monthly peak sensor"), key: "monthly_peak_entity", kind: "power",
         value, entities, matches, allowNone: true, noneLabel: translate("Calculate from grid import"),
         helpId: "monthly-peak-sensor-help",

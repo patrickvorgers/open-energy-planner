@@ -118,13 +118,16 @@ class ObservationIngress:
             or not settings.monthly_peak_entity
         ):
             return None
+        return await complete_write(self._write_optional_peak, report)
+
+    def _write_optional_peak(self, report):
+        """Keep storage failure local so the thread preserves deferred cancellation."""
         try:
-            return await complete_write(self.installation.observe_monthly_peak, report)
+            self.installation.observe_monthly_peak(report)
         except OSError:
             _LOGGER.warning(
                 "Monthly peak history could not be saved. Live readings remain available."
             )
-            return None
 
     def _receipt(self):
         """Return the acknowledged measurements without projecting the dashboard."""

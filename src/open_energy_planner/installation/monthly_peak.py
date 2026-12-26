@@ -116,6 +116,7 @@ class MonthlyPeakEvidence:
         self.documents = documents
         self.recorded = RecordedMonthlyPeak(documents)
         self.saved = {}
+        self.dirty = False
         try:
             if documents.exists(self._DOCUMENT):
                 saved = documents.read(self._DOCUMENT)
@@ -164,9 +165,11 @@ class MonthlyPeakEvidence:
         measured = self._reading(report, identity)
         retained = self._retained(identity)
         if measured is not None and (retained is None or measured > retained):
-            saved = {**identity, "peak_kw": measured}
-            self.documents.write(self._DOCUMENT, saved)
-            self.saved = saved
+            self.saved = {**identity, "peak_kw": measured}
+            self.dirty = True
+        if self.dirty and self._retained(identity) is not None:
+            self.documents.write(self._DOCUMENT, self.saved)
+            self.dirty = False
 
     def policy(self, settings, report, now):
         """Combine current and retained evidence for the snapshot's local month."""

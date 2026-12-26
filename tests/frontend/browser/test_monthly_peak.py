@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from tests.app.notifications.monthly_peak_fixture import WARNING
 from tests.frontend.browser.plan_helpers import open_plan
+from tests.frontend.browser.sensor_picker import choose_sensor_in_dialog, open_sensor_picker
 
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
@@ -77,6 +78,11 @@ def test_monthly_peak_plan_and_seen_action(app_page):
     expect(tooltip).to_contain_text("Measured peak: 4 kW")
     expect(tooltip).to_contain_text("Planned peak: 11 kW")
     expect(tooltip).to_contain_text("EV charging is scheduled")
+    details = peak.locator("#monthly-peak-details summary")
+    details.focus()
+    details.press("Enter")
+    expect(peak.locator("#monthly-peak-detail-values")).to_contain_text("Planned peak: 11 kW")
+    details.press("Enter")
     peak.screenshot(path=f"results/ci/monthly-peak-plan-{page.viewport_size['width']}.png")
     page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
     warning = page.get_by_role("dialog", name="Notifications", exact=True)
@@ -90,17 +96,18 @@ def test_monthly_peak_plan_and_seen_action(app_page):
 
 def test_monthly_peak_setting_saves_and_reopens_optional_goal(app_page):
     """Save a 5 kW target and its source through the actual installation editor."""
-    from tests.frontend.browser.helpers import connect as connect_setup
     from tests.frontend.browser.helpers import (
+        TOKEN,
         discover,
         finish,
         grid,
         installation_area,
         read_settings,
     )
+    from tests.frontend.browser.helpers import connect as connect_setup
 
     page, url = app_page
-    discover(page, url)
+    catalogue = discover(page, url)
     connect_setup(page)
     settings = page.locator("#monthly-peak-settings")
     target = settings.get_by_label("Monthly peak target (kW)", exact=True)
@@ -125,3 +132,40 @@ def test_monthly_peak_setting_saves_and_reopens_optional_goal(app_page):
     page.screenshot(
         full_page=True, path=f"results/ci/monthly-peak-settings-{page.viewport_size['width']}.png"
     )
+
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/monthly_peak")
+        )
+    ) as request:
+        trigger, dialog = open_sensor_picker(page, "Monthly peak sensor")
+    discover_peak_sensor(page, url, catalogue, dialog, TOKEN, request.value.json()["id"])
+    expect(trigger).to_contain_text("sensor.p1_monthly_peak")
+    expect(trigger).not_to_contain_text("Current selection outside this list")
+
+
+def discover_peak_sensor(page, url, catalogue, dialog, token, request_id):
+    """Supply a compatible sensor absent from the initial installation catalogue."""
+    peak = {
+        "entity_id": "sensor.p1_monthly_peak",
+        "name": "P1 monthly peak",
+        "unit": "W",
+        "device_class": "power",
+        "state_class": "measurement",
+        "device_id": "",
+    }
+    path = "/v1/ha/source-choices"
+    headers = {"Authorization": f"Bearer {token}"}
+    result = page.request.post(
+        url + path,
+        headers=headers,
+        data={
+            "scope": "monthly_peak",
+            "id": request_id,
+            "page": {**catalogue, "entities": [*catalogue["entities"], peak]},
+        },
+    )
+    assert result.ok
+    dialog.get_by_role("searchbox").fill("P1 monthly peak")
+    choose_sensor_in_dialog(dialog, peak["entity_id"])

@@ -3,13 +3,17 @@
 from ..mcp.oauth import BRIDGE_PATH
 from .plan_status_watch import WATCH_PATH
 
+HA_REQUESTS_PATH = "/v1/ha/requests"
+MONTHLY_PEAK_PATH = "/v1/ha/monthly-peak"
+PEER_AUTHORIZATION = "X-OEP-Peer-Authorization"
+
 PEER_ROUTES = {
     ("GET", WATCH_PATH),
     ("GET", "/v1/version"),
     ("GET", "/v1/ha/plan-status"),
     ("GET", "/v1/ha/plan"),
     ("GET", "/v1/ha/measurement-config"),
-    ("GET", "/v1/ha/requests"),
+    ("GET", HA_REQUESTS_PATH),
     ("POST", "/v1/ha/lifecycle"),
     ("POST", BRIDGE_PATH),
     ("POST", "/v1/observations"),
@@ -19,7 +23,7 @@ PEER_ROUTES = {
     ("POST", "/v1/solar/feedback"),
     ("POST", "/v1/solar/ha-forecasts"),
     ("POST", "/v1/settlement"),
-    ("POST", "/v1/ha/monthly-peak"),
+    ("POST", MONTHLY_PEAK_PATH),
     ("POST", "/v1/ha/catalogue"),
     ("POST", "/v1/ha/source-choices"),
     ("POST", "/v1/ha/market-prices"),

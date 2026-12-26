@@ -161,18 +161,23 @@ Set an optional **Monthly peak target (kW)** under **Connection and household**.
 Leave it empty to keep ordinary planning. The target applies to average grid
 import within one complete quarter. The planner calculates the measured peak
 from the grid import sensors configured in Home Assistant Energy when fine
-quarter boundary measurements are available. Hourly estimates are excluded.
+quarter boundary measurements are available. This automatic import requires a
+paired Home Assistant connection. Hourly estimates are excluded.
 If some quarters are missing, the available maximum can be lower than the
 meter's actual monthly peak.
 
 Optionally select a **Monthly peak sensor**, in W or kW, that reports the
 highest quarter-hour import of the current month and resets at the next
 month. Its reading takes the place of the calculated peak. The highest
-accepted value is retained for the meter and month through restarts. If no
-current-month readings are available, the configured target remains in use.
+saved value is retained for the meter and month through restarts. If a
+write fails, the app logs the failure and retries when the next report
+arrives. If no current-month readings are available, the configured
+target remains in use.
 
 Open **Planning → Grid exchange comparison** and inspect the **Monthly peak
-limit** line. It starts at the configured target or higher measured peak,
+limit** line. Use its tooltip or open **Monthly peak details** within
+the graph for the measured and planned values. The line starts at the
+configured target or higher measured peak,
 steps up when a quarter is planned above it, and starts again from the
 configured target in the next month. Planned peaks remain forecasts. Only
 measured values raise the starting limit of future plans. An 11 kW on/off

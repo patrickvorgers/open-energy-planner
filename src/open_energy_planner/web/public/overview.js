@@ -1623,6 +1623,7 @@ function gridExchangeSeries(plan, comparison = null, baseline = null) {
     const series = [{name: $("optimizer-heading").textContent, legendId: "optimizer", points: ems}];
     if (reference.length) series.push({name: $("self-consumption-heading").textContent, legendId: "self-consumption", points: reference, color: palette[2]});
     if (bareReference.length) series.push({name: $("reference-heading").textContent, legendId: "without-battery", points: bareReference, color: palette[1]});
+    renderMonthlyPeakDetails(plan.monthly_peaks || []);
     const peak = monthlyPeakSeries(plan.monthly_peaks);
     if (peak) series.push(peak);
     return series;
@@ -1648,7 +1649,11 @@ function monthlyPeakTooltip(items) {
     const threshold = instance.data.datasets.find((dataset, index) => dataset.peakMonths && instance.isDatasetVisible(index));
     if (!threshold) return [];
     const row = threshold.peakMonths.findLast(month => Date.parse(month.limit_changes[0][0]) <= time);
-    if (!row) return [];
+    return row ? monthlyPeakLabels(row) : [];
+}
+
+/** Keep the chart tooltip and its accessible text presentation consistent. */
+function monthlyPeakLabels(row) {
     const kw = value => value == null ? message("Unavailable") : number(value) + " kW";
     return [
         message("Peak target") + ": " + kw(row.target_kw),
@@ -1656,6 +1661,17 @@ function monthlyPeakTooltip(items) {
         message("Planned peak") + ": " + kw(row.planned_kw),
         ...monthlyPeakExplanations(row),
     ];
+}
+
+function renderMonthlyPeakDetails(months) {
+    const details = $("monthly-peak-details");
+    details.hidden = !months.length;
+    const elements = months.map(row => {
+        const description = document.createElement("p");
+        description.textContent = [row.month, ...monthlyPeakLabels(row)].join(" · ");
+        return description;
+    });
+    $("monthly-peak-detail-values").replaceChildren(...elements);
 }
 
 function monthlyPeakExplanations(row) {

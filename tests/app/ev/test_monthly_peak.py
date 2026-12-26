@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 
@@ -110,7 +111,16 @@ def test_measured_peak_survives_reload_and_ignores_previous_month(tmp_path):
             (),
             SiteLocation(50.85, 4.35, "Europe/Brussels"),
         )
-        MonthlyPeakEvidence(documents).observe(settings, report)
+        evidence = MonthlyPeakEvidence(documents)
+        with (
+            patch.object(documents, "write", side_effect=OSError("storage unavailable")),
+            pytest.raises(OSError, match="storage unavailable"),
+        ):
+            evidence.observe(settings, report)
+        missing = replace(report, readings=())
+        assert evidence.policy(settings, missing, end).measured_kw == 5.8
+        evidence.observe(settings, missing)
+
         restored = MonthlyPeakEvidence(documents)
         lower = replace(report, readings=(replace(reading, value=5100),))
         restored.observe(settings, lower)
@@ -142,7 +152,14 @@ def test_original_snapshot_preserves_optional_peak_policy():
 
 @pytest.mark.parametrize("with_peak", [False, True])
 def test_native_48h_plan_serves_fixed_ev_with_stationary_battery(with_peak, monkeypatch):
-    """Keep 48 hours of physical dispatch and meet EV service in both solver paths."""
+    """An increase from 50% to 95% of a 60 kWh pack requires exactly 27 kWh stored.
+
+    Eight hours allow the fixed charger to deliver that energy. The 4 kWh
+    starting charge can cover expensive household quarters, and a 13 ct/kWh
+    window allows replenishment before the next 28 ct/kWh window. Near-full
+    11 kW charging quarters still exceed 5 kW even with 4 kW of battery support.
+    The independent solver validator checks each flow.
+    """
     from open_energy_planner.optimization.adapters.highs import monthly_peak as peak_solver
 
     budgets = []

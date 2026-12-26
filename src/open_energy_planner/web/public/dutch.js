@@ -718,6 +718,7 @@ export const dutch = {
     "Leave blank to plan as usual. The peak is calculated from grid import in Home Assistant Energy.": "Laat leeg om zoals gebruikelijk te plannen. De piek wordt berekend uit de netafname in Home Assistant Energy.",
     "Monthly peak sensor": "Maandpieksensor",
     "Monthly peak limit": "Maandpiekgrens",
+    "Monthly peak details": "Maandpiekdetails",
     "Calculate from grid import": "Berekenen uit netafname",
     "Optional. Use a power sensor that reports the highest quarter-hour import and resets each month.": "Optioneel. Gebruik een vermogenssensor die de hoogste kwartierafname bijhoudt en maandelijks reset.",
     "Peak target": "Piekdoel",

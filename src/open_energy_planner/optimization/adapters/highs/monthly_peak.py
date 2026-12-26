@@ -7,6 +7,7 @@ import highspy
 
 from open_energy_planner.installation.monthly_peak import PEAK_TOLERANCE_KW, quarters
 
+from .priority_candidate import satisfies_locked_model
 from .recovery import set_time_budget
 
 PEAK_SEARCH_MAX_SECONDS = 2.0
@@ -60,7 +61,8 @@ def prioritize_monthly_peak(model, policy, deadline):
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return
-    original = _feasible_columns(native)
+    solution = native.getSolution()
+    original = list(solution.col_value) if satisfies_locked_model(native, solution) else []
     expression, excess = _peak_variables(model, policy, original)
     incumbent = [*original, *excess] if original else []
     best = sum(excess) if original else float("inf")
