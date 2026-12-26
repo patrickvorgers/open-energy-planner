@@ -103,11 +103,14 @@ def _upload_missing_assets(tag, bundle, existing):
             subprocess.run(["gh", "release", "upload", tag, str(bundle / name)], check=True)
 
 
-def _publish_draft(tag):
-    """Publish the verified draft with a version-free title for Marketplace."""
-    subprocess.run(
-        ["gh", "release", "edit", tag, "--title", RELEASE_TITLE, "--draft=false"], check=True
-    )
+def _publish_release(tag, release):
+    """Set the Marketplace-facing title on publication and recover a partially accepted edit."""
+    if not release["isDraft"] and release["name"] == RELEASE_TITLE:
+        return
+    command = ["gh", "release", "edit", tag, "--title", RELEASE_TITLE]
+    if release["isDraft"]:
+        command.append("--draft=false")
+    subprocess.run(command, check=True)
     release = _release_status(tag)
     if release["isDraft"]:
         raise ValueError("GitHub has not completed release publication")
@@ -147,8 +150,7 @@ def publish(tag, run_id, run_number, attempt):
         _upload_missing_assets(tag, bundle, existing)
         if not release["isPrerelease"]:
             publish_app_repository(bundle, os.environ["GH_REPO"])
-        if release["isDraft"]:
-            _publish_draft(tag)
+        _publish_release(tag, release)
 
 
 if __name__ == "__main__":
