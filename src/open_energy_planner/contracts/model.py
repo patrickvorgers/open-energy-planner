@@ -39,6 +39,18 @@ def _validate_bonus_family_calendars(families):
             raise ValueError("Bonus versions must retain a unique date and the same counter period")
 
 
+def _normalize_price_rule_name(value: str | None) -> str | None:
+    """Normalize an optional label and reject values unsuitable for a single line."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError("Price rule name must be text")
+    name = value.strip()
+    if len(name) > MAX_PRICE_RULE_NAME_LENGTH or (name and not name.isprintable()):
+        raise ValueError("Invalid price rule name")
+    return name or None
+
+
 @dataclass(frozen=True)
 class ContractPeriod:
     """Half-open UTC rule period. Import is cost, export is revenue, both per kWh."""
@@ -52,13 +64,7 @@ class ContractPeriod:
 
     def __post_init__(self):
         """Normalize the name and times and validate the period and formulas."""
-        if self.name is not None:
-            if not isinstance(self.name, str):
-                raise ValueError("Invalid price rule name")
-            name = self.name.strip()
-            if len(name) > MAX_PRICE_RULE_NAME_LENGTH or (name and not name.isprintable()):
-                raise ValueError("Invalid price rule name")
-            object.__setattr__(self, "name", name or None)
+        object.__setattr__(self, "name", _normalize_price_rule_name(self.name))
         object.__setattr__(self, "effective_from", aware(self.effective_from))
         if self.contract_start is not None:
             object.__setattr__(self, "contract_start", aware(self.contract_start))

@@ -325,7 +325,7 @@ def test_invalid_rule_name_is_rejected(name):
     """Reject non-text, overlong and multiline labels at the contract boundary."""
     body = settings()
     body["periods"][0]["name"] = name
-    with pytest.raises(ValueError, match="Invalid price rule name"):
+    with pytest.raises((TypeError, ValueError), match="[Pp]rice rule name"):
         parse_contract(body, NOW)
 
 
