@@ -1253,6 +1253,8 @@ function definitions() {
             island_mode_inverted: $("island-mode-invert").checked,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
+            monthly_peak_target_kw: $("monthly-peak-target").value === "" ? null : Number($("monthly-peak-target").value),
+            monthly_peak_entity: $("monthly-peak-entity").value.trim() || null,
             connection_phases: Number($("connection-phases").value),
             fuse_a: Number($("connection-fuse").value) || null,
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
@@ -1673,6 +1675,8 @@ function loadConnectionFields(catalogue, hints) {
         ? String(config.installation.connection_phases || inferredPhases(config.installation.import_limit_w))
         : "";
     $("connection-fuse").value = config.installation?.fuse_a ?? "";
+    $("monthly-peak-target").value = config.installation?.monthly_peak_target_kw ?? "";
+    $("monthly-peak-entity").value = config.installation?.monthly_peak_entity ?? "";
     updateInverterPhaseOptions();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000

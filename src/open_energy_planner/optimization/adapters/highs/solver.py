@@ -205,8 +205,15 @@ def _prove_priorities(request):
     stopped = _prioritize_service(
         model, problem, deadline, observer, retain_ev_incumbent=retain_ev_incumbent
     )
-    if stopped is not None or options.strategy != Strategy.CONSUMPTION:
+    if stopped is not None:
         return None, stopped
+    if problem.monthly_peak is not None:
+        from .monthly_peak import prioritize_monthly_peak
+
+        if peak_issue := prioritize_monthly_peak(model, problem.monthly_peak, deadline):
+            return None, (Status.NO_CANDIDATE, peak_issue)
+    if options.strategy != Strategy.CONSUMPTION:
+        return None, None
     _report_progress(observer, SolvePhase.CONSUMPTION)
     optimum, issue = prioritize_consumption(model, problem, deadline)
     if not issue:

@@ -17,6 +17,14 @@ documents, table ownership or transaction contracts. A client timeout never
 establishes that an attempted write committed or permits a success response.
 See [the plan archive guide](PLAN-ARCHIVE.md) for deployment, backup and cross-backend transfer.
 
+The installation definition optionally stores `monthly_peak_target_kw` in kW
+and `monthly_peak_entity` as a Home Assistant power sensor identifier. The
+original plan retains its `monthly_peak` input and `monthly_peaks` forecast
+rows, in kW and scoped to the installation's calendar month. The active state
+JSON holds at most one `monthly_peak_notice` and its boolean `seen` flag. Saving
+a plan commits the warning with that plan. Acknowledging a warning updates
+the active state without altering original plan evidence.
+
 ## Storage conventions
 
 `SqlDocuments.transaction` can enroll related document adapters from the same
@@ -429,6 +437,7 @@ readers and populated on a subsequent explicit save.
 | Installation and solar inverter definitions | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. One-phase connections accept only `L1`. Omission leaves the inverter under the aggregate limit alone. |
 | Active and versioned EV charge point settings | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. Omission leaves the charge under the aggregate limit alone. On a one-phase connection known chargers are modelled on L1. |
 | `installation/grid-phase-settings-seen.json` | JSON scalar | `false` keeps a legacy installation's notice pending after a settings save. `true` acknowledges it across browsers and restarts. An unreadable marker keeps the notice pending without blocking installation startup. Acknowledgement does not change the active installation revision. |
+| `installation/measured-monthly-peak.json` | JSON object | Latest verified maximum import in kW, tied to the sensor identifier, installation timezone and local calendar month. Replaced only when a new month, sensor, timezone or higher reading is observed. |
 | Original plan input snapshot | `problem.connection_phases` and device `phase` | Immutable phase assumptions used by the published calculation. Older snapshots omit these fields. |
 
 The version 1 baseline stores numeric archive references. The version 2 converter

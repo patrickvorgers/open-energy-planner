@@ -155,6 +155,26 @@ With the sensor configured, open the relevant device under **Settings > Applianc
 
 If the available PV and battery power cannot cover demand, or fixed PV output cannot be used or curtailed, the plan can be infeasible. OEP keeps the zero grid limits and reports the failure.
 
+### Monthly peak target
+
+For a Flemish digital meter, optionally set **Monthly peak target (kW)** under
+**Connection and household**. Leave it empty to keep ordinary planning. The
+target applies to average grid import within a meter quarter. Connect the
+meter's current-month maximum import sensor, in W or kW, to give the planner
+the measured peak. The highest accepted reading is retained for that meter and month, including
+through restarts and brief sensor outages. If there is no current-month
+reading yet, Planning shows it as unavailable and uses the configured target.
+
+Planning uses the greater of the configured target and the measured peak.
+The user setting remains in place at the next local month boundary, where
+the previous month's measurement no longer counts. An 11 kW on/off charger
+still charges at its configured vehicle power when active. The planner
+considers solar and battery output and minimizes the peak after satisfying
+device needs and physical limits. Review the planned peak and any expected
+overshoot in Planning. Select **Seen** in Notifications to acknowledge a
+warning. The previously elapsed part of an in-progress quarter is not
+reconstructed, so its estimate can differ from the meter's completed quarter.
+
 ### Allow grid feed-in
 
 **Allow grid feed-in** is on by default. Turn it off and save to forbid planned export for the whole installation. This stores **Maximum grid export** as **0 kW**. Existing installations already configured with a zero export limit show the option off. The same limit applies to both the cost and consumption optimization goals.

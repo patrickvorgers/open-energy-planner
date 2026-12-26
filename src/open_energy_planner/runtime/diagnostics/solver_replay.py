@@ -201,7 +201,12 @@ def _restore_tuple(value, arguments):
 
 def restore_problem(record):
     """Restore archived wiring, defaulting omitted phase fields without changing the evidence."""
-    physical = {"connection_phases": None, "ev_phase_configured": False, **record}
+    physical = {
+        "connection_phases": None,
+        "ev_phase_configured": False,
+        "monthly_peak": None,
+        **record,
+    }
     for collection in ("inverters", "ev_work"):
         rows = record[collection]
         if isinstance(rows, list):

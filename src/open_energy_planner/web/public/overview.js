@@ -1728,6 +1728,7 @@ function resetPlanSelection(id) {
     planReadPending = false;
     simulationReadPending = false;
     $("overview-status").textContent = id ? message("Loading selected plan…") : CONNECTED_MESSAGE;
+    renderMonthlyPeaks([]);
     $("plan-description").textContent = message(id ? "Loading selected plan…" : "No plan selected.");
     inspectSteps = [];
     planningQuarters = new Map();
@@ -2095,10 +2096,52 @@ function prepareOriginalRead(id, retainDisplayedPlan) {
     return false;
 }
 
+/** Show the forecast and measured baseline retained with the selected plan. */
+function renderMonthlyPeaks(rows) {
+    const section = $("monthly-peaks");
+    section.replaceChildren();
+    section.hidden = !rows?.length;
+    if (section.hidden) return;
+    const heading = document.createElement("h3");
+    heading.textContent = message("Monthly peak");
+    section.append(heading);
+    const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+    const kw = value => value == null ? message("Unavailable") : number.format(value) + " kW";
+    for (const row of rows) {
+        const summary = document.createElement("p");
+        summary.textContent = [
+            [message("Month"), when(row.month + "-01T00:00:00Z", {month: "long", year: "numeric"}, "UTC")],
+            [message("Peak target"), kw(row.target_kw)],
+            [message("Measured peak"), kw(row.measured_kw)],
+            [message("Planning limit"), kw(row.effective_kw)],
+            [message("Planned peak"), kw(row.planned_kw)],
+        ].map(([label, value]) => label + ": " + value).join(" | ");
+        section.append(summary);
+        if (row.effective_kw > row.target_kw) {
+            const explanation = document.createElement("p");
+            explanation.textContent = message("This month already has a higher measured peak. Planning can use that headroom.");
+            section.append(explanation);
+        }
+        if (row.partial_quarter) {
+            const explanation = document.createElement("p");
+            explanation.textContent = message("The planned peak for the current quarter uses its remaining time.");
+            section.append(explanation);
+        }
+        if (row.exceeds_target) {
+            const explanation = document.createElement("p");
+            explanation.textContent = message(row.ev_sessions.length
+                ? "The planned peak exceeds the limit while EV charging is scheduled. Review the departure time and charge target."
+                : "The planned peak exceeds the limit after meeting device needs and connection limits.");
+            section.append(explanation);
+        }
+    }
+}
+
 /** Install only verified original advice and record which source labels it used. */
 function installOriginal(plan, id, sourceNamesAtRequest) {
     requirePlanIdentity(plan?.plan_id, id);
     renderSelectedOriginal(plan, id);
+    renderMonthlyPeaks(plan.monthly_peaks);
     renderedPlanId = id;
     planSourceNamesGeneration = sourceNamesAtRequest;
     if (requestedPlan === id) requestedPlan = null;

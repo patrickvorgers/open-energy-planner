@@ -269,6 +269,9 @@ class InstallationBasisSource:
             settings.import_limit_w,
             settings.export_limit_w,
             connection_phases=settings.effective_connection_phases,
+            monthly_peak=None
+            if island_mode or settings.monthly_peak_target_kw is None
+            else self.store.monthly_peak.policy(settings, report, now),
         )
         solar_evidence = (
             (

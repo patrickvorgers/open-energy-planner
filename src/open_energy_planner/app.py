@@ -80,6 +80,7 @@ from .optimization.strategy_api import register as register_strategy
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
 from .runtime.connection_check import register_connection_check
+from .runtime.diagnostics.monthly_peak_notice import next_peak_notice, register_peak_notice
 from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
@@ -838,6 +839,11 @@ async def _publish_candidate(
         repository.state["plan"] = document
         try:
             cancellation = await complete_write(appliances.accept_plan, document)
+            notice = next_peak_notice(
+                repository.state.get("monthly_peak_notice"), document.get("monthly_peaks", ())
+            )
+            if notice is not None:
+                repository.state["monthly_peak_notice"] = notice
             await save_state()
             if cancellation is not None:
                 raise cancellation
@@ -1605,6 +1611,7 @@ def create_app(
     app = _create_http_application(token, repository, lock, save_state)
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
+    register_peak_notice(app, notification_center, repository, lock, save_state)
     _register_ingress(app, ingress_peer, solve_capture)
 
     _register_archive_lifecycle(app, repository, lock, save_state)

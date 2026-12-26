@@ -13,6 +13,7 @@ from open_energy_planner.installation.model import (
     Installation,
     InstalledBattery,
 )
+from open_energy_planner.installation.monthly_peak import MonthlyPeakEvidence
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 ARCHIVE_HASH_LENGTH = 64
@@ -67,7 +68,13 @@ def parse_edit(body, current, *, record_context=None):
     if current and isinstance(body, dict):
         retained = {
             field: getattr(current, field)
-            for field in ("connection_phases", "fuse_a", "phase_voltage_v")
+            for field in (
+                "connection_phases",
+                "fuse_a",
+                "phase_voltage_v",
+                "monthly_peak_target_kw",
+                "monthly_peak_entity",
+            )
             if field not in body
         }
         if "island_mode_inverted" not in body and (
@@ -144,6 +151,15 @@ def sources(settings):
                 "multiplier": -1 if settings.island_mode_inverted else 1,
             }
         )
+    if settings.monthly_peak_target_kw is not None and settings.monthly_peak_entity:
+        bindings.append(
+            {
+                "key": "grid.monthly_peak",
+                "entity_id": settings.monthly_peak_entity,
+                "quantity": "power",
+                "required": False,
+            }
+        )
     for battery in settings.batteries:
         bindings.extend(
             [
@@ -208,6 +224,7 @@ class InstallationStore:
         """Restore checked settings. Corruption is explicit and cannot become an empty installation."""
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
+        self.monthly_peak = MonthlyPeakEvidence(documents)
         self.phase_settings_seen = _read_phase_settings_seen(documents)
         self.current, self.issue = None, None
         try:
@@ -298,3 +315,4 @@ class InstallationStore:
         """Persist measured calibration progress without changing immutable settings or old plans."""
         if self.current is not None:
             self.calibration.observe(self.current, report)
+            self.monthly_peak.observe(self.current, report)
