@@ -31,6 +31,7 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
@@ -98,7 +99,7 @@ const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", sav
     ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
-const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames);
+const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames, navigateWizard);
 $("allow-feed-in").addEventListener("change", () => {
     const limit = $("export");
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
@@ -1301,6 +1302,7 @@ function refreshHybridConnections() {
         id,
         id === "standalone" ? translate("Own inverter") : inverterName(id),
     ]);
+    let changed = false;
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
         const previous = select.value;
@@ -1309,9 +1311,11 @@ function refreshHybridConnections() {
         select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
         syncBatteryConverterStages(node, select);
         if (select.value !== previous) {
+            changed = true;
             status(translate("A hybrid connection was removed. Confirm the affected battery's solar connection before saving."));
         }
     }
+    return changed;
 }
 
 let connectionCheckRead;
@@ -1345,6 +1349,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
         node.hidden = Number(node.dataset.step) !== step;
@@ -1981,35 +1986,47 @@ async function refreshEnergySetup() {
 }
 $("energy-setup-refresh").onclick = refreshEnergySetup;
 $("discard-installation").onclick = () => refreshInstallation(true);
-$("back").onclick = () => {
-    if (!busy) showStep(step - 1);
-};
-/** Check the current stage and the connection details before asking the app for review. */
-function canAdvanceWizard() {
-    const areas = step === 2 ? [2, 0, 1] : [step];
-    return !busy && areas.every(area => validateVisible(area));
+$("back").onclick = () => navigateWizard(step - 1);
+$("next").onclick = () => navigateWizard(step + 1);
+
+/** Validate every crossed stage and keep the final review on the normal preview path. */
+function canAdvanceWizard(target) {
+    if (!layout.ready) return false;
+    for (let area = step; area < target; area += 1) {
+        if (area === 2 && area !== step && refreshHybridConnections()) {
+            showStep(area);
+            return false;
+        }
+        if (!validateVisible(area)) return false;
+    }
+    return target !== 3 || [0, 1].every(area => validateVisible(area));
 }
 
-$("next").onclick = async () => {
-    if (!canAdvanceWizard()) return;
+/** Open a visited step or advance by one step when the requested step is still locked. */
+function navigateWizard(requested) {
+    if (busy || saveState.busy || requested === step) return;
+    if (requested < step) return showStep(requested);
+    const target = visitedWizardSteps.has(requested) ? requested : step + 1;
+    if (!canAdvanceWizard(target)) return;
     setInstallationBlocker("");
-    const from = step, generation = ++wizardAdvanceGeneration;
+    if (target === 3) return previewWizard();
+    showStep(target);
+}
+
+/** Load review evidence without overriding a later navigation. */
+async function previewWizard() {
+    const generation = ++wizardAdvanceGeneration, draft = configurationGeneration;
+    const isCurrent = () => generation === wizardAdvanceGeneration && draft === configurationGeneration;
     try {
-        if (from === 2) {
-            const summary = await api(
-                "/v1/setup/preview",
-                "POST",
-                definitions(),
-            );
-            if (generation !== wizardAdvanceGeneration) return;
-            $("review").textContent =
-                translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
-        }
-        showStep(from + 1);
+        const summary = await api("/v1/setup/preview", "POST", definitions());
+        if (!isCurrent()) return;
+        $("review").textContent =
+            translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
+        showStep(3);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
+        if (isCurrent()) showInstallationFailure(error);
     }
-};
+}
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
