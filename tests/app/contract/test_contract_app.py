@@ -11,6 +11,7 @@ import pytest
 from aiohttp import ClientSession, web
 
 from open_energy_planner.app import create_app
+from open_energy_planner.contracts import api as contract_api
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.home_assistant.observations import PlanningBasis
 from open_energy_planner.optimization.domain import Battery, Interval
@@ -356,20 +357,39 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
     asyncio.run(scenario())
 
 
-def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(tmp_path):
-    """Both contract writes reject a malformed label without returning it or storing a revision."""
+@pytest.mark.parametrize("lookalike", [False, True])
+def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
+    tmp_path, monkeypatch, caplog, lookalike
+):
+    """Report only canonical guidance and prevent private names from escaping to HTTP or logs."""
+    sentinel = "PRIVATE-NAME-TEST-SENTINEL"
+    guidance = "Use a single-line price rule name of up to 80 characters."
+    caplog.set_level("DEBUG", logger=contract_api.__name__)
+    if lookalike:
+
+        def invalid_name_with_private_value(*_args, **_kwargs):
+            """Model an exception that prefixes a private value with a known public message."""
+            raise ValueError(f"{guidance} {sentinel}")
+
+        monkeypatch.setattr(contract_api, "parse_contract", invalid_name_with_private_value)
 
     async def scenario():
-        """Exercise the real preview and save endpoints with an invalid multiline label."""
+        """Exercise both real HTTP entry points and verify the rejected draft is never stored."""
         async with running(tmp_path) as (session, url):
             body = settings()
-            body["periods"][0]["name"] = "private label\nsecond line"
+            body["periods"][0]["name"] = f"{sentinel}\nsecond line"
+            expected = "Invalid or unsupported contract formulas" if lookalike else guidance
             for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
+                caplog.clear()
                 async with session.request(method, url + path, json=body) as response:
                     assert response.status == 400
-                    assert await response.text() == (
-                        "Use a single-line price rule name of up to 80 characters."
-                    )
+                    assert await response.text() == expected
+                assert sentinel not in caplog.text
+                assert (
+                    "Contract validation failed (ValueError)"
+                    if lookalike
+                    else f"Contract validation rejected: {guidance}"
+                ) in caplog.text
             assert not list_documents(tmp_path, "contracts")
 
     asyncio.run(scenario())
