@@ -7,6 +7,8 @@ import logging
 import secrets
 import string
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from email.utils import formatdate
 from urllib.parse import urlsplit
 
@@ -23,6 +25,17 @@ SESSION_REVOCATION_BLOCK_ALL = "*"
 TRUSTED_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _SESSION_CONTEXT = b"open-energy-planner-browser-session"
 _TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted"
+
+
+@dataclass(slots=True)
+class BrowserSessionChanges:
+    """Share login ordering and revocation durability across gateway and runtime."""
+
+    generation: int = 0
+    save_revocations: Callable[[], None] | None = None
+
+
+BROWSER_SESSION_CHANGES = web.AppKey("browser_session_changes", BrowserSessionChanges)
 
 
 def _timestamp(now=None):
@@ -202,28 +215,28 @@ def _write_session_cookie(response, request, token, *, trusted, session_id=None,
         )
 
 
-def set_session_cookie(response, request, token, *, now=None, revoked=None):
+def set_session_cookie(response, request, token, *, revoked, changes):
     """Remember the browser without script access, persistent only when opted in."""
     if response.prepared:
         return
-    requested = _trust_requested(request)
+    trusted = (
+        _trust_requested(request)
+        and trust_allowed(request)
+        and SESSION_REVOCATION_BLOCK_ALL not in revoked
+    )
     existing = (
-        trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, now, revoked)
-        if requested
+        trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, revoked=revoked)
+        if trusted
         else None
     )
-    trusted = (
-        requested
-        and trust_allowed(request)
-        and (revoked is None or SESSION_REVOCATION_BLOCK_ALL not in revoked)
-    )
+    if not trusted and _revoke_trusted_cookie(request, token, revoked, changes.save_revocations):
+        changes.generation += 1
     _write_session_cookie(
         response,
         request,
         token,
         trusted=trusted,
         session_id=existing[0] if existing is not None else None,
-        now=now,
     )
 
 
@@ -249,35 +262,41 @@ def clear_session_cookie(response, request):
     )
 
 
-def sign_out_response(
-    request, *, expected_host=None, token=None, revoked=None, save_revocations=None
-):
+def _revoke_trusted_cookie(request, token, revoked, save_revocations):
+    """Invalidate the signed identity for the longest outstanding renewal."""
+    identity = trusted_session_identity(
+        request.cookies.get(SESSION_COOKIE, ""), token, allow_expired=True
+    )
+    if identity is None:
+        return False
+    session_id, expiry = identity
+    revoked[session_id] = max(
+        expiry, _timestamp() + TRUSTED_SESSION_MAX_AGE_SECONDS, revoked.get(session_id, 0)
+    )
+    if save_revocations is None:
+        return True
+    try:
+        save_revocations()
+    except OSError:
+        logging.getLogger(__name__).error(
+            "Could not persist browser session revocation. Check application storage."
+        )
+        raise web.HTTPServiceUnavailable(
+            text="Browser session revocation could not be saved. Check application storage and retry.",
+            headers={"Cache-Control": "no-store"},
+        ) from None
+    return True
+
+
+def sign_out_response(request, *, token, revoked, changes, expected_host=None):
     """Clear the browser cookie after a same-origin POST and return to standalone access."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
-    if token and revoked is not None:
-        identity = trusted_session_identity(
-            request.cookies.get(SESSION_COOKIE, ""), token, revoked=None, allow_expired=True
-        )
-        if identity is not None:
-            retained = max(
-                identity[1],
-                _timestamp() + TRUSTED_SESSION_MAX_AGE_SECONDS,
-                revoked.get(identity[0], 0),
-            )
-            revoked[identity[0]] = retained
-            if save_revocations is not None:
-                try:
-                    save_revocations()
-                except OSError:
-                    logging.getLogger(__name__).error(
-                        "Could not persist browser sign-out. Retry after checking application storage."
-                    )
-                    raise web.HTTPServiceUnavailable(
-                        text="Sign-out could not be saved. Check application storage and retry.",
-                        headers={"Cache-Control": "no-store"},
-                    ) from None
+    authenticated = has_session_cookie(request, token, revoked=revoked)
+    _revoke_trusted_cookie(request, token, revoked, changes.save_revocations)
+    if authenticated:
+        changes.generation += 1
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)
@@ -325,7 +344,12 @@ def register(app, catalogue, token):
 
     async def sign_out(request):
         """Clear a standalone browser session through a same-origin POST."""
-        return sign_out_response(request, token=token, revoked=request.app["session_revocations"])
+        return sign_out_response(
+            request,
+            token=token,
+            revoked=request.app["session_revocations"],
+            changes=request.app[BROWSER_SESSION_CHANGES],
+        )
 
     app.router.add_get("/setup/session", session)
     app.router.add_post("/setup/sign-out", sign_out)

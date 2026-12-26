@@ -16,7 +16,9 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
 from open_energy_planner.frontend.session import (
+    BROWSER_SESSION_CHANGES,
     SESSION_REVOCATION_BLOCK_ALL,
+    BrowserSessionChanges,
     has_session_cookie,
     renew_session_cookie,
     same_origin_write,
@@ -167,6 +169,9 @@ class MaintenanceHost:
         self.boot_task = None
         self.schema_started = asyncio.Event()
         self.session_revocations = _load_session_revocations(self.root)
+        self.browser_sessions = BrowserSessionChanges(
+            save_revocations=lambda: self.save_session_revocations()
+        )
 
     def save_session_revocations(self):
         """Persist active trusted-session revocations atomically before sign-out completes."""
@@ -394,6 +399,7 @@ class MaintenanceHost:
             await self.stop_runtime()
             raise
         application["session_revocations"] = self.session_revocations
+        application[BROWSER_SESSION_CHANGES] = self.browser_sessions
 
         @web.middleware
         async def private_gateway(request, handler):
@@ -830,7 +836,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             expected_host=request.host,
             token=token,
             revoked=revoked,
-            save_revocations=host.save_session_revocations,
+            changes=host.browser_sessions,
         )
 
     app.router.add_post("/setup/sign-out", sign_out)

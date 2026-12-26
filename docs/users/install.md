@@ -238,7 +238,9 @@ select **Cancel** if that form appears and return to step 3.
    browser cookies. Without **Trust this browser**, the browser keeps a
    protected session cookie until you close it. Select **Connect**. Use the
    **Sign out** exit icon in the sidebar to clear the browser cookie and return
-   to the token form. Follow
+   to the token form. If another tab asks whether to reload an unsaved draft,
+   stay on that tab and use its token form to sign in again before saving.
+   Follow
    [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.

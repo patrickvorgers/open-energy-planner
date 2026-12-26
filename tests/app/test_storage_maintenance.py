@@ -245,11 +245,14 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
     asyncio.run(scenario())
 
 
-def test_sign_out_persistence_failure_keeps_revocation_and_allows_retry(tmp_path, monkeypatch):
-    """A failed revocation write reports retryable failure and never claims sign-out succeeded."""
+@pytest.mark.parametrize("sign_out", [True, False], ids=["sign-out", "uncheck-trust"])
+def test_session_persistence_failure_keeps_revocation_and_allows_retry(
+    tmp_path, monkeypatch, sign_out
+):
+    """A failed revocation write reports retryable failure before the cookie changes."""
 
     async def scenario():
-        """Fail durable sign-out, retain the in-memory revocation, then retry successfully."""
+        """Fail durable revocation, retain it in memory, then retry successfully."""
         app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
         host = app[MAINTENANCE]
         async with TestClient(TestServer(app)) as client:
@@ -267,14 +270,21 @@ def test_sign_out_persistence_failure_keeps_revocation_and_allows_retry(tmp_path
             origin = str(client.make_url("/")).rstrip("/")
             original_save = host.save_session_revocations
 
+            async def remove_trust():
+                if sign_out:
+                    return await client.post(
+                        "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
+                    )
+                return await client.get(
+                    "/v1/readiness", headers={**HEADERS, "X-OEP-Browser-Session": "1"}
+                )
+
             def fail_save():
                 """Simulate a full or read-only application data volume."""
                 raise OSError("private persistence failure")
 
             monkeypatch.setattr(host, "save_session_revocations", fail_save)
-            failed = await client.post(
-                "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
-            )
+            failed = await remove_trust()
             assert failed.status == 503
             assert "oep_session" not in failed.cookies
             assert session_id in host.session_revocations
@@ -282,11 +292,9 @@ def test_sign_out_persistence_failure_keeps_revocation_and_allows_retry(tmp_path
             assert (await client.get("/v1/storage/migration")).status == 401
 
             monkeypatch.setattr(host, "save_session_revocations", original_save)
-            retried = await client.post(
-                "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
-            )
-            assert retried.status == 303
-            assert retried.cookies["oep_session"]["max-age"] == "0"
+            retried = await remove_trust()
+            assert retried.status == (303 if sign_out else 200)
+            assert retried.cookies["oep_session"]["max-age"] == ("0" if sign_out else "")
             persisted = read_private(tmp_path, SESSION_REVOCATIONS_FILE)["revocations"]
             assert session_id in persisted
 

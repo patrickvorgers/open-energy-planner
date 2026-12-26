@@ -287,6 +287,33 @@ def test_sign_out_timeout_releases_draft_lock_and_preserves_session(app_site, br
         assert any(cookie["name"] == "oep_session" for cookie in context.cookies(app_site))
 
 
+def test_ev_draft_survives_sign_out_and_reauthentication(app_page):
+    """Reconnect the open EV editor after dismissing the logout-triggered reload."""
+    page, url = app_page
+    discover(page, url)
+    ev = page.context.new_page()
+    ev.goto(url + "/appliance-settings/ev")
+    sign_in(ev)
+    expect(ev.locator("#settings")).to_be_visible()
+    with complete_source_refresh((ev, url), "ev"):
+        capacity = add_vehicle_draft(ev)
+    ev.on("dialog", lambda dialog: dialog.dismiss())
+
+    page.goto(url + "/quality")
+    open_primary_navigation(page)
+    sign_out = page.get_by_role("button", name="Sign out", exact=True)
+    sign_out.scroll_into_view_if_needed()
+    with page.expect_response(lambda response: response.url.endswith("/setup/sign-out")) as done:
+        sign_out.click()
+    assert done.value.status == 303
+
+    expect(ev.locator("#connect")).to_be_visible()
+    sign_in(ev)
+    expect(ev.locator("#connect")).to_be_hidden()
+    expect(capacity).to_have_value("74")
+    expect(ev.get_by_role("button", name="Save settings", exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_navigation_waits_for_save_and_preserves_failed_write_edits(app_page):
     """A held real save blocks navigation, and a failed save leaves the edited vehicle available."""

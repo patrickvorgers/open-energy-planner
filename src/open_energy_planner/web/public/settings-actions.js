@@ -1,5 +1,5 @@
 import {bindLanguageControl, localizePage, message} from "./app-language.js";
-import {BROWSER_SIGN_OUT_EVENT} from "./browser-session-events.js";
+import {BROWSER_SIGN_IN_EVENT, BROWSER_SIGN_OUT_EVENT} from "./browser-session-events.js";
 import {
     allowUnloadAfterConsent,
     guardNavigation,
@@ -19,7 +19,7 @@ const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
 const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
 let lastSessionState = "";
-let pendingBrowserLogin;
+let pendingBrowserLogin, browserLoginController, nativeFetch, signOutChannel;
 let pendingToken = "";
 let signedOut = false;
 let browserSessionRequestsBound = false;
@@ -34,8 +34,11 @@ function browserAllowsTrust() {
 
 /** Bind the next same-origin Bearer login request to its browser-session and trust decision. */
 function requestBrowserSession(trusted) {
-    pendingBrowserLogin = {trusted};
-    setTimeout(() => { pendingBrowserLogin = undefined; }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
+    const login = {trusted};
+    pendingBrowserLogin = login;
+    setTimeout(() => {
+        if (pendingBrowserLogin === login) pendingBrowserLogin = undefined;
+    }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
 }
 
 /** Release retained credentials in this view even when a dirty draft cancels its reload. */
@@ -43,9 +46,16 @@ function clearRetainedCredentials() {
     signedOut = true;
     pendingToken = "";
     pendingBrowserLogin = undefined;
-    for (const input of document.querySelectorAll(
-        '#connect input[type="password"], #overview-connect input[type="password"], #contract-connect input[type="password"]'
-    )) input.value = "";
+    browserLoginController?.abort();
+    for (const id of TOKEN_FORM_IDS) {
+        const form = document.getElementById(id);
+        const token = form?.querySelector('input[type="password"]');
+        if (!token) continue;
+        token.value = "";
+        const trust = form.querySelector('input[name="trust_browser"]');
+        if (trust) trust.checked = false;
+        form.hidden = false;
+    }
     window.dispatchEvent(new Event(BROWSER_SIGN_OUT_EVENT));
 }
 
@@ -54,6 +64,23 @@ function browserRequestHeaders(input, init) {
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers) new Headers(init.headers).forEach((value, name) => headers.set(name, value));
     return headers;
+}
+
+/** Cancel the explicit login if another view signs out before it finishes. */
+function fetchBrowserLogin(input, init, trusted) {
+    const headers = browserRequestHeaders(input, init);
+    headers.set(BROWSER_SESSION_HEADER, "1");
+    if (trusted) headers.set(TRUST_BROWSER_HEADER, "1");
+    browserLoginController?.abort();
+    const controller = new AbortController();
+    browserLoginController = controller;
+    const originalSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    const signal = originalSignal
+        ? AbortSignal.any([originalSignal, controller.signal])
+        : controller.signal;
+    return nativeFetch(input, {...init, headers, signal}).finally(() => {
+        if (browserLoginController === controller) browserLoginController = undefined;
+    });
 }
 
 /** Leave background notification and event reads outside the one-shot login exchange. */
@@ -66,7 +93,7 @@ function isBackgroundSessionRequest(target) {
 function bindBrowserSessionRequests() {
     if (browserSessionRequestsBound) return;
     browserSessionRequestsBound = true;
-    const nativeFetch = window.fetch.bind(window);
+    nativeFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
         const target = new URL(input instanceof Request ? input.url : input, location.href);
         if (target.origin !== location.origin || (!signedOut && !pendingBrowserLogin)) {
@@ -82,9 +109,7 @@ function bindBrowserSessionRequests() {
         }
         const login = pendingBrowserLogin;
         pendingBrowserLogin = undefined;
-        headers.set(BROWSER_SESSION_HEADER, "1");
-        if (login.trusted) headers.set(TRUST_BROWSER_HEADER, "1");
-        return nativeFetch(input, {...init, headers});
+        return fetchBrowserLogin(input, init, login.trusted);
     };
 }
 
@@ -102,11 +127,59 @@ function embeddedWorkspaceContent() {
 function bindSignOutBroadcast() {
     if (signOutBroadcastBound) return;
     signOutBroadcastBound = true;
-    window.addEventListener("storage", event => {
-        if (event.key !== SIGN_OUT_EVENT_KEY) return;
+    const received = () => {
+        if (signedOut && !browserLoginController) return;
         clearRetainedCredentials();
         if (!embeddedWorkspaceContent()) location.reload();
+    };
+    window.addEventListener("storage", event => {
+        if (event.key === SIGN_OUT_EVENT_KEY) received();
     });
+    try {
+        signOutChannel = new BroadcastChannel(SIGN_OUT_EVENT_KEY);
+        signOutChannel.onmessage = received;
+    } catch { /* Older or isolated browsers may only support storage events. */ }
+}
+
+/** Fall back to the same-origin channel when storage writes are unavailable. */
+function broadcastSignOut() {
+    try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
+    catch {
+        try { signOutChannel?.postMessage(null); }
+        catch { /* The local sign-out and reload still apply. */ }
+    }
+}
+
+/** Reauthenticate an open editor without running the page's ordinary reload handler. */
+async function reconnectBrowser(form, trusted, onConnected) {
+    const input = form.querySelector('input[type="password"]');
+    const button = form.querySelector("button");
+    const status = form.querySelector('[role="status"]') ?? form.appendChild(document.createElement("small"));
+    status.setAttribute("role", "status");
+    status.textContent = "";
+    const headers = {Authorization: `Bearer ${input.value}`};
+    input.value = "";
+    button.disabled = true;
+    try {
+        const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+        const response = await fetchBrowserLogin(new URL("v1/readiness", base), {
+            headers, cache: "no-store", mode: "same-origin", redirect: "error",
+            signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS),
+        }, trusted);
+        if (response.status === 401) {
+            status.textContent = message("The installation token was rejected.");
+            return;
+        }
+        if (!response.ok) throw new Error();
+        signedOut = false;
+        form.hidden = true;
+        onConnected();
+        window.dispatchEvent(new Event(BROWSER_SIGN_IN_EVENT));
+    } catch {
+        status.textContent = message("Sign-in could not be completed. Try again.");
+    } finally {
+        button.disabled = false;
+    }
 }
 
 /** Choose the document whose SaveBar draft guard must approve the sign-out navigation. */
@@ -310,7 +383,9 @@ export function bindSettingsActions() {
     let lastSession;
     // A quick standalone connection can precede the optional module's submit listener.
     const captureConnection = event => {
-        if (["connect", "overview-connect", "contract-connect"].includes(event.target.id)) pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
+        if (!signedOut && TOKEN_FORM_IDS.has(event.target.id)) {
+            pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
+        }
     };
     document.addEventListener("submit", captureConnection, true);
     const versionStatus = document.getElementById("integration-version-status");
@@ -352,7 +427,14 @@ export function bindSettingsActions() {
     document.addEventListener("submit", event => {
         if (!TOKEN_FORM_IDS.has(event.target.id)) return;
         const trustOption = event.target.querySelector('input[name="trust_browser"]');
-        requestBrowserSession(Boolean(trustOption?.checked && !trustOption.disabled));
+        const trusted = Boolean(trustOption?.checked && !trustOption.disabled);
+        if (signedOut) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void reconnectBrowser(event.target, trusted, scheduleSessionRefresh);
+            return;
+        }
+        requestBrowserSession(trusted);
         scheduleSessionRefresh();
     }, true);
     const signOut = document.getElementById("session-sign-out");
@@ -380,8 +462,7 @@ export function bindSettingsActions() {
                     return;
                 }
                 clearRetainedCredentials();
-                try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
-                catch { /* Storage can be unavailable in private or embedded contexts. */ }
+                broadcastSignOut();
                 allowUnloadAfterConsent(contentDocument);
                 location.reload();
             } catch {

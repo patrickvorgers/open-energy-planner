@@ -169,8 +169,11 @@ def test_sign_out_reloads_another_standalone_view_with_a_retained_token(app_page
     assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
 
 
-def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_page):
-    """Cancelling a reload preserves the draft and leaves no usable in-memory Bearer credential."""
+@pytest.mark.parametrize("storage_available", [True, False], ids=["storage", "channel"])
+def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(
+    app_page, storage_available
+):
+    """Keep the draft, clear its token and reauthenticate even without storage events."""
     page, url = app_page
     discover(page, url)
     contract = page.context.new_page()
@@ -196,6 +199,14 @@ def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_p
         dialog.dismiss()
 
     contract.on("dialog", dismiss_reload)
+    if not storage_available:
+        page.evaluate("""() => {
+            const setItem = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (key === "oep-session-signed-out") throw new DOMException("Storage blocked");
+                return setItem.call(this, key, value);
+            };
+        }""")
     _open_sign_out(page).click()
     page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
         "button", name="Discard and leave", exact=True
@@ -217,6 +228,15 @@ def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_p
     expect(contract.locator("#contract-save-state")).to_contain_text(
         "The installation token was rejected."
     )
+
+    connect = contract.locator("#contract-connect")
+    expect(connect).to_be_visible()
+    connect.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    connect.get_by_role("button", name="Connect", exact=True).click()
+    expect(connect).to_be_hidden()
+    expect(formula).to_have_value("market + 0.13")
+    expect(contract.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
+    assert _session_cookie(contract, url)["expires"] == -1
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

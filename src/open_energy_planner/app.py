@@ -53,6 +53,8 @@ from .forecast_selection.device_history import replay_weather_history_floor
 from .frontend.assets import is_public
 from .frontend.assets import register as register_assets
 from .frontend.session import (
+    BROWSER_SESSION_CHANGES,
+    BrowserSessionChanges,
     browser_session_requested,
     has_session_cookie,
     renew_session_cookie,
@@ -653,9 +655,19 @@ def _create_http_application(token, repository, lock, save_state):
         )
         session_revocations = request.app["session_revocations"]
         if bearer_valid:
+            changes = request.app[BROWSER_SESSION_CHANGES]
+            login = browser_session_requested(request)
+            generation = changes.generation
             response = await handler(request)
-            if browser_session_requested(request):
-                set_session_cookie(response, request, token, revoked=session_revocations)
+            if login:
+                if generation != changes.generation:
+                    raise web.HTTPConflict(
+                        text="A browser signed out while signing in. Sign in again.",
+                        headers={"Cache-Control": "no-store"},
+                    )
+                set_session_cookie(
+                    response, request, token, revoked=session_revocations, changes=changes
+                )
             else:
                 renew_session_cookie(response, request, token, revoked=session_revocations)
             return response
@@ -716,6 +728,7 @@ def _create_http_application(token, repository, lock, save_state):
     register_request_timing(app)
     app["admin_token"] = token
     app["session_revocations"] = {}
+    app[BROWSER_SESSION_CHANGES] = BrowserSessionChanges()
     return app
 
 

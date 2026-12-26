@@ -1151,6 +1151,7 @@ export const dutch = {
     "Strategy settings unavailable. Retrying automatically.": "Strategie-instellingen zijn niet beschikbaar. Opnieuw proberen gaat automatisch.",
     "The installation request failed. Try again.": "Het installatieverzoek is mislukt. Probeer het opnieuw.",
     "The installation token was rejected.": "Het installatietoken is geweigerd.",
+    "Sign-in could not be completed. Try again.": "Aanmelden is niet gelukt. Probeer het opnieuw.",
     "This is the share of DC terminal energy stored in the battery.": "Dit is het aandeel DC-energie aan de aansluiting dat in de batterij wordt opgeslagen.",
     "This is the share of stored energy supplied at the battery DC terminals.": "Dit is het aandeel opgeslagen energie dat aan de DC-aansluitingen van de batterij wordt geleverd.",
     "Tilt (°)": "Hellingshoek (°)",

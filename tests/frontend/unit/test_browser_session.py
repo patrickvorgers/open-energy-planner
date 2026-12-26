@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import time
 
+import pytest
+from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
@@ -359,5 +361,77 @@ def test_sign_out_revocation_covers_latest_renewal_window(tmp_path):
         assert (
             trusted_session_expiry(later, TEST_TOKEN, now + 31, app["session_revocations"]) is None
         )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("operation", "pending_login"),
+    [
+        ("sign-out", True),
+        ("uncheck-trust", False),
+        ("uncheck-trust", True),
+        ("anonymous-sign-out", True),
+    ],
+)
+def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pending_login):
+    """Clear or downgrade trust while a real authenticated response is pending."""
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(_request):
+            started.set()
+            await release.wait()
+            return web.json_response({"ready": True})
+
+        app = create_app(tmp_path, TEST_TOKEN)
+        app.router.add_get("/v1/test-pending-session", hold)
+        headers = {
+            "Cookie": f"{SESSION_COOKIE}={trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, time.time() + 60)}"
+        }
+        login_headers = {
+            "Authorization": f"Bearer {TEST_TOKEN}",
+            BROWSER_SESSION_HEADER: "1",
+        }
+        wants_trust = {**login_headers, TRUST_REQUEST_HEADER: "1"}
+        pending_headers = {**headers, **wants_trust} if pending_login else headers
+
+        async with TestClient(TestServer(app), cookie_jar=DummyCookieJar()) as client:
+            pending = asyncio.create_task(
+                client.get("/v1/test-pending-session", headers=pending_headers)
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                if operation.endswith("sign-out"):
+                    sign_out_headers = {"Origin": str(client.make_url("/").origin())}
+                    if operation == "sign-out":
+                        sign_out_headers.update(headers)
+                    response = await client.post(
+                        "/setup/sign-out", headers=sign_out_headers, allow_redirects=False
+                    )
+                    assert response.status == 303
+                else:
+                    response = await client.get(
+                        "/v1/readiness", headers={**headers, **login_headers}
+                    )
+                    assert response.status == 200
+                    assert not response.cookies[SESSION_COOKIE]["max-age"]
+            finally:
+                release.set()
+            late = await pending
+            if operation == "anonymous-sign-out":
+                assert late.status == 200
+                assert late.cookies[SESSION_COOKIE]["max-age"] == str(MAX_AGE_SECONDS)
+                return
+            assert late.status == (409 if pending_login else 200)
+            assert SESSION_COOKIE not in late.cookies
+
+            stale = await client.get("/v1/readiness", headers=headers)
+            assert stale.status == 401
+            fresh = await client.get("/v1/readiness", headers=wants_trust)
+            assert fresh.status == 200
+            assert fresh.cookies[SESSION_COOKIE]["max-age"] == str(MAX_AGE_SECONDS)
+            assert not fresh.cookies[SESSION_COOKIE].value.startswith(f"{SESSION_ID}.")
 
     asyncio.run(scenario())

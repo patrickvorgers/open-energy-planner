@@ -278,7 +278,11 @@ before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
 session identity so an overlapping response cannot restore a renewed cookie.
 The private revocation list is persisted in app state across restarts.
 Same-origin views clear their in-memory installation token before attempting a
-reload, including when a user keeps an unsaved draft open.
+reload, using a broadcast channel if writing to browser storage fails. An
+editor kept open with an unsaved draft can sign in again without reloading it.
+Signing out or replacing persistent trust with a session-only cookie blocks
+pending explicit logins from re-establishing trust. Revocation of the previous
+persistent identity also prevents late background responses from renewing it.
 The canonical
 [standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
 requires the TLS-terminating proxy to preserve the public `Host`, forward
