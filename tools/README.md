@@ -30,11 +30,12 @@ In dev mode the script searches recent successful `checks.yaml` runs across bran
 in the Open Energy Planner repository. Automatic selection excludes fork runs.
 For each unexpired `installation-bundle-amd64` artifact, it verifies the successful
 Quality job for that exact run attempt and requires its recorded tested source tree
-to match the current `main` tree. This also finds PR candidate bundles that `main`
-reused after a merge. The selected artifact ID is pinned for download, and its build
-must match the selected run attempt before the host is changed. If no verified
-bundle exists, deployment stops with the current `main` commit SHA instead of
-falling back to an older bundle. A manual `RUN_ID` remains an explicit override.
+to match the current `main` tree. The bundle must either come from Checks on the
+current `main` commit or be identified by the successful `main` push Checks reuse
+log. A topic branch cannot supply this confirmation itself. The selected artifact
+ID is pinned for download, and its build must match the selected run attempt
+before the host is changed. If no verified bundle exists, deployment stops with
+the current `main` commit SHA. A manual `RUN_ID` remains an explicit override.
 
 Dev builds keep the build number `run_number.run_attempt` from the selected Checks
 run. The app version is always set to the latest published release tag, even when no

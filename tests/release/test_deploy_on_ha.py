@@ -17,10 +17,13 @@ FORK_ID = 9244075572
 MAIN_SHA = "1" * 40
 MAIN_TREE = "a" * 40
 CANDIDATE_SHA = "2" * 40
-OTHER_SHA = "3" * 40
 OTHER_TREE = "b" * 40
 BUNDLE = "installation-bundle-amd64"
 QUALITY_JOB = "Quality and integration (AMD64)"
+MAIN_PUSH_RUNS = (
+    f"{API}/actions/workflows/checks.yaml/runs"
+    f"?branch=main&event=push&head_sha={MAIN_SHA}&status=success&per_page=30"
+)
 JOB_START = "2026-12-26T12:00:00Z"
 JOB_END = "2026-12-26T12:05:00Z"
 ARTIFACT_CREATED = "2026-12-26T12:04:00Z"
@@ -31,6 +34,7 @@ def _documents(*runs):
     return {
         f"{API}/commits/main": {"sha": MAIN_SHA},
         f"{API}/git/commits/{MAIN_SHA}": {"tree": {"sha": MAIN_TREE}},
+        MAIN_PUSH_RUNS: {"total_count": 0, "workflow_runs": []},
         f"{API}/actions/workflows/checks.yaml/runs?status=success&per_page=30&page=1": {
             "total_count": len(runs),
             "workflow_runs": list(runs),
@@ -38,15 +42,17 @@ def _documents(*runs):
     }
 
 
-def _run(run_id, *, head_sha=CANDIDATE_SHA, attempt=1, number=None, source_id=UPSTREAM_ID):
-    """Build one successful Checks run identity with its displayed build components."""
+def _run(run_id, *, attempt=1, source_id=UPSTREAM_ID, topic=False):
+    """Build a successful Checks run on main or an upstream topic branch."""
     return {
         "id": run_id,
-        "head_sha": head_sha,
+        "head_sha": CANDIDATE_SHA if topic else MAIN_SHA,
+        "head_branch": "codex/example" if topic else "main",
+        "event": "pull_request" if topic else "workflow_dispatch",
         "repository": {"id": UPSTREAM_ID},
         "head_repository": {"id": source_id},
         "run_attempt": attempt,
-        "run_number": run_id if number is None else number,
+        "run_number": run_id,
     }
 
 
@@ -118,12 +124,42 @@ def _add_run(documents, run, *, artifacts=(), jobs=None):
     }
 
 
+def _add_main_reuse(documents, *, tree=MAIN_TREE, artifact_id=4304):
+    """Record the existing main Checks log format for reuse of candidate build 304.2."""
+    main_push = {**_run(306), "event": "push"}
+    documents[MAIN_PUSH_RUNS] = {"total_count": 1, "workflow_runs": [main_push]}
+    job = {
+        **_quality_job(
+            main_push,
+            steps=[
+                {
+                    "name": "Reuse an identical validated main merge when proven",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            ],
+        ),
+        "id": 6306,
+        "name": "candidate / Candidate and pre-build checks",
+    }
+    _add_run(documents, main_push, jobs=[job])
+    run_url = "https://github.com/patrickvorgers/open-energy-planner/actions/runs/304"
+    documents[f"{API}/actions/jobs/6306/logs"] = (
+        f"2026-12-26T12:06:01.0000000Z Identical tested Git tree: `{tree}`.\n"
+        "2026-12-26T12:06:01.0000100Z \n"
+        "2026-12-26T12:06:01.0000200Z "
+        f"Reuse [successful candidate run 304]({run_url}) and its "
+        f"[original installation bundle 304.2]({run_url}/artifacts/{artifact_id}). "
+        "No new installation build was created.\n"
+    )
+
+
 def test_selects_newest_bundle_from_tested_tree_and_pins_artifact():
     """Newest run without an unexpired matching tested tree is skipped for exact asset proof."""
     no_bundle = _run(301)
     expired_bundle = _run(302)
-    wrong_tree = _run(303, head_sha=OTHER_SHA)
-    matching = _run(304, attempt=2, number=304)
+    wrong_tree = _run(303)
+    matching = _run(304, attempt=2, topic=True)
     older_match = _run(305)
     documents = _documents(no_bundle, expired_bundle, wrong_tree, matching, older_match)
     _add_run(documents, no_bundle)
@@ -139,6 +175,7 @@ def test_selects_newest_bundle_from_tested_tree_and_pins_artifact():
         jobs=[_quality_job(wrong_tree, tree=OTHER_TREE)],
     )
     _add_run(documents, matching, artifacts=[_artifact(4304, matching)])
+    _add_main_reuse(documents)
     requested = []
 
     def get(url):
@@ -147,9 +184,37 @@ def test_selects_newest_bundle_from_tested_tree_and_pins_artifact():
         return documents[url]
 
     assert select_latest_bundle(get) == (304, 4304, "304.2")
-    assert all("branch=" not in url for url in requested)
+    assert any("status=success&per_page=30&page=1" in url for url in requested)
     assert f"{API}/git/commits/{CANDIDATE_SHA}" not in requested
     assert not any("/actions/runs/305/artifacts" in url for url in requested)
+
+
+def test_upstream_topic_bundle_requires_main_reuse_proof():
+    """An upstream topic wrapper cannot authorize its own matching artifact."""
+    topic = _run(304, attempt=2, topic=True)
+    documents = _documents(topic)
+    _add_run(documents, topic, artifacts=[_artifact(4304, topic)])
+
+    with pytest.raises(BundleSelectionError, match=f"current main commit {MAIN_SHA}"):
+        select_latest_bundle(documents.__getitem__)
+
+
+@pytest.mark.parametrize(
+    ("tree", "artifact_id", "error"),
+    [
+        (OTHER_TREE, 4304, "Invalid main Checks reuse evidence"),
+        (MAIN_TREE, 4305, "differs from main's reuse evidence"),
+    ],
+)
+def test_main_reuse_proof_must_match_tree_and_artifact(tree, artifact_id, error):
+    """A trusted receipt cannot authorize a different tree or artifact."""
+    topic = _run(304, attempt=2, topic=True)
+    documents = _documents(topic)
+    _add_run(documents, topic, artifacts=[_artifact(4304, topic)])
+    _add_main_reuse(documents, tree=tree, artifact_id=artifact_id)
+
+    with pytest.raises(BundleSelectionError, match=error):
+        select_latest_bundle(documents.__getitem__)
 
 
 def test_fork_run_cannot_claim_current_main_tree():
@@ -275,7 +340,7 @@ def test_paginates_successful_runs_until_a_matching_bundle_is_found():
 def test_no_matching_bundle_fails_with_current_main_sha():
     """Expired and different-tree bundles never stand in for the current main tree."""
     wrong_tree = _run(401)
-    expired_bundle = _run(402, head_sha=OTHER_SHA)
+    expired_bundle = _run(402)
     documents = _documents(wrong_tree, expired_bundle)
     _add_run(
         documents,
@@ -308,9 +373,14 @@ def test_github_get_bounds_request_timeout(monkeypatch):
             """Close without suppressing exceptions."""
             return False
 
-    def urlopen(_request, timeout=None):
-        """Capture the timeout passed by the production reader."""
+    def urlopen(request, timeout=None):
+        """Verify the read timeout and credential scope on a storage redirect."""
         seen["timeout"] = timeout
+        redirect = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://storage.example.invalid/job-log"
+        )
+        assert request.get_header("Authorization") == "Bearer token"
+        assert not redirect.has_header("Authorization")
         return Response()
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
