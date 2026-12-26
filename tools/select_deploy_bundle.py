@@ -1,118 +1,277 @@
-"""Select the newest unexpired deployment bundle built for the current main tree."""
+"""Select the newest tested Checks bundle for the current main tree."""
 
 import json
 import os
+import re
 import sys
 import urllib.request
+from datetime import UTC, datetime
 
 REPOSITORY = "patrickvorgers/open-energy-planner"
 API_ROOT = f"https://api.github.com/repos/{REPOSITORY}"
 BUNDLE_ARTIFACT = "installation-bundle-amd64"
+QUALITY_JOB = "Quality and integration (AMD64)"
+BUNDLE_STEPS = (
+    "Build matched private installation bundle",
+    "Preserve matched installation artifacts",
+)
+TREE_STEP_PREFIXES = ("Full CI source tree: ", "Selected CI source tree: ")
+TREE_STEP_PATTERN = re.compile(r"^(?:Full|Selected) CI source tree: ([0-9a-f]{40})(?: \([^)]+\))?$")
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+REQUEST_TIMEOUT_SECONDS = 20
 RUNS_PER_PAGE = 30
 ARTIFACTS_PER_PAGE = 100
+JOBS_PER_PAGE = 100
 
 
 class BundleSelectionError(RuntimeError):
-    """Report why no current, unexpired deployment bundle could be selected."""
+    """Report why no verified current deployment bundle could be selected."""
 
 
 def github_get(token):
-    """Return a reader for GitHub REST JSON endpoints using the supplied token."""
+    """Return a reader for bounded GitHub REST JSON requests."""
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
     }
 
     def get(url):
-        """Read one GitHub REST JSON document."""
+        """Read one GitHub REST JSON document with a finite timeout."""
         request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return json.load(response)
 
     return get
 
 
-def _has_unexpired_bundle(artifacts):
-    """Return whether an artifact page contains a current installation bundle."""
-    return any(
-        artifact.get("name") == BUNDLE_ARTIFACT and artifact.get("expired") is False
-        for artifact in artifacts.get("artifacts", [])
-    )
-
-
-def _run_matches_main_tree(get, run_id, head_sha, main_tree):
-    """Return whether one successful run has an unexpired bundle for main's tree."""
+def _read_json(get, url, description):
+    """Treat unavailable or malformed API evidence as a selection failure."""
     try:
-        artifacts = get(f"{API_ROOT}/actions/runs/{run_id}/artifacts?per_page={ARTIFACTS_PER_PAGE}")
-        if not _has_unexpired_bundle(artifacts):
-            return False
-        commit = get(f"{API_ROOT}/git/commits/{head_sha}")
-    except (OSError, ValueError):
-        return False
-    return commit.get("tree", {}).get("sha") == main_tree
+        document = get(url)
+    except (OSError, ValueError) as error:
+        raise BundleSelectionError(f"Could not read {description}: {error}") from error
+    if not isinstance(document, dict):
+        raise BundleSelectionError(f"Could not read {description}: invalid response.")
+    return document
+
+
+def _rows(document, key, description, *, paginated=False):
+    """Read evidence rows, allowing further pages only for the run listing."""
+    rows = document.get(key)
+    if not isinstance(rows, list):
+        raise BundleSelectionError(f"Invalid {description} evidence.")
+    total_count = document.get("total_count")
+    if "total_count" in document and type(total_count) is not int:
+        raise BundleSelectionError(f"Invalid {description} evidence.")
+    if not paginated and type(total_count) is int and total_count > len(rows):
+        raise BundleSelectionError(f"Incomplete {description} evidence.")
+    return rows
+
+
+def _positive_int(value, description):
+    """Require a positive API integer for an identifier or run number."""
+    if type(value) is not int or value <= 0:
+        raise BundleSelectionError(f"Invalid {description}.")
+    return value
+
+
+def _sha(value, description):
+    """Require a full lowercase Git SHA from API evidence."""
+    if not isinstance(value, str) or SHA_PATTERN.fullmatch(value) is None:
+        raise BundleSelectionError(f"Invalid {description}.")
+    return value
+
+
+def _timestamp(value, description):
+    """Parse an offset-aware API timestamp for attempt binding."""
+    if not isinstance(value, str):
+        raise BundleSelectionError(f"Missing {description} timestamp.")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise BundleSelectionError(f"Invalid {description} timestamp.") from error
+    if parsed.tzinfo is None:
+        raise BundleSelectionError(f"Invalid {description} timestamp.")
+    return parsed.astimezone(UTC)
 
 
 def _current_main(get):
     """Return the current main commit SHA and its Git tree SHA."""
-    main = get(f"{API_ROOT}/commits/main")
-    main_sha = main.get("sha")
-    if not isinstance(main_sha, str) or not main_sha:
-        raise BundleSelectionError("Could not read the current main commit SHA.")
-    main_commit = get(f"{API_ROOT}/git/commits/{main_sha}")
-    main_tree = main_commit.get("tree", {}).get("sha")
-    if not isinstance(main_tree, str) or not main_tree:
-        raise BundleSelectionError(f"Could not read the tree for current main commit {main_sha}.")
+    main = _read_json(get, f"{API_ROOT}/commits/main", "current main commit")
+    main_sha = _sha(main.get("sha"), "current main commit SHA")
+    main_commit = _read_json(
+        get,
+        f"{API_ROOT}/git/commits/{main_sha}",
+        f"tree for current main commit {main_sha}",
+    )
+    tree = main_commit.get("tree")
+    main_tree = _sha(
+        tree.get("sha") if isinstance(tree, dict) else None,
+        "current main tree SHA",
+    )
     return main_sha, main_tree
 
 
+def _quality_job(get, run_id, attempt, head_sha):
+    """Return the successful quality job for the exact run attempt, or None when skipped."""
+    document = _read_json(
+        get,
+        f"{API_ROOT}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={JOBS_PER_PAGE}",
+        f"Checks jobs for run {run_id} attempt {attempt}",
+    )
+    jobs = _rows(document, "jobs", "Checks job")
+    matching = [job for job in jobs if isinstance(job, dict) and job.get("name") == QUALITY_JOB]
+    if len(matching) != 1:
+        raise BundleSelectionError(f"Run {run_id} has no unique {QUALITY_JOB} job.")
+    job = matching[0]
+    if (
+        job.get("run_id"),
+        job.get("run_attempt"),
+        job.get("head_sha"),
+    ) != (run_id, attempt, head_sha):
+        raise BundleSelectionError(f"Run {run_id} quality job identity does not match its attempt.")
+    if job.get("status") != "completed":
+        raise BundleSelectionError(f"Run {run_id} quality job is incomplete.")
+    if job.get("conclusion") != "success":
+        return None
+    return job
+
+
+def _tested_tree(quality_job, run_id):
+    """Return the tested tree recorded by the successful quality job."""
+    steps = quality_job.get("steps")
+    if not isinstance(steps, list):
+        raise BundleSelectionError(f"Run {run_id} has no quality step evidence.")
+    for name in BUNDLE_STEPS:
+        matches = [step for step in steps if isinstance(step, dict) and step.get("name") == name]
+        if (
+            len(matches) != 1
+            or matches[0].get("status") != "completed"
+            or matches[0].get("conclusion") != "success"
+        ):
+            raise BundleSelectionError(f"Run {run_id} did not complete installation packaging.")
+    tree_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and isinstance(step.get("name"), str)
+        and step["name"].startswith(TREE_STEP_PREFIXES)
+        and step.get("status") == "completed"
+        and step.get("conclusion") == "success"
+    ]
+    if len(tree_steps) != 1:
+        raise BundleSelectionError(f"Run {run_id} has missing or ambiguous tested tree evidence.")
+    match = TREE_STEP_PATTERN.fullmatch(tree_steps[0]["name"])
+    if match is None:
+        raise BundleSelectionError(f"Run {run_id} has invalid tested tree evidence.")
+    return match.group(1)
+
+
+def _bundle_artifacts(document):
+    """Return unexpired installation bundle artifacts from one complete run."""
+    rows = _rows(document, "artifacts", "artifact")
+    return [
+        artifact
+        for artifact in rows
+        if isinstance(artifact, dict)
+        and artifact.get("name") == BUNDLE_ARTIFACT
+        and artifact.get("expired") is False
+    ]
+
+
+def _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job):
+    """Return the unique bundle artifact created by this successful quality job attempt."""
+    if not bundle_artifacts:
+        return None
+    job_started = _timestamp(quality_job.get("started_at"), "quality job start")
+    job_completed = _timestamp(quality_job.get("completed_at"), "quality job completion")
+    matched = []
+    for artifact in bundle_artifacts:
+        artifact_id = _positive_int(artifact.get("id"), "bundle artifact id")
+        workflow_run = artifact.get("workflow_run")
+        if (
+            not isinstance(workflow_run, dict)
+            or workflow_run.get("id") != run_id
+            or workflow_run.get("head_sha") != head_sha
+        ):
+            raise BundleSelectionError("Bundle artifact is not bound to the selected Checks run.")
+        created = _timestamp(artifact.get("created_at"), "bundle artifact creation")
+        if job_started <= created <= job_completed:
+            matched.append(artifact_id)
+    if len(matched) > 1:
+        raise BundleSelectionError("Run has ambiguous current installation bundle artifacts.")
+    return matched[0] if matched else None
+
+
 def _matching_run(get, rows, main_tree):
-    """Return the first run on one page with an unexpired bundle for main's tree."""
+    """Return the first verified run and artifact matching main's tested tree."""
     for run in rows:
-        run_id = run.get("id")
-        head_sha = run.get("head_sha")
-        if type(run_id) is not int or not isinstance(head_sha, str) or not head_sha:
+        if not isinstance(run, dict):
+            raise BundleSelectionError("Invalid Checks run evidence.")
+        run_id = _positive_int(run.get("id"), "Checks run id")
+        attempt = _positive_int(run.get("run_attempt"), "Checks run attempt")
+        run_number = _positive_int(run.get("run_number"), "Checks run number")
+        head_sha = _sha(run.get("head_sha"), "Checks run head SHA")
+        artifacts = _read_json(
+            get,
+            f"{API_ROOT}/actions/runs/{run_id}/artifacts?per_page={ARTIFACTS_PER_PAGE}",
+            f"artifacts for Checks run {run_id}",
+        )
+        bundle_artifacts = _bundle_artifacts(artifacts)
+        if not bundle_artifacts:
             continue
-        if _run_matches_main_tree(get, run_id, head_sha, main_tree):
-            return run_id
+        quality_job = _quality_job(get, run_id, attempt, head_sha)
+        if quality_job is None:
+            continue
+        tested_tree = _tested_tree(quality_job, run_id)
+        if tested_tree != main_tree:
+            continue
+        artifact_id = _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job)
+        if artifact_id is None:
+            continue
+        return run_id, artifact_id, f"{run_number}.{attempt}"
     return None
 
 
-def select_latest_bundle_run(get):
-    """Return the newest successful Checks run whose unexpired bundle has main's tree.
+def select_latest_bundle(get):
+    """Return the newest successful Checks run, artifact and build verified for main's tree.
 
     Raises BundleSelectionError naming the current main SHA when no run matches.
     """
     main_sha, main_tree = _current_main(get)
     page = 1
     while True:
-        runs = get(
+        runs = _read_json(
+            get,
             f"{API_ROOT}/actions/workflows/checks.yaml/runs"
-            f"?status=success&per_page={RUNS_PER_PAGE}&page={page}"
+            f"?status=success&per_page={RUNS_PER_PAGE}&page={page}",
+            f"successful Checks runs page {page}",
         )
-        rows = runs.get("workflow_runs", [])
-        run_id = _matching_run(get, rows, main_tree)
-        if run_id is not None:
-            return run_id
+        rows = _rows(runs, "workflow_runs", "workflow run", paginated=True)
+        selection = _matching_run(get, rows, main_tree)
+        if selection is not None:
+            return selection
         if len(rows) < RUNS_PER_PAGE:
             break
         page += 1
     raise BundleSelectionError(
-        f"No successful Checks run has an unexpired {BUNDLE_ARTIFACT} artifact "
-        f"matching the current main commit {main_sha}."
+        f"No successful Checks run has a verified unexpired {BUNDLE_ARTIFACT} artifact "
+        f"for the current main commit {main_sha}."
     )
 
 
 def main():
-    """Print the selected run ID and reject the deployment when none matches."""
+    """Print verified run, artifact and build identifiers, or reject the deployment."""
     token = os.environ.get("GITHUB_TOKEN", "")
     if not token:
-        raise BundleSelectionError("GITHUB_TOKEN is required to select a dev bundle.")
+        print("GITHUB_TOKEN is required to select a dev bundle.", file=sys.stderr)
+        return 1
     try:
-        run_id = select_latest_bundle_run(github_get(token))
+        run_id, artifact_id, build = select_latest_bundle(github_get(token))
     except BundleSelectionError as error:
         print(error, file=sys.stderr)
         return 1
-    print(run_id)
+    print(run_id, artifact_id, build)
     return 0
 
 

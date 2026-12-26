@@ -26,12 +26,14 @@ imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
 failed deployment the backups stay in the printed temp directory for manual
 restore. It also updates `/config/custom_components/open_energy_planner`.
 
-In dev mode the script searches recent successful `checks.yaml` runs across branches
-for the newest non-expired `installation-bundle-amd64` artifact whose commit tree
-matches the current `main` tree. This also finds PR candidate bundles that `main`
-reused after a merge. If no matching bundle exists, deployment stops with the current
-`main` commit SHA instead of falling back to an older bundle. A manual `RUN_ID`
-overrides the automatic selection.
+In dev mode the script searches recent successful `checks.yaml` runs across branches.
+For each unexpired `installation-bundle-amd64` artifact, it verifies the successful
+Quality job for that exact run attempt and requires its recorded tested source tree
+to match the current `main` tree. This also finds PR candidate bundles that `main`
+reused after a merge. The selected artifact ID is pinned for download, and its build
+must match the selected run attempt before the host is changed. If no verified
+bundle exists, deployment stops with the current `main` commit SHA instead of
+falling back to an older bundle. A manual `RUN_ID` remains an explicit override.
 
 Dev builds keep the build number `run_number.run_attempt` from the selected Checks
 run. The app version is always set to the latest published release tag, even when no

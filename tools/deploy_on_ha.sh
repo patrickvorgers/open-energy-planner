@@ -29,6 +29,8 @@ INTEGRATION_ZIP="$TMP_DIR/open_energy_planner.zip"
 STAGING="$TMP_DIR/staging"
 ART_JSON="$TMP_DIR/artifacts.json"
 CHECKSUMS="$TMP_DIR/SHA256SUMS"
+ART_ID=""
+BUNDLE_BUILD=""
 
 # Always get the latest release tag for the version number.
 # This is an operator requirement: a dev build must show the latest release version.
@@ -42,21 +44,25 @@ if [ -n "$GITHUB_TOKEN" ]; then
   API="https://api.github.com/repos/${REPO}"
   AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
   if [ -z "${RUN_ID:-}" ]; then
-    echo "Looking up latest successful Checks run with an unexpired bundle for the current main tree..."
-    if ! RUN_ID=$(python3 "$TOOLS_DIR/select_deploy_bundle.py"); then
+    echo "Looking up latest tested Checks bundle for the current main tree..."
+    if ! SELECTION=$(python3 "$TOOLS_DIR/select_deploy_bundle.py"); then
       exit 1
     fi
-    if [ -z "$RUN_ID" ]; then
-      echo "No Checks run was selected for the current main tree."
+    read -r RUN_ID ART_ID BUNDLE_BUILD <<<"$SELECTION"
+    if [[ ! "$RUN_ID" =~ ^[1-9][0-9]*$ ||
+          ! "$ART_ID" =~ ^[1-9][0-9]*$ ||
+          ! "$BUNDLE_BUILD" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ]]; then
+      echo "Checks bundle selection returned incomplete evidence."
       exit 1
     fi
   fi
   echo "Dev mode: run $RUN_ID"
 
-  curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
-       "${API}/actions/runs/${RUN_ID}/artifacts?per_page=100" -o "$ART_JSON"
+  if [ -z "${ART_ID:-}" ]; then
+    curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
+         "${API}/actions/runs/${RUN_ID}/artifacts?per_page=100" -o "$ART_JSON"
 
-  ART_ID=$(python3 - "$ART_JSON" <<'PY'
+    ART_ID=$(python3 - "$ART_JSON" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 for artifact in data.get("artifacts", []):
@@ -65,15 +71,16 @@ for artifact in data.get("artifacts", []):
         break
 PY
 )
-  if [ -z "$ART_ID" ]; then
-    echo "Unexpired artifact installation-bundle-amd64 not found. Available artifacts:"
-    python3 - "$ART_JSON" <<'PY' || true
+    if [ -z "$ART_ID" ]; then
+      echo "Unexpired artifact installation-bundle-amd64 not found. Available artifacts:"
+      python3 - "$ART_JSON" <<'PY' || true
 import json, sys
 data = json.load(open(sys.argv[1]))
 for artifact in data.get("artifacts", []):
     print(" -", artifact.get("name"))
 PY
-    exit 1
+      exit 1
+    fi
   fi
   echo "Artifact id: $ART_ID"
 
@@ -136,6 +143,10 @@ set_version "$SRC_DIR"
 
 NEW_BUILD=$(grep -rho '"build"[[:space:]]*:[[:space:]]*"[^"]*"' "$SRC_DIR" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
 echo "New build: ${NEW_BUILD:-unknown}"
+if [ -n "$BUNDLE_BUILD" ] && [ "$NEW_BUILD" != "$BUNDLE_BUILD" ]; then
+  echo "Verification failed: bundle build '${NEW_BUILD:-unknown}' does not match selected Checks build '$BUNDLE_BUILD'."
+  exit 1
+fi
 
 # Prepare the integration in the private temp directory before touching the host.
 # open_energy_planner.zip holds manifest.json, build-info.json and the component files at its root.
