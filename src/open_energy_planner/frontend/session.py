@@ -53,6 +53,32 @@ def trusted_session_cookie_value(token, session_id, expires):
     return f"{session_id}.{expires_seconds}.{signature}"
 
 
+def _valid_session_id(session_id):
+    """Return whether a session identity is a fixed-length hexadecimal identifier."""
+    return len(session_id) == 32 and all(character in string.hexdigits for character in session_id)
+
+
+def _valid_expiry_text(expires_text):
+    """Return whether an expiry component is bounded ASCII decimal digits."""
+    return expires_text.isascii() and expires_text.isdigit() and len(expires_text) <= 16
+
+
+def _trusted_signature(token, session_id, expires_text):
+    """Compute the persistent-session signature for one identity and expiry."""
+    return hmac.new(
+        token.encode("utf-8"),
+        _TRUSTED_SESSION_CONTEXT + session_id.encode("ascii") + b"." + expires_text.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _session_revoked(session_id, revoked):
+    """Return whether this session or all persistent sessions are revoked."""
+    return revoked is not None and (
+        SESSION_REVOCATION_BLOCK_ALL in revoked or session_id in revoked
+    )
+
+
 def trusted_session_identity(value, token, now=None, revoked=None):
     """Return the signed session identity and expiry, rejecting invalid or revoked cookies."""
     if not token or not value:
@@ -61,21 +87,14 @@ def trusted_session_identity(value, token, now=None, revoked=None):
     if len(parts) != 3:
         return None
     session_id, expires_text, signature = parts
-    if len(session_id) != 32 or any(character not in string.hexdigits for character in session_id):
+    if not _valid_session_id(session_id) or not _valid_expiry_text(expires_text):
         return None
-    if not expires_text.isascii() or not expires_text.isdigit() or len(expires_text) > 16:
-        return None
-    if revoked is not None and SESSION_REVOCATION_BLOCK_ALL in revoked:
-        return None
-    expected_signature = hmac.new(
-        token.encode("utf-8"),
-        _TRUSTED_SESSION_CONTEXT + session_id.encode("ascii") + b"." + expires_text.encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not _constant_time_text_equal(signature, expected_signature):
+    if not _constant_time_text_equal(
+        signature, _trusted_signature(token, session_id, expires_text)
+    ):
         return None
     expires = int(expires_text)
-    if expires <= _timestamp(now) or (revoked is not None and session_id in revoked):
+    if expires <= _timestamp(now) or _session_revoked(session_id, revoked):
         return None
     return session_id, expires
 
