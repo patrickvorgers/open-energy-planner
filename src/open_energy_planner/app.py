@@ -626,7 +626,7 @@ def _register_planning_activity(wiring):
     return events
 
 
-def _create_http_application(token, repository, lock, save_state, session_revocations):
+def _create_http_application(token, repository, lock, save_state):
     """Compose request authentication, revocation durability and timing in order."""
     from .home_assistant.plan_status_watch import WATCH_PATH
     from .runtime.diagnostics.http import phase, timed_lock
@@ -651,6 +651,7 @@ def _create_http_application(token, repository, lock, save_state, session_revoca
             request.headers.get("Authorization", "").encode("utf-8", "replace"),
             f"Bearer {token}".encode(),
         )
+        session_revocations = request.app["session_revocations"]
         if bearer_valid:
             response = await handler(request)
             if browser_session_requested(request):
@@ -714,7 +715,7 @@ def _create_http_application(token, repository, lock, save_state, session_revoca
     )
     register_request_timing(app)
     app["admin_token"] = token
-    app["session_revocations"] = session_revocations
+    app["session_revocations"] = {}
     return app
 
 
@@ -1470,7 +1471,6 @@ def create_app(
     database_url=DATABASE_URL_UNSET,
     migrate_database=False,
     mcp_host_port=None,
-    session_revocations=None,
 ):
     """Create the authenticated local API for an explicit synthetic or HA input mode.
 
@@ -1621,13 +1621,7 @@ def create_app(
         if cancellation is not None:
             raise cancellation
 
-    app = _create_http_application(
-        token,
-        repository,
-        lock,
-        save_state,
-        session_revocations if session_revocations is not None else {},
-    )
+    app = _create_http_application(token, repository, lock, save_state)
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _register_ingress(app, ingress_peer, solve_capture)

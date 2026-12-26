@@ -137,6 +137,7 @@ class MaintenanceHost:
         self.schema_progress = None
         self.boot_task = None
         self.schema_started = asyncio.Event()
+        self.session_revocations = {}
 
     def record(self, **changes):
         """Replace private recovery evidence before crossing any externally meaningful boundary."""
@@ -350,6 +351,7 @@ class MaintenanceHost:
         except BaseException:
             await self.stop_runtime()
             raise
+        application["session_revocations"] = self.session_revocations
 
         @web.middleware
         async def private_gateway(request, handler):
@@ -664,7 +666,8 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
         raise ValueError("A local API token of at least 24 characters is required")
     revoked = {}
-    host = MaintenanceHost(directory, token, factory, {**options, "session_revocations": revoked})
+    host = MaintenanceHost(directory, token, factory, options)
+    host.session_revocations = revoked
 
     def maintenance_authorized(request):
         """Accept HA ingress, the administration token or a same-origin browser session."""
