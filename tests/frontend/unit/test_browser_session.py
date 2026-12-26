@@ -1,13 +1,14 @@
 """Verify standalone browser-session trust, renewal and sign-out contracts."""
 
 import asyncio
-import hashlib
 import hmac
 import time
+from base64 import urlsafe_b64encode
 
 import pytest
 from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestClient, TestServer
+from cryptography.fernet import Fernet
 
 from open_energy_planner.app import create_app
 from open_energy_planner.frontend.session import (
@@ -15,6 +16,7 @@ from open_energy_planner.frontend.session import (
     SESSION_REVOCATION_BLOCK_ALL,
     trusted_session_cookie_value,
     trusted_session_expiry,
+    trusted_session_identity,
 )
 
 TEST_TOKEN = "browser-session-test-0123456789abcdef"
@@ -27,7 +29,7 @@ MAX_AGE_SECONDS = 34560000
 
 
 def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
-    """Trust stores a persistent signed cookie only with an explicit opt-in over HTTPS or loopback."""
+    """Trust stores a persistent encrypted cookie only with an explicit opt-in over HTTPS or loopback."""
 
     async def scenario():
         """Exercise real session middleware for opt-out, insecure remote HTTP and HTTPS trust."""
@@ -82,9 +84,9 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             trusted_cookie = response.cookies[SESSION_COOKIE]
-            trusted_parts = trusted_cookie.value.split(".")
-            assert len(trusted_parts) == 3
-            assert len(trusted_parts[0]) == 32 and trusted_parts[1].isdigit()
+            identity, expiry = trusted_session_identity(trusted_cookie.value, TEST_TOKEN)
+            assert len(identity) == 32
+            assert expiry > time.time()
             assert trusted_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert trusted_cookie.get("expires")
             assert trusted_cookie["secure"] is True
@@ -104,7 +106,7 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             loopback_cookie = response.cookies[SESSION_COOKIE]
-            assert len(loopback_cookie.value.split(".")) == 3
+            assert trusted_session_identity(loopback_cookie.value, TEST_TOKEN) is not None
             assert loopback_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert not loopback_cookie["secure"]
 
@@ -124,32 +126,24 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
     asyncio.run(scenario())
 
 
-def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
+def test_trusted_cookie_validates_authenticity_expiry_and_token_rotation(tmp_path):
     """Tampered, expired and rotated-token cookies are rejected without exposing the token."""
     now = 1_800_000_000
     value = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 60)
-    parts = value.split(".")
-    assert len(parts) == 3 and parts[0] == SESSION_ID and parts[1] == str(now + 60)
-    assert TEST_TOKEN not in value
-    expected_signature = hmac.new(
-        TEST_TOKEN.encode("utf-8"),
-        b"open-energy-planner-browser-session-trusted"
-        + SESSION_ID.encode("ascii")
-        + b"."
-        + str(now + 60).encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-    assert parts[2] == expected_signature
+    assert TEST_TOKEN not in value and SESSION_ID not in value
+    derived_key = hmac.digest(
+        TEST_TOKEN.encode(), b"open-energy-planner-browser-session-trusted-fernet", "sha256"
+    )
+    payload = Fernet(urlsafe_b64encode(derived_key)).decrypt(value.encode())
+    assert payload == f"{SESSION_ID}.{now + 60}".encode()
     assert trusted_session_expiry(value, TEST_TOKEN, now) == now + 60
-    tampered_expiry = ".".join((parts[0], str(now + 120), parts[2]))
-    assert trusted_session_expiry(tampered_expiry, TEST_TOKEN, now) is None
-    tampered_signature = ".".join((parts[0], parts[1], parts[2][:-1] + "0"))
-    assert trusted_session_expiry(tampered_signature, TEST_TOKEN, now) is None
+    tampered_cookie = "A" + value[1:]
+    assert tampered_cookie != value
+    assert trusted_session_expiry(tampered_cookie, TEST_TOKEN, now) is None
+    assert trusted_session_expiry(payload.decode(), TEST_TOKEN, now) is None
     assert trusted_session_expiry(value, TEST_TOKEN, now + 60) is None
     assert trusted_session_expiry(value, ROTATED_TOKEN, now) is None
-    assert (
-        trusted_session_expiry("é" * 32 + "." + parts[1] + "." + parts[2], TEST_TOKEN, now) is None
-    )
+    assert trusted_session_expiry("é" + value[1:], TEST_TOKEN, now) is None
     uppercase_identity = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID.upper(), now + 60)
     assert trusted_session_expiry(uppercase_identity, TEST_TOKEN, now) is None
     assert trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_ID: now + 60}) is None
@@ -189,11 +183,11 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
             )
             assert response.status == 200
             renewed = response.cookies[SESSION_COOKIE]
-            renewed_parts = renewed.value.split(".")
-            assert len(renewed_parts) == 3 and renewed_parts[0] == session_id
-            assert renewed_parts[1].isdigit()
+            renewed_identity, renewed_expiry = trusted_session_identity(
+                renewed.value, TEST_TOKEN, now
+            )
+            assert renewed_identity == session_id
             assert renewed["max-age"] == str(MAX_AGE_SECONDS)
-            renewed_expiry = int(renewed_parts[1])
             assert renewed_expiry >= now + MAX_AGE_SECONDS - 5
             assert renewed_expiry > now + 30
             assert trusted_session_expiry(renewed.value, TEST_TOKEN, now) == renewed_expiry
@@ -220,7 +214,7 @@ def test_explicit_browser_sign_in_rotates_existing_trusted_identity(tmp_path):
             )
             assert response.status == 204
             cookie = response.cookies[SESSION_COOKIE]
-            new_identity = cookie.value.split(".")[0]
+            new_identity, _ = trusted_session_identity(cookie.value, TEST_TOKEN)
             assert new_identity != SESSION_ID
             assert cookie["max-age"] == str(MAX_AGE_SECONDS)
             old = await client.get(
@@ -231,7 +225,10 @@ def test_explicit_browser_sign_in_rotates_existing_trusted_identity(tmp_path):
                 "/v1/readiness", headers={"Cookie": f"{SESSION_COOKIE}={cookie.value}"}
             )
             assert active.status == 200
-            assert active.cookies[SESSION_COOKIE].value.split(".")[0] == new_identity
+            renewed_identity, _ = trusted_session_identity(
+                active.cookies[SESSION_COOKIE].value, TEST_TOKEN
+            )
+            assert renewed_identity == new_identity
 
     asyncio.run(scenario())
 
@@ -252,7 +249,10 @@ def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
                 },
             )
             assert trusted.status == 200
-            assert len(trusted.cookies[SESSION_COOKIE].value.split(".")) == 3
+            assert (
+                trusted_session_identity(trusted.cookies[SESSION_COOKIE].value, TEST_TOKEN)
+                is not None
+            )
 
             untrusted = await client.get(
                 "/v1/notifications",
@@ -288,8 +288,8 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             )
             assert response.status == 200
             trusted_value = response.cookies[SESSION_COOKIE].value
-            trusted_parts = trusted_value.split(".")
-            assert len(trusted_parts) == 3 and len(trusted_parts[0]) == 32
+            session_id, _ = trusted_session_identity(trusted_value, TEST_TOKEN)
+            assert len(session_id) == 32
             origin = str(client.make_url("/")).rstrip("/")
 
             assert (
@@ -327,7 +327,7 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             for revoked_value in (
                 trusted_value,
                 trusted_session_cookie_value(
-                    TEST_TOKEN, trusted_parts[0], int(time.time()) + MAX_AGE_SECONDS
+                    TEST_TOKEN, session_id, int(time.time()) + MAX_AGE_SECONDS
                 ),
             ):
                 assert (

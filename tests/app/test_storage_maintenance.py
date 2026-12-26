@@ -7,6 +7,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
+from open_energy_planner.frontend.session import trusted_session_identity
 from open_energy_planner.runtime.maintenance import (
     MAINTENANCE,
     SESSION_REVOCATIONS_FILE,
@@ -156,9 +157,8 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             )
             assert response.status == 204
             cookie = response.cookies["oep_session"]
-            cookie_parts = cookie.value.split(".")
-            assert len(cookie_parts) == 3 and len(cookie_parts[0]) == 32
-            assert cookie_parts[1].isdigit()
+            session_id, _ = trusted_session_identity(cookie.value, TOKEN)
+            assert len(session_id) == 32
             assert cookie["max-age"] == "34560000"
 
             response = await client.get("/setup/session")
@@ -169,9 +169,8 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 "build_info": {"status": "unavailable"},
             }
             renewed = response.cookies["oep_session"]
-            renewed_parts = renewed.value.split(".")
-            assert len(renewed_parts) == 3 and renewed_parts[0] == cookie_parts[0]
-            assert renewed_parts[1].isdigit()
+            renewed_id, _ = trusted_session_identity(renewed.value, TOKEN)
+            assert renewed_id == session_id
             assert renewed["max-age"] == "34560000"
 
             response = await client.get("/v1/storage/migration")
@@ -268,7 +267,7 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
                 },
             )
             assert login.status == 200
-            session_id = login.cookies["oep_session"].value.split(".")[0]
+            session_id, _ = trusted_session_identity(login.cookies["oep_session"].value, TOKEN)
             origin = str(client.make_url("/")).rstrip("/")
             original_save = host.save_session_revocations
 

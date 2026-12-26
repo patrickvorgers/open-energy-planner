@@ -259,14 +259,14 @@ browser storage.
 
 Without **Trust this browser**, `oep_session` is a browser-session cookie with
 no Max-Age or Expires and a 64-character HMAC derived from the administration
-token. With the explicit opt-in on HTTPS or a loopback host, its value contains
-a random session identity, the Unix expiry and an HMAC over a domain-separated
-context, that identity and the expiry. The cookie has Max-Age 400 days and is
+token. With the explicit opt-in on HTTPS or a loopback host, the app encrypts a random session
+identity and Unix expiry with Fernet using a dedicated key derived from the
+administration token. The cookie has Max-Age 400 days and is
 renewed on authenticated use while preserving its session identity. An explicit
 sign-in creates a new identity and revokes the previous trusted one. Invalid,
 tampered, expired or signed-out session identities are rejected. Replacing the
-administration token invalidates every trusted cookie because the signature
-depends on the current token. The token form binds its browser-session and
+administration token invalidates every trusted cookie because the encryption
+key depends on the current token. The token form binds its browser-session and
 optional trust decision to a same-origin `POST /setup/sign-in` before the page
 data is loaded. It sends the Bearer token and adds `X-OEP-Trust-Browser: 1` only
 when selected. The page leaves the token form open when the exchange fails.

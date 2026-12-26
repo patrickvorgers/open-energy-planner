@@ -6,12 +6,14 @@ import ipaddress
 import logging
 import secrets
 import time
+from base64 import urlsafe_b64encode
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import formatdate
 from urllib.parse import urlsplit
 
 from aiohttp import web
+from cryptography.fernet import Fernet, InvalidToken
 
 from open_energy_planner.build_info import BUILD_STATUS, HEADER_FIELDS
 from open_energy_planner.demand.calculation.model import digest
@@ -23,7 +25,7 @@ TRUST_REQUEST_HEADER = "X-OEP-Trust-Browser"
 SESSION_REVOCATION_BLOCK_ALL = "*"
 TRUSTED_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _SESSION_CONTEXT = b"open-energy-planner-browser-session"
-_TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted"
+_TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted-fernet"
 
 
 @dataclass(slots=True)
@@ -55,10 +57,9 @@ def session_cookie_value(token):
 
 
 def trusted_session_cookie_value(token, session_id, expires):
-    """Derive a signed persistent cookie value with a stable session identity and expiry."""
-    expires_text = str(int(expires))
-    mac = _trusted_cookie_mac(token, session_id, expires_text)
-    return f"{session_id}.{expires_text}.{mac}"
+    """Encrypt the persistent cookie identity and expiry for the browser."""
+    payload = f"{session_id}.{int(expires)}".encode("ascii")
+    return _trusted_cookie_cipher(token).encrypt(payload).decode("ascii")
 
 
 def _valid_session_id(session_id):
@@ -73,13 +74,10 @@ def _valid_expiry_text(expires_text):
     return expires_text.isascii() and expires_text.isdigit() and len(expires_text) <= 16
 
 
-def _trusted_cookie_mac(token, session_id, expires_text):
-    """Authenticate public cookie fields without returning the installation token."""
-    return hmac.digest(
-        token.encode("utf-8"),
-        _TRUSTED_SESSION_CONTEXT + session_id.encode("ascii") + b"." + expires_text.encode("ascii"),
-        hashlib.sha256,
-    ).hex()
+def _trusted_cookie_cipher(token):
+    """Derive a dedicated cookie encryption key from the installation token."""
+    key = hmac.digest(token.encode("utf-8"), _TRUSTED_SESSION_CONTEXT, "sha256")
+    return Fernet(urlsafe_b64encode(key))
 
 
 def _session_revoked(session_id, revoked):
@@ -90,18 +88,15 @@ def _session_revoked(session_id, revoked):
 
 
 def trusted_session_identity(value, token, now=None, revoked=None, *, allow_expired=False):
-    """Return the signed identity and expiry, allowing an expired cookie only for sign-out."""
+    """Return the authenticated identity and expiry, including expired cookies for sign-out."""
     if not token or not value:
         return None
-    parts = value.split(".")
-    if len(parts) != 3:
+    try:
+        payload = _trusted_cookie_cipher(token).decrypt(value.encode("ascii"))
+        session_id, _, expires_text = payload.decode("ascii").partition(".")
+    except (InvalidToken, UnicodeError):
         return None
-    session_id, expires_text, signature = parts
     if not _valid_session_id(session_id) or not _valid_expiry_text(expires_text):
-        return None
-    if not _constant_time_text_equal(
-        signature, _trusted_cookie_mac(token, session_id, expires_text)
-    ):
         return None
     expires = int(expires_text)
     if (not allow_expired and expires <= _timestamp(now)) or _session_revoked(session_id, revoked):
@@ -116,7 +111,7 @@ def trusted_session_expiry(value, token, now=None, revoked=None):
 
 
 def has_trusted_session_cookie(request, token, now=None, revoked=None):
-    """Report whether the request carries a valid signed persistent browser cookie."""
+    """Report whether the request carries a valid encrypted persistent browser cookie."""
     return (
         trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, now, revoked)
         is not None
@@ -248,7 +243,7 @@ def clear_session_cookie(response, request):
 
 
 def _revoke_trusted_cookie(request, token, revoked, save_revocations):
-    """Invalidate the signed identity for the longest outstanding renewal."""
+    """Invalidate the authenticated identity for the longest outstanding renewal."""
     identity = trusted_session_identity(
         request.cookies.get(SESSION_COOKIE, ""), token, allow_expired=True
     )

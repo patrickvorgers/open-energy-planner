@@ -92,12 +92,9 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
     expect(page.locator("#installation-shell")).to_be_visible()
 
     cookie = _session_cookie(page, url)
-    parts = cookie["value"].split(".")
-    assert len(parts) == 3 and parts[0] and parts[1].isdigit()
     assert TOKEN not in cookie["value"]
     now = time.time()
     assert now + 399 * 86400 < cookie["expires"] < now + 401 * 86400
-    assert abs(cookie["expires"] - int(parts[1])) < 5
     assert cookie["httpOnly"] is True
     assert cookie["sameSite"] == "Strict"
     assert cookie["path"] == "/"
@@ -164,7 +161,6 @@ def test_trusted_sign_in_survives_aborted_notification_read(app_page):
     expect(page.locator("#installation-shell")).to_be_visible()
 
     cookie = _session_cookie(page, url)
-    assert len(cookie["value"].split(".")) == 3
     assert cookie["expires"] > time.time() + 399 * 86400
     assert aborted
 
