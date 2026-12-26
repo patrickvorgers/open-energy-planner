@@ -2,7 +2,7 @@ import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
-import {SaveBar} from "./save-bar.js";
+import {guardNavigation, SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
 import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
@@ -1362,8 +1362,16 @@ async function loadConnectionCheck() {
     }
 }
 $("run-connection-check").addEventListener("click", loadConnectionCheck);
-window.addEventListener("hashchange", () => {
-    if (installationReady && location.hash === "#connection-check") showStep(-1);
+window.addEventListener("hashchange", event => {
+    if (!installationReady || location.hash !== "#connection-check") return;
+    if (guardNavigation(() => {
+        history.replaceState(history.state, "", event.newURL);
+        location.reload();
+    })) {
+        history.replaceState(history.state, "", event.oldURL);
+        return;
+    }
+    showStep(-1);
 });
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
