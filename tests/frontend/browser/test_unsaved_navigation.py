@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     edit_price_rule,
     open_primary_navigation,
     show_installation_sources,
+    sign_in,
 )
 from tests.frontend.browser.sensor_picker import pick_sensor
 
@@ -206,6 +207,51 @@ def test_navigation_rechecks_draft_after_consent_and_restores_unload_guard(app_p
         page.evaluate("setTimeout(() => location.reload(), 0)")
     assert native.value.type == "beforeunload"
     native.value.dismiss()
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_sign_out_confirms_draft_and_keeps_unload_guard_for_delayed_post(app_page, workspace):
+    """A confirmed sign-out with a draft waits for the POST without a native unload prompt."""
+    page, url = app_page
+    discover(page, url)
+    sign_in(page)
+    expect(page.locator("#installation-shell")).to_be_visible()
+    page.goto(
+        url
+        + ("/workspace?page=%2Fappliance-settings%2Fev" if workspace else "/appliance-settings/ev")
+    )
+    content = page.frame_locator("#workspace-content") if workspace else page
+    expect(content.locator("#settings")).to_be_visible()
+    capacity = add_vehicle_draft(content)
+    held, native_dialogs = [], []
+    page.on("dialog", lambda dialog: (native_dialogs.append(dialog.type), dialog.dismiss()))
+    page.route(url + "/setup/sign-out", lambda route: held.append(route))
+
+    def sign_out_button():
+        """Reveal and return the standalone sign-out button for the current viewport."""
+        button = page.get_by_role("button", name="Sign out", exact=True)
+        if not button.is_visible():
+            page.get_by_role("button", name="Menu", exact=True).click()
+        return button
+
+    sign_out_button().click()
+    confirmation = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
+    expect(confirmation).to_be_visible()
+    confirmation.get_by_role("button", name="Cancel", exact=True).click()
+    expect(capacity).to_have_value("74")
+    assert not held
+
+    sign_out_button().click()
+    confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(20)
+    assert held
+    assert any(cookie["name"] == "oep_session" for cookie in page.context.cookies(url))
+    held[0].continue_()
+    expect(content.locator("#connect")).to_be_visible()
+    assert native_dialogs == []
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
