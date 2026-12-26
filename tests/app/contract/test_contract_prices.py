@@ -320,8 +320,9 @@ def test_optional_rule_name_preserves_tariffs_and_unnamed_archive(tmp_path):
     assert archived.preview() == named.preview()
     document = json.loads(read_document(tmp_path, "contracts", f"{named.version}.json"))
     assert "name" not in document["periods"][0]
-    corrupt_document(tmp_path, "contracts", "current-rule-names.json", "null")
-    assert make_store(tmp_path, ContractStore).current == archived
+    for malformed in ("null", json.dumps({"version": named.version, "names": "not a list"})):
+        corrupt_document(tmp_path, "contracts", "current-rule-names.json", malformed)
+        assert make_store(tmp_path, ContractStore).current == archived
     body["periods"][0]["name"] = "  "
     reopened.save(parse_contract(body, NOW))
     assert make_store(tmp_path, ContractStore).current == archived

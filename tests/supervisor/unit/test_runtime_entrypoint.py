@@ -8,6 +8,15 @@ from open_energy_planner import app, supervisor
 from open_energy_planner.runtime import entrypoint
 
 
+def test_public_help_describes_market_area(monkeypatch, capsys):
+    """The public command describes the unchanged market-area argument using the product term."""
+    monkeypatch.setattr(sys, "argv", ["open_energy_planner.app", "--help"])
+    with pytest.raises(SystemExit) as result:
+        app.main()
+    assert result.value.code == 0
+    assert "Enable price inputs for this market area, e.g. NL" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("mode", ["none", "token", "socket"])
 def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_path, mode):
     """Demo startup preserves the web address and configures a separate MCP listener only under Supervisor."""
