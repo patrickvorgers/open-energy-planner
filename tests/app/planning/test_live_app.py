@@ -911,11 +911,11 @@ def test_installation_save_replans_once_from_current_measurements(
 ):
     """Announce synchronization and recalculate off schedule only after usable current inputs."""
     from open_energy_planner.live_inputs import LiveInputs
+    from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
     from open_energy_planner.prices.service import PriceService
     from open_energy_planner.prices.storage.adapters.store import PriceStore
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from tests.app.contract.support.settings import settings
-    from tests.app.contract.test_contract_prices import price_series
 
     original_init = LiveInputs.__init__
     instances = []
@@ -946,22 +946,15 @@ def test_installation_save_replans_once_from_current_measurements(
         """Supply fresh cached prices for a complete planning horizon."""
         now = datetime.now(UTC)
         start = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
-        series = price_series((0.2,) * 192)
-        offset = start - series.points[0].start
-        store = PriceStore(SqlDocuments(engine, "prices"))
-        store.save(
-            (
-                replace(
-                    series,
-                    received_at=now,
-                    issued_at=now,
-                    points=tuple(
-                        replace(point, start=point.start + offset, end=point.end + offset)
-                        for point in series.points
-                    ),
-                ),
+        quarter = timedelta(minutes=15)
+        points = tuple(
+            PricePoint(
+                start + index * quarter, start + (index + 1) * quarter, 0.2, PriceKind.PUBLISHED, 15
             )
+            for index in range(192)
         )
+        store = PriceStore(SqlDocuments(engine, "prices"))
+        store.save((PriceSeries("price-fixture", "NL", "EUR", now, now, None, points),))
         yield PriceService("NL", None, None, store)
 
     async def scenario():

@@ -17,7 +17,13 @@ from open_energy_planner.runtime.diagnostics.planning_notifications import (
 )
 from open_energy_planner.synthetic import capture
 from tests.app.notifications.support import measurement_evidence, notification_document
-from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation, sign_in
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    discover,
+    installation_area,
+    open_primary_navigation,
+    sign_in,
+)
 
 
 def _text_line_count(locator):
@@ -253,7 +259,13 @@ def test_installation_report_delay_links_to_connection_check(app_page):
     expect(popup).to_contain_text("Your installation settings are saved")
     popup.screenshot(path=f"results/ci/installation-report-delay-{page.viewport_size['width']}.png")
     link.click()
-    expect(page.get_by_role("heading", name="Home Assistant connection check")).to_be_visible()
+    check = page.get_by_role("heading", name="Home Assistant connection check")
+    expect(check).to_be_visible()
+    installation_area(page, 2)
+    expect(check).to_be_hidden()
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    link.click()
+    expect(check).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["measurement_ingress"], indirect=True)

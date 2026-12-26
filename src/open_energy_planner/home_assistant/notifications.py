@@ -149,16 +149,16 @@ def _installation_report_notice(elapsed):
     if elapsed < INSTALLATION_REPORT_GRACE:
         return NoticeText(
             "Installation saved. Updating measurements",
-            "OEP is waiting for Home Assistant to send measurements for your saved installation. "
-            "Planning continues automatically when the inputs are ready. You can continue using OEP.",
+            "Waiting for Home Assistant to send measurements for your saved installation. "
+            "Planning continues automatically when the inputs are ready.",
             None,
             None,
             "info",
         )
     return NoticeText(
         "Home Assistant has not confirmed the updated measurements",
-        "Your installation settings are saved, but OEP has not received a measurement report "
-        "for those settings. Run the Home Assistant connection check. Planning retries automatically.",
+        "Your installation settings are saved. No measurement report has arrived for those settings. "
+        "Run the Home Assistant connection check. Planning retries automatically.",
         "Check Home Assistant connection",
         "/setup#connection-check",
     )

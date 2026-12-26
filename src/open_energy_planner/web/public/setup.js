@@ -1370,6 +1370,9 @@ window.addEventListener("hashchange", () => {
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (step !== -1 && location.hash === "#connection-check") {
+        history.replaceState(history.state, "", location.pathname + location.search);
+    }
     if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
