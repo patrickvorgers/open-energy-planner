@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import cached_property
+from unicodedata import category
 
 from open_energy_planner.contracts.calculation.formula import Formula
 
@@ -14,6 +15,8 @@ from .bonus import BonusRule
 MAX_BONUS_FAMILIES = 8
 MAX_CONTRACT_ITEMS = 64
 MAX_CONTRACT_IDENTIFIER_LENGTH = 128
+MAX_PRICE_RULE_NAME_LENGTH = 80
+PRICE_RULE_NAME_ERROR = "Use a single-line price rule name of up to 80 characters."
 
 
 def _omit_default_bonus_version_fields(bonus):
@@ -38,6 +41,20 @@ def _validate_bonus_family_calendars(families):
             raise ValueError("Bonus versions must retain a unique date and the same counter period")
 
 
+def _normalize_price_rule_name(value: str | None) -> str | None:
+    """Normalize an optional label and reject values unsuitable for a single line."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(PRICE_RULE_NAME_ERROR)
+    name = value.strip()
+    if len(name) > MAX_PRICE_RULE_NAME_LENGTH or any(
+        category(character) in {"Cc", "Cs", "Zl", "Zp"} for character in name
+    ):
+        raise ValueError(PRICE_RULE_NAME_ERROR)
+    return name or None
+
+
 @dataclass(frozen=True)
 class ContractPeriod:
     """Half-open UTC rule period. Import is cost, export is revenue, both per kWh."""
@@ -47,9 +64,11 @@ class ContractPeriod:
     import_formula: Formula
     export_formula: Formula
     contract_start: datetime | None = None
+    name: str | None = None
 
     def __post_init__(self):
-        """Canonicalize absolute times and reject empty periods or unvalidated formulas."""
+        """Normalize the name and times and validate the period and formulas."""
+        object.__setattr__(self, "name", _normalize_price_rule_name(self.name))
         object.__setattr__(self, "effective_from", aware(self.effective_from))
         if self.contract_start is not None:
             object.__setattr__(self, "contract_start", aware(self.contract_start))
@@ -141,6 +160,7 @@ class ContractSchedule:
         """Identify original rules and their recorded/effective instants by content hash."""
         body = asdict(self)
         for period in body["periods"]:
+            period.pop("name")
             if period["contract_start"] is None:
                 period.pop("contract_start")
         for bonus in body["bonuses"]:

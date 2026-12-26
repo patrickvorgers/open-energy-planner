@@ -302,7 +302,7 @@ def combine(
         series: Normalized source responses for the same area and currency.
         start: Aware planning instant. Source expiry is checked against this instant,
             independently of the future delivery horizon.
-        market_area: Internal bidding-zone identity.
+        market_area: Internal market area identity.
         currency: Required wholesale currency. Values are currency/kWh.
         hours: Positive floating-point horizon length in hours, including DST days.
         preferred: Optional forecast source IDs per successive 24-hour lead bucket.

@@ -146,7 +146,7 @@ class DailyPrices:
         self.documents = documents
 
     def _name(self, area, timezone, day):
-        """Scope daily evidence by bidding area, currency and installation calendar."""
+        """Scope daily evidence by market area, currency and installation calendar."""
         identity = hashlib.sha256(f"{area}:EUR:{timezone}:{day}".encode()).hexdigest()
         return f"daily-{identity}.json"
 

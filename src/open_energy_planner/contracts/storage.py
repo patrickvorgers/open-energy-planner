@@ -1,10 +1,14 @@
 """Validated immutable contract documents in the shared active database."""
 
+import logging
+from dataclasses import replace
 from datetime import datetime
 
 from open_energy_planner.contracts.wire import contract_document, parse_contract
 
 ARCHIVE_HASH_LENGTH = 64
+RULE_NAMES_DOCUMENT = "current-rule-names.json"
+_LOGGER = logging.getLogger(__name__)
 
 
 class ContractStore:
@@ -23,7 +27,9 @@ class ContractStore:
         self.issue = None
         try:
             if self.documents.exists(self.current_name):
-                self.current = self.load(self.documents.read(self.current_name))
+                self.current = self._with_rule_names(
+                    self.load(self.documents.read(self.current_name))
+                )
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "contract_cache_unreadable"
 
@@ -44,6 +50,26 @@ class ContractStore:
             raise ValueError("Contract archive hash mismatch")
         return result
 
+    def _with_rule_names(self, contract):
+        """Restore display labels only if their document belongs to the current revision."""
+        try:
+            if self.documents.exists(RULE_NAMES_DOCUMENT):
+                document = self.documents.read(RULE_NAMES_DOCUMENT)
+                if document["version"] == contract.version:
+                    names = document["names"]
+                    if not isinstance(names, list):
+                        raise TypeError("Expected an ordered price rule name list")
+                    periods = tuple(
+                        replace(period, name=name)
+                        for period, name in zip(contract.periods, names, strict=True)
+                    )
+                    return replace(contract, periods=periods)
+        except (OSError, ValueError, TypeError, KeyError):
+            _LOGGER.warning(
+                "Stored price rule names could not be read. Contract tariffs remain available."
+            )
+        return contract
+
     def save(self, contract):
         """Persist a complete candidate before changing current state. Preserve old versions on failure."""
         with self.documents.transaction():
@@ -52,10 +78,13 @@ class ContractStore:
             for key in ("status", "version", "preview"):
                 body.pop(key)
             body.pop("bonus_preview", None)
+            names = [period.pop("name", None) for period in body["periods"]]
             if self.documents.exists(target):
                 self.load(contract.version)
             else:
                 self._replace(target, body)
+            if any(names) or self.documents.exists(RULE_NAMES_DOCUMENT):
+                self._replace(RULE_NAMES_DOCUMENT, {"version": contract.version, "names": names})
             self._replace(self.current_name, contract.version)
 
         self.current, self.issue = contract, None

@@ -228,7 +228,7 @@ def corrected_problem(plan, contract):
     if plan.get("currency") and plan["currency"] != contract.currency:
         raise ValueError("A contract currency change cannot reinterpret original market prices")
     if plan.get("market_area") and plan["market_area"] != contract.market_area:
-        raise ValueError("A bidding-area change cannot reinterpret original market prices")
+        raise ValueError("A market area change cannot reinterpret original market prices")
     problem = physical_context(plan)
     evidence = plan["input_snapshot"].get("tariff_evidence", ())
     if not evidence:

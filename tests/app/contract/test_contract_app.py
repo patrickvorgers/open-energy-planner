@@ -11,6 +11,7 @@ import pytest
 from aiohttp import ClientSession, web
 
 from open_energy_planner.app import create_app
+from open_energy_planner.contracts import api as contract_api
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.home_assistant.observations import PlanningBasis
 from open_energy_planner.optimization.domain import Battery, Interval
@@ -22,9 +23,11 @@ from tests.app.contract.test_contract_prices import price_series
 from tests.app.installation.support.problems import installation_problem
 from tests.app.planning.test_live_app import Solver, configure, send, wait_ready
 from tests.database.support.archive import (
+    corrupt_document,
     list_documents,
     make_store,
     read_current,
+    read_document,
     read_plan,
     read_version,
 )
@@ -238,6 +241,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
             async with session.get(url + "/v1/snapshot") as response:
                 assert (await response.json())["planning"]["reason"] == "contract_not_configured"
             body = settings()
+            body["periods"][0]["name"] = "Read-only projection probe"
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 assert response.status == 200
                 preview = await response.json()
@@ -273,6 +277,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                 contract = (await response.json())["result"]["structuredContent"]
                 assert contract["version"] == saved["version"]
                 assert contract["price_rule"]["import_formula"] == "(market + 0.10) * 1.21"
+                assert "name" not in contract["price_rule"]
                 assert contract["current_bonus_budget"] is None
             first = await wait_ready(session, url)
             plan = first["plan"]
@@ -354,6 +359,64 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
                 assert (await response.json())["version"] == original["version"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lookalike", [False, True])
+def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
+    tmp_path, monkeypatch, caplog, lookalike
+):
+    """Report only canonical guidance and prevent private names from escaping to HTTP or logs."""
+    sentinel = "PRIVATE-NAME-TEST-SENTINEL"
+    guidance = "Use a single-line price rule name of up to 80 characters."
+    caplog.set_level("DEBUG", logger=contract_api.__name__)
+    if lookalike:
+
+        def invalid_name_with_private_value(*_args, **_kwargs):
+            """Model an exception that prefixes a private value with a known public message."""
+            raise ValueError(f"{guidance} {sentinel}")
+
+        monkeypatch.setattr(contract_api, "parse_contract", invalid_name_with_private_value)
+
+    async def scenario():
+        """Exercise both real HTTP entry points and verify the rejected draft is never stored."""
+        async with running(tmp_path) as (session, url):
+            body = settings()
+            body["periods"][0]["name"] = f"{sentinel}\nsecond line"
+            expected = "Invalid or unsupported contract formulas" if lookalike else guidance
+            for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
+                caplog.clear()
+                async with session.request(method, url + path, json=body) as response:
+                    assert response.status == 400
+                    assert await response.text() == expected
+                assert sentinel not in caplog.text
+                assert (
+                    "Contract validation failed (ValueError)"
+                    if lookalike
+                    else f"Contract validation rejected: {guidance}"
+                ) in caplog.text
+            assert not list_documents(tmp_path, "contracts")
+
+    asyncio.run(scenario())
+
+
+def test_unreadable_contract_cannot_be_replaced_as_new_configuration(tmp_path):
+    """Distinguish a damaged stored revision from a new contract and preserve the failed pointer."""
+    store = make_store(tmp_path, ContractStore)
+    store.save(contract_api.parse_contract(settings(), datetime.now(UTC)))
+    bad_pointer = '"missing-contract"'
+    corrupt_document(tmp_path, "contracts", "current.json", bad_pointer)
+
+    async def scenario():
+        """Reject an initial save on the real HTTP route while retaining the stored pointer."""
+        async with (
+            running(tmp_path) as (session, url),
+            session.put(url + "/v1/contracts", json=settings()) as response,
+        ):
+            assert response.status == 409
+            assert await response.text() == "Recover stored contract evidence before saving"
+
+    asyncio.run(scenario())
+    assert read_document(tmp_path, "contracts", "current.json") == bad_pointer
 
 
 def test_contract_routes_require_the_existing_installation_token(tmp_path):

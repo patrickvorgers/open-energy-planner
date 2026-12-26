@@ -191,7 +191,7 @@ no foreign keys. Shared backend transfer copies and verifies this table.
 | --- | --- | --- |
 | `id` | String(128), PK, binary collation | Opaque execution identity. Intermediate and terminal updates retain one row. |
 | `started_at` | UTC microseconds | Aware UTC ISO start timestamp. Indexed with `id` by `oep_activity_chronology` for day paging and retention. |
-| `owner` | String(128), binary collation | Business producer identity. Price owners include adapter and bidding area. |
+| `owner` | String(128), binary collation | Business producer identity. Price owners include adapter and market area. |
 | `kind` | String(128) | Activity type used by the history filter. |
 | `state` | String(128) | `running`, `completed`, `failed`, `interrupted`, `cancelled` or `skipped`. Restart marks running records interrupted. |
 | `encoding` | SmallInteger, default 0 | Activity payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
@@ -803,7 +803,7 @@ before the worker exits and the database engine is disposed.
 
 | Namespace | Owner / payload contents | Version and pointer use |
 | --- | --- | --- |
-| `contracts` | `ContractStore`: effective-dated purchase/sale formula and bonus rule books. | Immutable `<version>.json`. `current.json` selects a book. |
+| `contracts` | `ContractStore`: effective-dated purchase/sale formula and bonus rule books. | Immutable `<version>.json`. `current.json` selects a book. Optional display names for the current book are stored in `current-rule-names.json` as `version` and an ordered `names` list with nullable entries. A version match binds the labels to the current book. Tariff archives and their revision hashes exclude these labels so older readers can reopen the same tariffs. |
 | `bonus-counters` | `CounterStore`: confirmed historical counter seeds, period context and optional origin evidence. | Immutable `<version>.json` books and `<seed-digest>.origin.json` provenance. `current.json` selects a book. Scenario continuation is in settlement state. |
 | `savings-bonus-counters` | Historical documents from the retired measured Savings bonus worker. Current planning books use `bonus-counters`. | Archived `<version>.json` books, optional `<seed-digest>.origin.json` provenance and `current.json`. |
 | `installation` | `InstallationStore`: Energy-bound virtual devices, limits, relations and settings. `BatteryCalibration`: measured periodic full-charge progress. | Immutable `<version>.json`. `current.json` selects settings. Mutable bounded `battery-calibration.json` stores schema 1 and per-device progress. |
@@ -1469,7 +1469,7 @@ original version from `identity`.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `area` | String(32), PK | Market/bidding area. Keeps evidence from different markets separate. |
+| `area` | String(32), PK | Market area. Keeps evidence from different markets separate. |
 | `bucket` | Integer, PK | Zero-based forecast lead bucket defined by price policy. |
 | `cohort` | UTC microseconds, PK | UTC receipt hour shared by both as-received forecasts. |
 | `target` | UTC microseconds, PK | UTC delivery hour being predicted. |
@@ -1690,7 +1690,7 @@ Null costs mean unavailable, while a measured/evaluated zero is stored as zero.
 | `day` | String(10) | HA local ISO calendar date, used for daily/monthly SQL chart bins. |
 | `timezone` | String(128) | HA timezone defining this historical calendar identity. |
 | `currency` | String(32) | Financial currency. Mixed-currency period totals are rejected. |
-| `market_area` | String(32) | Historical bidding area used by billing. |
+| `market_area` | String(32) | Historical market area used by billing. |
 | `finalized_at` | UTC microseconds, nullable | UTC closure time after three complete recovery dates and finalized predecessors. Null means provisional. |
 | `encoding` | SmallInteger, default 0 | Daily report and continuation encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Compact report and continuation described below, optionally compressed. |
@@ -2294,7 +2294,7 @@ Version fields are logical references into the `prices` document namespace.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `area` | String(32), PK | Market bidding area. |
+| `area` | String(32), PK | Market area. |
 | `bucket` | Integer, PK | Receipt-to-delivery lead bucket, zero based. |
 | `cohort` | UTC microseconds, PK | UTC collection hour of the first matched original receipt. |
 | `target` | UTC microseconds, PK | UTC delivery-hour start, used for scoring and joining published truth. |
@@ -2314,7 +2314,7 @@ The shared `oep_price_actuals` key `(area, target)` supports the truth join.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `area` | String(32), PK | Market bidding area. |
+| `area` | String(32), PK | Market area. |
 | `bucket` | Integer, PK | Independent forecast lead bucket. |
 | `day` | String(10), PK | Completed daily assessment date in UTC. |
 | `preferred` | String(128) | Pair-local statistical preference after assessment. |

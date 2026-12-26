@@ -18,6 +18,7 @@ Use this reference when a screen or guide uses an unfamiliar energy term. Intern
 | Economic cost | Net electricity cost plus wear minus the change in stored-energy value. |
 | Battery value change | Change in estimated stored-energy value, not cash received. |
 | Published price / forecast price | A retained market publication versus a prediction of a future market price. |
+| Market area | The electricity market used to fetch matching day-ahead prices and forecasts. Country alone does not always determine it. |
 | Curtailment / clipping | Deliberately reducing production versus production being physically limited by conversion capacity. They are not interchangeable permissions. |
 | Virtual command | Advice exposed by the HA integration for a user-owned automation or controller. Publication is not physical execution. |
 | Acknowledgement | The integration received/accepted a plan. It does not prove equipment followed it. |
