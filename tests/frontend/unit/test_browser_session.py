@@ -198,6 +198,41 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     asyncio.run(scenario())
 
 
+def test_explicit_browser_sign_in_rotates_existing_trusted_identity(tmp_path):
+    """Issue a server-generated identity and retire the earlier signed browser cookie."""
+
+    async def scenario():
+        old_cookie = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, time.time() + 60)
+        async with TestClient(
+            TestServer(create_app(tmp_path, TEST_TOKEN)), cookie_jar=DummyCookieJar()
+        ) as client:
+            response = await client.post(
+                "/setup/sign-in",
+                headers={
+                    "Origin": str(client.make_url("/").origin()),
+                    "Authorization": f"Bearer {TEST_TOKEN}",
+                    TRUST_REQUEST_HEADER: "1",
+                    "Cookie": f"{SESSION_COOKIE}={old_cookie}",
+                },
+            )
+            assert response.status == 204
+            cookie = response.cookies[SESSION_COOKIE]
+            new_identity = cookie.value.split(".")[0]
+            assert new_identity != SESSION_ID
+            assert cookie["max-age"] == str(MAX_AGE_SECONDS)
+            old = await client.get(
+                "/v1/readiness", headers={"Cookie": f"{SESSION_COOKIE}={old_cookie}"}
+            )
+            assert old.status == 401
+            active = await client.get(
+                "/v1/readiness", headers={"Cookie": f"{SESSION_COOKIE}={cookie.value}"}
+            )
+            assert active.status == 200
+            assert active.cookies[SESSION_COOKIE].value.split(".")[0] == new_identity
+
+    asyncio.run(scenario())
+
+
 def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
     """An explicit unchecked login returns the browser to a session-only cookie."""
 

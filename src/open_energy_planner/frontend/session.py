@@ -57,14 +57,9 @@ def session_cookie_value(token):
 
 def trusted_session_cookie_value(token, session_id, expires):
     """Derive a signed persistent cookie value with a stable session identity and expiry."""
-    expires_seconds = int(expires)
-    expires_bytes = str(expires_seconds).encode("ascii")
-    signature = hmac.new(
-        token.encode("utf-8"),
-        _TRUSTED_SESSION_CONTEXT + session_id.encode("ascii") + b"." + expires_bytes,
-        hashlib.sha256,
-    ).hexdigest()
-    return f"{session_id}.{expires_seconds}.{signature}"
+    expires_text = str(int(expires))
+    signature = _trusted_signature(token, session_id, expires_text)
+    return f"{session_id}.{expires_text}.{signature}"
 
 
 def _valid_session_id(session_id):
@@ -224,20 +219,9 @@ def set_session_cookie(response, request, token, *, revoked, changes):
         and trust_allowed(request)
         and SESSION_REVOCATION_BLOCK_ALL not in revoked
     )
-    existing = (
-        trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, revoked=revoked)
-        if trusted
-        else None
-    )
-    if not trusted and _revoke_trusted_cookie(request, token, revoked, changes.save_revocations):
+    if _revoke_trusted_cookie(request, token, revoked, changes.save_revocations):
         changes.generation += 1
-    _write_session_cookie(
-        response,
-        request,
-        token,
-        trusted=trusted,
-        session_id=existing[0] if existing is not None else None,
-    )
+    _write_session_cookie(response, request, token, trusted=trusted)
 
 
 def renew_session_cookie(response, request, token, *, now=None, revoked=None):

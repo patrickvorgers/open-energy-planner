@@ -262,7 +262,8 @@ no Max-Age or Expires and a 64-character HMAC derived from the administration
 token. With the explicit opt-in on HTTPS or a loopback host, its value contains
 a random session identity, the Unix expiry and an HMAC over a domain-separated
 context, that identity and the expiry. The cookie has Max-Age 400 days and is
-renewed on authenticated use while preserving its session identity. Invalid,
+renewed on authenticated use while preserving its session identity. An explicit
+sign-in creates a new identity and revokes the previous trusted one. Invalid,
 tampered, expired or signed-out session identities are rejected. Replacing the
 administration token invalidates every trusted cookie because the signature
 depends on the current token. The token form binds its browser-session and
