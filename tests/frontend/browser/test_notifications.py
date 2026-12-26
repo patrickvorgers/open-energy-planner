@@ -769,8 +769,9 @@ def _check_export_details(page, url, path, banner, result):
     ],
 )
 def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page(app_page, path):
-    """Desktop/mobile and direct/ingress share active notices and clear both views without writes."""
+    """Desktop/mobile and direct/ingress clear active notices with no write beyond standalone sign-in."""
     page, url = app_page
+    standalone = "/api/hassio_ingress/" not in url
     if path == "/contract":
         discover(page, url)
     page.clock.install()
@@ -780,7 +781,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
 
     def respond(route):
         """Check the real request authority while returning controlled changing server status."""
-        if "/api/hassio_ingress/" not in url:
+        if standalone:
             assert route.request.headers.get("authorization") == "Bearer " + TOKEN
         requests.append(route.request.url)
         route.fulfill(json=result)
@@ -789,7 +790,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     page.on(
         "request",
         lambda request: (
-            writes.append(request.url)
+            writes.append((request.method, request.url))
             if request.method in {"POST", "PUT", "DELETE"}
             and not request.url.endswith("/v1/contracts/preview")
             else None
@@ -799,7 +800,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     banner = page.get_by_role("region", name="Notifications")
     bell = page.get_by_role("button", name="Notifications: 1 active", exact=True)
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
-    if "/api/hassio_ingress/" not in url:
+    if standalone:
         expect(banner).to_be_hidden()
         expect(bell).to_be_hidden()
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -834,7 +835,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     expect(bell).to_be_hidden()
     expect(popup).to_be_hidden()
     assert len(requests) > initial
-    assert writes == []
+    assert writes == ([("POST", url + "/setup/sign-in")] if standalone else [])
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
