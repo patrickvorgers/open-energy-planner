@@ -321,4 +321,8 @@ class InstallationStore:
         """Persist measured calibration progress without changing immutable settings or old plans."""
         if self.current is not None:
             self.calibration.observe(self.current, report)
+
+    def observe_monthly_peak(self, report):
+        """Retain the opt-in grid reading independently of battery calibration."""
+        if self.current is not None:
             self.monthly_peak.observe(self.current, report)

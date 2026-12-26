@@ -172,7 +172,7 @@ Planning uses the greater of the configured target and the measured peak.
 The user setting remains in place at the next local month boundary, where
 the previous month's measurement no longer counts. An 11 kW on/off charger
 still charges at its configured vehicle power when active. The planner
-considers solar and battery output and minimizes the peak after satisfying
+considers solar and battery output and minimizes excess above the planning limit after satisfying
 device needs and physical limits. Review the planned peak and any expected
 overshoot in Planning. Select **Seen** in Notifications to acknowledge a
 warning. The previously elapsed part of an in-progress quarter is not

@@ -21,9 +21,10 @@ The installation definition optionally stores `monthly_peak_target_kw` in kW
 and `monthly_peak_entity` as a Home Assistant power sensor identifier. The
 original plan retains its `monthly_peak` input and `monthly_peaks` forecast
 rows, in kW and scoped to the installation's calendar month. The active state
-JSON holds at most one `monthly_peak_notice` and its boolean `seen` flag. Saving
-a plan commits the warning with that plan. Acknowledging a warning updates
-the active state without altering original plan evidence.
+JSON holds at most one pending `monthly_peak_notice` with its original plan
+ID, and up to eight `monthly_peak_seen` receipts keyed by month and configured
+target. Saving a plan commits its warning with that plan. Acknowledging a
+warning updates the active state without altering original plan evidence.
 
 ## Storage conventions
 

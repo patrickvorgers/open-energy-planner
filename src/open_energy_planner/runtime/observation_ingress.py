@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from asyncio import CancelledError
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,6 +16,9 @@ from open_energy_planner.home_assistant.observation_wire import (
     parse_configuration,
     parse_report,
 )
+from open_energy_planner.storage.writes import complete_write
+
+_LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from open_energy_planner.demand.runtime import DemandRuntime
@@ -99,10 +103,24 @@ class ObservationIngress:
     async def _install_report(self, report):
         """Preserve deferred calibration cancellation until the accepted capture is installed."""
         cancellation = await self.record_calibration(self.installation, self.live, report)
+        peak_cancellation = await self._retain_monthly_peak(report)
         self.demand.set_weather_location(report.location)
         await self.live.receive_async(report)
-        if cancellation is not None:
-            raise cancellation
+        if deferred := cancellation or peak_cancellation:
+            raise deferred
+
+    async def _retain_monthly_peak(self, report):
+        """An optional historical write must not reject otherwise usable meter inputs."""
+        settings = self.installation.current
+        if settings is None or settings.monthly_peak_target_kw is None:
+            return None
+        try:
+            return await complete_write(self.installation.observe_monthly_peak, report)
+        except OSError:
+            _LOGGER.warning(
+                "Monthly peak history could not be saved. Live readings remain available."
+            )
+            return None
 
     def _receipt(self):
         """Return the acknowledged measurements without projecting the dashboard."""

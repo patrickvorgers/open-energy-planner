@@ -15,7 +15,11 @@ from tests.app.ev.support.solver import START, problem, solve, work
     "target_soc, expected_kw, exceeded", [(51, 8 / 3, False), (54.125, 11, True)]
 )
 def test_fixed_ev_uses_real_eleven_kilowatt_at_five_kw_target(target_soc, expected_kw, exceeded):
-    """Retain real on/off power and maximize requested service before minimizing the peak."""
+    """At 90% efficiency, 1% of the 60 kWh pack draws 2/3 kWh from the grid.
+
+    That averages 8/3 kW over 15 minutes. A 4.125% gain draws 2.75 kWh,
+    requiring the full quarter at the charger's fixed 11 kW.
+    """
     ev = work(target_soc=target_soc, deadline=START + timedelta(minutes=15))
     physical = problem((ev,), prices=(0.2,), hours=0.25)
     policy = MonthlyPeak(5, "Europe/Brussels", START, 4)

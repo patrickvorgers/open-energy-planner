@@ -873,7 +873,9 @@ async def _publish_candidate(
         try:
             cancellation = await complete_write(appliances.accept_plan, document)
             notice = next_peak_notice(
-                repository.state.get("monthly_peak_notice"), document.get("monthly_peaks", ())
+                repository.state.get("monthly_peak_notice"),
+                repository.state.get("monthly_peak_seen", ()),
+                document,
             )
             if notice is not None:
                 repository.state["monthly_peak_notice"] = notice
