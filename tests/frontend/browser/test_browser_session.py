@@ -49,6 +49,38 @@ def test_standalone_browser_trust_defaults_off_and_keeps_session_cookie(app_page
     assert cookie["secure"] is False
 
 
+def test_failed_browser_cookie_exchange_prevents_token_only_login(app_page):
+    """A failed session exchange keeps the visible token form usable for retry."""
+    page, url = app_page
+    page.route("**/setup/sign-in", lambda route: route.fulfill(status=503))
+    form = page.locator("#connect")
+    field = form.get_by_label("Installation API token", exact=True)
+    button = form.get_by_role("button", name="Connect", exact=True)
+    protected_reads = []
+    page.on(
+        "request",
+        lambda request: (
+            protected_reads.append(request.url) if request.url.endswith("/v1/setup") else None
+        ),
+    )
+
+    field.fill(TOKEN)
+    with page.expect_response("**/setup/sign-in") as failed:
+        button.click()
+    assert failed.value.status == 503
+    expect(form).to_be_visible()
+    expect(page.locator("#installation-shell")).to_be_hidden()
+    assert protected_reads == []
+
+    page.unroute("**/setup/sign-in")
+    field.fill(TOKEN)
+    with page.expect_response("**/setup/sign-in") as accepted:
+        button.click()
+    assert accepted.value.status == 204
+    expect(page.locator("#installation-shell")).to_be_visible()
+    assert _session_cookie(page, url)["expires"] == -1
+
+
 def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_page):
     """Checking trust persists the session across browser restarts until sign-out clears it."""
     page, url = app_page

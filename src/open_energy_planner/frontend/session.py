@@ -288,6 +288,18 @@ def _revoke_trusted_cookie(request, token, revoked, save_revocations):
     return True
 
 
+def sign_in_response(request, *, token, revoked, changes, expected_host=None):
+    """Establish browser trust only after a same-origin token exchange succeeds."""
+    host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
+    if not same_origin_write(request, host):
+        raise web.HTTPForbidden(text="Cross-site request rejected.")
+    if not _constant_time_text_equal(request.headers.get("Authorization", ""), f"Bearer {token}"):
+        raise web.HTTPUnauthorized()
+    response = web.Response(status=204, headers={"Cache-Control": "no-store"})
+    set_session_cookie(response, request, token, revoked=revoked, changes=changes)
+    return response
+
+
 def sign_out_response(request, *, token, revoked, changes, expected_host=None):
     """Clear the browser cookie after a same-origin POST and return to standalone access."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
@@ -342,6 +354,15 @@ def register(app, catalogue, token):
         renew_session_cookie(response, request, token, revoked=revoked)
         return response
 
+    async def sign_in(request):
+        """Exchange a valid standalone token for a protected browser cookie."""
+        return sign_in_response(
+            request,
+            token=token,
+            revoked=request.app["session_revocations"],
+            changes=request.app[BROWSER_SESSION_CHANGES],
+        )
+
     async def sign_out(request):
         """Clear a standalone browser session through a same-origin POST."""
         return sign_out_response(
@@ -352,4 +373,5 @@ def register(app, catalogue, token):
         )
 
     app.router.add_get("/setup/session", session)
+    app.router.add_post("/setup/sign-in", sign_in)
     app.router.add_post("/setup/sign-out", sign_out)

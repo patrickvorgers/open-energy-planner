@@ -139,26 +139,28 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
     """The paused maintenance host accepts, renews and signs out a trusted browser cookie."""
 
     async def scenario():
-        """Pause normal routes after establishing a persistent standalone browser session."""
+        """Use the real sign-in route while normal runtime routes are paused."""
         app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
         async with TestClient(TestServer(app)) as client:
-            response = await client.get(
-                "/v1/notifications",
-                headers={
-                    **HEADERS,
-                    "X-OEP-Browser-Session": "1",
-                    "X-OEP-Trust-Browser": "1",
-                    "Sec-Fetch-Mode": "cors",
-                },
+            app[MAINTENANCE].accepting = False
+            origin = str(client.make_url("/").origin())
+            denied = await client.post("/setup/sign-in", headers={"Origin": origin})
+            assert denied.status == 401
+            cross_site = await client.post(
+                "/setup/sign-in", headers={**HEADERS, "Origin": "https://other.invalid"}
             )
-            assert response.status == 200
+            assert cross_site.status == 403
+            response = await client.post(
+                "/setup/sign-in",
+                headers={**HEADERS, "Origin": origin, "X-OEP-Trust-Browser": "1"},
+            )
+            assert response.status == 204
             cookie = response.cookies["oep_session"]
             cookie_parts = cookie.value.split(".")
             assert len(cookie_parts) == 3 and len(cookie_parts[0]) == 32
             assert cookie_parts[1].isdigit()
             assert cookie["max-age"] == "34560000"
 
-            app[MAINTENANCE].accepting = False
             response = await client.get("/setup/session")
             assert response.headers["Cache-Control"] == "no-store"
             assert await response.json() == {
@@ -275,9 +277,7 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
                     return await client.post(
                         "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
                     )
-                return await client.get(
-                    "/v1/readiness", headers={**HEADERS, "X-OEP-Browser-Session": "1"}
-                )
+                return await client.post("/setup/sign-in", headers={**HEADERS, "Origin": origin})
 
             def fail_save():
                 """Simulate a full or read-only application data volume."""
@@ -293,7 +293,7 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
 
             monkeypatch.setattr(host, "save_session_revocations", original_save)
             retried = await remove_trust()
-            assert retried.status == (303 if sign_out else 200)
+            assert retried.status == (303 if sign_out else 204)
             assert retried.cookies["oep_session"]["max-age"] == ("0" if sign_out else "")
             persisted = read_private(tmp_path, SESSION_REVOCATIONS_FILE)["revocations"]
             assert session_id in persisted

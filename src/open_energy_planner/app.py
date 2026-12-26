@@ -641,7 +641,7 @@ def _create_http_application(token, repository, lock, save_state):
 
         if request.path == MCP_PATH:
             return await handler(request)
-        if request.path == "/setup/sign-out":
+        if request.path in {"/setup/sign-in", "/setup/sign-out"}:
             return await handler(request)
         if request.method in ("GET", "HEAD") and (
             is_public(request) or request.path == "/setup/session"
@@ -691,7 +691,7 @@ def _create_http_application(token, repository, lock, save_state):
         Other protected responses retain the durability barrier on handler failure.
         """
         if (
-            request.path == "/setup/sign-out"
+            request.path in {"/setup/sign-in", "/setup/sign-out"}
             or is_public(request)
             or (
                 request.method in {"GET", "HEAD"}

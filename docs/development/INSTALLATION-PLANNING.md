@@ -266,8 +266,9 @@ renewed on authenticated use while preserving its session identity. Invalid,
 tampered, expired or signed-out session identities are rejected. Replacing the
 administration token invalidates every trusted cookie because the signature
 depends on the current token. The token form binds its browser-session and
-optional trust decision to a lightweight authenticated readiness request before
-the page data is loaded, using per-request `X-OEP-Browser-Session` and `X-OEP-Trust-Browser` headers.
+optional trust decision to a same-origin `POST /setup/sign-in` before the page
+data is loaded. It sends the Bearer token and adds `X-OEP-Trust-Browser: 1` only
+when selected. The page leaves the token form open when the exchange fails.
 Background notification and event reads stay outside that exchange. Other
 Bearer requests renew an existing trusted cookie but never establish a new
 browser session.

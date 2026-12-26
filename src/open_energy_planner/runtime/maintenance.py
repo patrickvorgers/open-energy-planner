@@ -22,6 +22,7 @@ from open_energy_planner.frontend.session import (
     has_session_cookie,
     renew_session_cookie,
     same_origin_write,
+    sign_in_response,
     sign_out_response,
 )
 from open_energy_planner.ingress import INGRESS_PEER, prefix
@@ -739,7 +740,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     @web.middleware
     async def gateway(request, handler):
         """Keep maintenance APIs local and sanitize trust headers before loopback forwarding."""
-        if request.path == "/setup/sign-out":
+        if request.path in {"/setup/sign-in", "/setup/sign-out"}:
             return await handler(request)
         maintenance_route = request.path.startswith("/v1/storage/migration")
         if maintenance_route:
@@ -829,6 +830,16 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     app.router.add_get("/v1/storage/migration", status)
     app.router.add_post("/v1/storage/migration/{action}", action)
 
+    async def sign_in(request):
+        """Authenticate the maintenance UI with or without the inner runtime."""
+        return sign_in_response(
+            request,
+            expected_host=request.host,
+            token=token,
+            revoked=revoked,
+            changes=host.browser_sessions,
+        )
+
     async def sign_out(request):
         """Clear a browser session without depending on the paused runtime."""
         return sign_out_response(
@@ -839,6 +850,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             changes=host.browser_sessions,
         )
 
+    app.router.add_post("/setup/sign-in", sign_in)
     app.router.add_post("/setup/sign-out", sign_out)
 
     async def lifecycle(_app):

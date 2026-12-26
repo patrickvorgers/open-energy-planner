@@ -14,7 +14,6 @@ const BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS = 250;
 const SESSION_REFRESH_DELAY_MILLISECONDS = 400;
 const SESSION_REFRESH_RETRY_MILLISECONDS = 1600;
 const VERSION_REFRESH_INTERVAL_MILLISECONDS = 15000;
-const BROWSER_SESSION_HEADER = "X-OEP-Browser-Session";
 const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
 const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
@@ -66,18 +65,18 @@ function browserRequestHeaders(input, init) {
     return headers;
 }
 
-/** Establish the cookie on a lightweight API before the page reads its own data. */
+/** Establish the cookie through a session exchange before loading page data. */
 function openBrowserSession(authorization, trusted, originalSignal) {
     const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-    const headers = {Authorization: authorization, [BROWSER_SESSION_HEADER]: "1"};
+    const headers = {Authorization: authorization};
     if (trusted) headers[TRUST_BROWSER_HEADER] = "1";
     browserLoginController?.abort();
     const controller = new AbortController();
     browserLoginController = controller;
     const signals = [controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)];
     if (originalSignal) signals.push(originalSignal);
-    return nativeFetch(new URL("v1/readiness", base), {
-        headers, cache: "no-store", mode: "same-origin", redirect: "error",
+    return nativeFetch(new URL("setup/sign-in", base), {
+        method: "POST", headers, cache: "no-store", mode: "same-origin", redirect: "error",
         signal: AbortSignal.any(signals),
     }).finally(() => {
         if (browserLoginController === controller) browserLoginController = undefined;
@@ -113,8 +112,7 @@ function bindBrowserSessionRequests() {
         const originalSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
         return openBrowserSession(headers.get("Authorization"), login.trusted, originalSignal)
             .then(response => {
-                if ([401, 409].includes(response.status)) return response;
-                return nativeFetch(input, init);
+                return response.ok ? nativeFetch(input, init) : response;
             });
     };
 }
