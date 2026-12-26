@@ -34,7 +34,9 @@ No deployment to HA is automatic.
 
 1. Create an immutable version tag on the intended verified commit on `main`.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
-   for that existing tag, including its release notes and intended prerelease flag.
+   for that existing tag with the title **Open Energy Planner**, its release notes
+   and the intended prerelease flag. Marketplace adds the tag when displaying
+   release notes. The publisher sets the same title when it makes the draft public.
    Start the draft notes with the [standard installation section](#standard-release-notes).
 2. Dispatch **Release** explicitly on that tag using an authenticated GitHub CLI:
 
