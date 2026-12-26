@@ -260,17 +260,22 @@ browser storage.
 Without **Trust this browser**, `oep_session` is a browser-session cookie with
 no Max-Age or Expires and a 64-character HMAC derived from the administration
 token. With the explicit opt-in on HTTPS or a loopback host, its value contains
-the Unix expiry and an HMAC over a domain-separated context and that expiry. The
-cookie has Max-Age 400 days and is renewed on authenticated use. Invalid,
-tampered or expired signatures are rejected. Replacing the administration token
-invalidates every trusted cookie because the signature depends on the current
-token. The browser writes a one-shot `oep_trust_browser` hint from the checked
-form before the token request. The server consumes it only on a browser
-`Sec-Fetch-Mode` response and removes it immediately.
+a random session identity, the Unix expiry and an HMAC over a domain-separated
+context, that identity and the expiry. The cookie has Max-Age 400 days and is
+renewed on authenticated use while preserving its session identity. Invalid,
+tampered, expired or signed-out session identities are rejected. Replacing the
+administration token invalidates every trusted cookie because the signature
+depends on the current token. The token form binds its browser-session and
+optional trust decision to the initial Bearer request with per-request
+`X-OEP-Browser-Session` and `X-OEP-Trust-Browser` headers. Background Bearer
+requests renew an existing trusted cookie but never establish a new browser
+session.
 
 Standalone cookie-authenticated writes keep the existing same-origin Origin
 check. `POST /setup/sign-out` requires the same Origin and clears the cookie
-before redirecting to the fixed app root `/`. MCP and
+before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
+session identity so an overlapping response cannot restore a renewed cookie.
+Other same-origin views are told to reload and drop any in-memory token. MCP and
 other Bearer API clients never accept `oep_session` as a Bearer replacement.
 HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.

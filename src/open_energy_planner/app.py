@@ -53,6 +53,7 @@ from .forecast_selection.device_history import replay_weather_history_floor
 from .frontend.assets import is_public
 from .frontend.assets import register as register_assets
 from .frontend.session import (
+    browser_session_requested,
     has_session_cookie,
     renew_session_cookie,
     same_origin_write,
@@ -625,7 +626,7 @@ def _register_planning_activity(wiring):
     return events
 
 
-def _create_http_application(token, repository, lock, save_state):
+def _create_http_application(token, repository, lock, save_state, session_revocations):
     """Compose request authentication, revocation durability and timing in order."""
     from .home_assistant.plan_status_watch import WATCH_PATH
     from .runtime.diagnostics.http import phase, timed_lock
@@ -652,15 +653,18 @@ def _create_http_application(token, repository, lock, save_state):
         )
         if bearer_valid:
             response = await handler(request)
-            set_session_cookie(response, request, token)
+            if browser_session_requested(request):
+                set_session_cookie(response, request, token, revoked=session_revocations)
+            else:
+                renew_session_cookie(response, request, token, revoked=session_revocations)
             return response
-        if not has_session_cookie(request, token):
+        if not has_session_cookie(request, token, revoked=session_revocations):
             raise web.HTTPUnauthorized()
         expected_host = request.headers.get("X-OEP-Original-Host") or request.host
         if not same_origin_write(request, expected_host):
             raise web.HTTPForbidden(text="Cross-site request rejected.")
         response = await handler(request)
-        renew_session_cookie(response, request, token)
+        renew_session_cookie(response, request, token, revoked=session_revocations)
         return response
 
     @web.middleware
@@ -710,6 +714,7 @@ def _create_http_application(token, repository, lock, save_state):
     )
     register_request_timing(app)
     app["admin_token"] = token
+    app["session_revocations"] = session_revocations
     return app
 
 
@@ -1465,6 +1470,7 @@ def create_app(
     database_url=DATABASE_URL_UNSET,
     migrate_database=False,
     mcp_host_port=None,
+    session_revocations=None,
 ):
     """Create the authenticated local API for an explicit synthetic or HA input mode.
 
@@ -1615,7 +1621,13 @@ def create_app(
         if cancellation is not None:
             raise cancellation
 
-    app = _create_http_application(token, repository, lock, save_state)
+    app = _create_http_application(
+        token,
+        repository,
+        lock,
+        save_state,
+        session_revocations if session_revocations is not None else {},
+    )
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _register_ingress(app, ingress_peer, solve_capture)

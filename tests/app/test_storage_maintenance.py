@@ -98,7 +98,8 @@ def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
         app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
         async with TestClient(TestServer(app)) as client:
             response = await client.get(
-                "/v1/notifications", headers={**HEADERS, "Sec-Fetch-Mode": "cors"}
+                "/v1/notifications",
+                headers={**HEADERS, "X-OEP-Browser-Session": "1", "Sec-Fetch-Mode": "cors"},
             )
             assert response.status == 200
             assert "oep_session" in response.cookies
@@ -141,13 +142,16 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 "/v1/notifications",
                 headers={
                     **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
                     "Sec-Fetch-Mode": "cors",
-                    "Cookie": "oep_trust_browser=1",
                 },
             )
             assert response.status == 200
             cookie = response.cookies["oep_session"]
-            assert cookie.value.split(".")[0].isdigit()
+            cookie_parts = cookie.value.split(".")
+            assert len(cookie_parts) == 3 and len(cookie_parts[0]) == 32
+            assert cookie_parts[1].isdigit()
             assert cookie["max-age"] == "34560000"
 
             app[MAINTENANCE].accepting = False
@@ -159,7 +163,9 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 "build_info": {"status": "unavailable"},
             }
             renewed = response.cookies["oep_session"]
-            assert renewed.value.split(".")[0].isdigit()
+            renewed_parts = renewed.value.split(".")
+            assert len(renewed_parts) == 3 and renewed_parts[0] == cookie_parts[0]
+            assert renewed_parts[1].isdigit()
             assert renewed["max-age"] == "34560000"
 
             response = await client.get("/v1/storage/migration")
@@ -180,6 +186,15 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             assert signed_out.status == 303
             assert signed_out.headers["Location"] == "/"
             assert signed_out.cookies["oep_session"]["max-age"] == "0"
+            old_session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await old_session.json())["authenticated"] is False
+            assert (
+                await client.get(
+                    "/v1/storage/migration", headers={"Cookie": f"oep_session={cookie.value}"}
+                )
+            ).status == 401
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False
             assert (await client.get("/v1/storage/migration")).status == 401
 
@@ -194,9 +209,10 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 "/v1/notifications",
                 headers={
                     **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
                     "Sec-Fetch-Mode": "cors",
                     "Host": "oep.example",
-                    "Cookie": "oep_trust_browser=1",
                 },
             )
             assert response.status == 200

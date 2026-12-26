@@ -16,7 +16,9 @@ from open_energy_planner.frontend.session import (
 TEST_TOKEN = "browser-session-test-0123456789abcdef"
 ROTATED_TOKEN = "rotated-browser-session-token-123456789"
 SESSION_COOKIE = "oep_session"
-TRUST_REQUEST_COOKIE = "oep_trust_browser"
+BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
+TRUST_REQUEST_HEADER = "X-OEP-Trust-Browser"
+SESSION_ID = "a" * 32
 MAX_AGE_SECONDS = 34560000
 
 
@@ -30,6 +32,7 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
                 "/v1/notifications",
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
                     "Sec-Fetch-Mode": "cors",
                 },
             )
@@ -47,9 +50,10 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
                 "/v1/notifications",
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1",
                     "Sec-Fetch-Mode": "cors",
                     "Host": "oep.example",
-                    "Cookie": f"{TRUST_REQUEST_COOKIE}=1",
                 },
             )
             assert response.status == 200
@@ -65,37 +69,53 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
                 "/v1/notifications",
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1",
                     "Sec-Fetch-Mode": "cors",
                     "Host": "oep.example",
                     "X-Forwarded-Proto": "https, http",
-                    "Cookie": f"{TRUST_REQUEST_COOKIE}=1",
                 },
             )
             assert response.status == 200
             trusted_cookie = response.cookies[SESSION_COOKIE]
-            assert trusted_cookie.value.split(".")[0].isdigit()
+            trusted_parts = trusted_cookie.value.split(".")
+            assert len(trusted_parts) == 3
+            assert len(trusted_parts[0]) == 32 and trusted_parts[1].isdigit()
             assert trusted_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert trusted_cookie.get("expires")
             assert trusted_cookie["secure"] is True
             assert trusted_cookie["httponly"] is True
             assert trusted_cookie["samesite"] == "Strict"
             assert trusted_cookie["path"] == "/"
-            assert response.cookies[TRUST_REQUEST_COOKIE]["max-age"] == "0"
 
         async with TestClient(TestServer(create_app(tmp_path / "loopback", TEST_TOKEN))) as client:
             response = await client.get(
                 "/v1/notifications",
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1",
                     "Sec-Fetch-Mode": "cors",
-                    "Cookie": f"{TRUST_REQUEST_COOKIE}=1",
                 },
             )
             assert response.status == 200
             loopback_cookie = response.cookies[SESSION_COOKIE]
-            assert loopback_cookie.value.split(".")[0].isdigit()
+            assert len(loopback_cookie.value.split(".")) == 3
             assert loopback_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert not loopback_cookie["secure"]
+
+        async with TestClient(
+            TestServer(create_app(tmp_path / "bearer-only", TEST_TOKEN))
+        ) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    "Authorization": f"Bearer {TEST_TOKEN}",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert response.status == 200
+            assert SESSION_COOKIE not in response.cookies
 
     asyncio.run(scenario())
 
@@ -103,24 +123,30 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
 def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
     """Tampered, expired and rotated-token cookies are rejected without exposing the token."""
     now = 1_800_000_000
-    value = trusted_session_cookie_value(TEST_TOKEN, now + 60)
+    value = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 60)
     parts = value.split(".")
-    assert len(parts) == 2 and parts[0] == str(now + 60)
+    assert len(parts) == 3 and parts[0] == SESSION_ID and parts[1] == str(now + 60)
     assert TEST_TOKEN not in value
     expected_signature = hmac.new(
         TEST_TOKEN.encode("utf-8"),
-        b"open-energy-planner-browser-session-trusted" + str(now + 60).encode("ascii"),
+        b"open-energy-planner-browser-session-trusted"
+        + SESSION_ID.encode("ascii")
+        + b"."
+        + str(now + 60).encode("ascii"),
         hashlib.sha256,
     ).hexdigest()
-    assert parts[1] == expected_signature
+    assert parts[2] == expected_signature
     assert trusted_session_expiry(value, TEST_TOKEN, now) == now + 60
-    tampered_expiry = ".".join((str(now + 120), parts[1]))
+    tampered_expiry = ".".join((parts[0], str(now + 120), parts[2]))
     assert trusted_session_expiry(tampered_expiry, TEST_TOKEN, now) is None
-    tampered_signature = ".".join((parts[0], parts[1][:-1] + "0"))
+    tampered_signature = ".".join((parts[0], parts[1], parts[2][:-1] + "0"))
     assert trusted_session_expiry(tampered_signature, TEST_TOKEN, now) is None
     assert trusted_session_expiry(value, TEST_TOKEN, now + 60) is None
     assert trusted_session_expiry(value, ROTATED_TOKEN, now) is None
-    assert trusted_session_expiry("é." + parts[1], TEST_TOKEN, now) is None
+    assert (
+        trusted_session_expiry("é" * 32 + "." + parts[1] + "." + parts[2], TEST_TOKEN, now) is None
+    )
+    assert trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_ID: now + 60}) is None
 
     async def scenario():
         """Send a cookie signed by the old token to an app configured with the rotated token."""
@@ -141,7 +167,7 @@ def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
 def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     """A still-valid trusted cookie receives a fresh 400-day expiry when used."""
     now = int(time.time())
-    expiring = trusted_session_cookie_value(TEST_TOKEN, now + 30)
+    expiring = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 30)
 
     async def scenario():
         """Read one protected route with a soon-expiring cookie and inspect its replacement."""
@@ -152,9 +178,11 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
             )
             assert response.status == 200
             renewed = response.cookies[SESSION_COOKIE]
-            assert renewed.value.split(".")[0].isdigit()
+            renewed_parts = renewed.value.split(".")
+            assert len(renewed_parts) == 3 and renewed_parts[0] == SESSION_ID
+            assert renewed_parts[1].isdigit()
             assert renewed["max-age"] == str(MAX_AGE_SECONDS)
-            renewed_expiry = int(renewed.value.split(".")[0])
+            renewed_expiry = int(renewed_parts[1])
             assert renewed_expiry >= now + MAX_AGE_SECONDS - 5
             assert renewed_expiry > now + 30
             assert trusted_session_expiry(renewed.value, TEST_TOKEN, now) == renewed_expiry
@@ -172,12 +200,15 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
                 "/v1/notifications",
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1",
                     "Sec-Fetch-Mode": "cors",
-                    "Cookie": f"{TRUST_REQUEST_COOKIE}=1",
                 },
             )
             assert response.status == 200
-            assert response.cookies[SESSION_COOKIE].value.split(".")[0].isdigit()
+            trusted_value = response.cookies[SESSION_COOKIE].value
+            trusted_parts = trusted_value.split(".")
+            assert len(trusted_parts) == 3 and len(trusted_parts[0]) == 32
             origin = str(client.make_url("/")).rstrip("/")
 
             assert (
@@ -212,6 +243,23 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             assert signed_out.headers["Location"] == "/"
             assert signed_out.cookies[SESSION_COOKIE].value == ""
             assert signed_out.cookies[SESSION_COOKIE]["max-age"] == "0"
+            for revoked_value in (
+                trusted_value,
+                trusted_session_cookie_value(
+                    TEST_TOKEN, trusted_parts[0], int(time.time()) + MAX_AGE_SECONDS
+                ),
+            ):
+                assert (
+                    await client.get(
+                        "/v1/notifications",
+                        headers={"Cookie": f"{SESSION_COOKIE}={revoked_value}"},
+                    )
+                ).status == 401
+                session = await client.get(
+                    "/setup/session",
+                    headers={"Cookie": f"{SESSION_COOKIE}={revoked_value}"},
+                )
+                assert (await session.json())["authenticated"] is False
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False
             assert (await client.get("/v1/notifications")).status == 401
 

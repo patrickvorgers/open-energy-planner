@@ -3,9 +3,14 @@ import {guardNavigation} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
-const TRUST_BROWSER_REQUEST_COOKIE = "oep_trust_browser";
+const BROWSER_SESSION_HEADER = "X-OEP-Browser-Session";
+const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
+const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
 let lastSessionState = "";
+let pendingBrowserLogin;
+let browserSessionRequestsBound = false;
+let signOutBroadcastBound = false;
 
 /** Return whether this browser can safely keep a trusted cookie across restarts. */
 function browserAllowsTrust() {
@@ -14,12 +19,47 @@ function browserAllowsTrust() {
     return hostname === "localhost" || hostname === "::1" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
 }
 
-/** Write or clear the one-shot opt-in consumed by the next authenticated browser fetch. */
-function setTrustBrowserRequest(enabled) {
-    const secure = location.protocol === "https:" ? "; Secure" : "";
-    document.cookie = enabled
-        ? `${TRUST_BROWSER_REQUEST_COOKIE}=1; Path=/; SameSite=Strict${secure}`
-        : `${TRUST_BROWSER_REQUEST_COOKIE}=; Max-Age=0; Path=/; SameSite=Strict${secure}`;
+/** Bind the next same-origin Bearer login request to its browser-session and trust decision. */
+function requestBrowserSession(trusted) {
+    pendingBrowserLogin = {trusted};
+    setTimeout(() => { pendingBrowserLogin = undefined; }, 250);
+}
+
+/** Add browser-session and trust headers only to the token form's initial Bearer request. */
+function bindBrowserSessionRequests() {
+    if (browserSessionRequestsBound) return;
+    browserSessionRequestsBound = true;
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+        if (!pendingBrowserLogin || input instanceof Request) return nativeFetch(input, init);
+        const headers = new Headers(init?.headers || {});
+        const target = new URL(input, location.href);
+        if (target.origin !== location.origin || !headers.get("Authorization")?.startsWith("Bearer ")) {
+            return nativeFetch(input, init);
+        }
+        const login = pendingBrowserLogin;
+        pendingBrowserLogin = undefined;
+        headers.set(BROWSER_SESSION_HEADER, "1");
+        if (login.trusted) headers.set(TRUST_BROWSER_HEADER, "1");
+        return nativeFetch(input, {...init, headers});
+    };
+}
+
+/** Reload same-origin views that still hold an in-memory token after another view signs out. */
+function bindSignOutBroadcast() {
+    if (signOutBroadcastBound) return;
+    signOutBroadcastBound = true;
+    window.addEventListener("storage", event => {
+        if (event.key === SIGN_OUT_EVENT_KEY) location.reload();
+    });
+}
+
+/** Choose the document whose SaveBar draft guard must approve the sign-out navigation. */
+function navigationContentDocument() {
+    const frame = document.getElementById("workspace-content");
+    return document.body.classList.contains("workspace-shell") && frame?.contentDocument
+        ? frame.contentDocument
+        : document;
 }
 
 /** Reflect browser session availability in trust controls and the standalone sign-out action. */
@@ -210,7 +250,8 @@ function hideIntegrationVersion(status, detail) {
 export function bindSettingsActions() {
     localizePage();
     updateSessionChrome();
-    if (document.querySelector("[data-trust-browser]")) setTrustBrowserRequest(false);
+    bindBrowserSessionRequests();
+    bindSignOutBroadcast();
     let lastSession;
     let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
@@ -258,31 +299,36 @@ export function bindSettingsActions() {
     document.addEventListener("submit", event => {
         if (!TOKEN_FORM_IDS.has(event.target.id)) return;
         const trustOption = event.target.querySelector('input[name="trust_browser"]');
-        setTrustBrowserRequest(Boolean(trustOption?.checked && !trustOption.disabled));
+        requestBrowserSession(Boolean(trustOption?.checked && !trustOption.disabled));
         scheduleSessionRefresh();
     }, true);
     const signOut = document.getElementById("session-sign-out");
     signOut?.addEventListener("submit", async event => {
         event.preventDefault();
-        const button = signOut.querySelector("button");
-        const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-        button.disabled = true;
-        try {
-            const response = await fetch(new URL("setup/sign-out", base), {
-                method: "POST",
-                mode: "same-origin",
-                credentials: "same-origin",
-                cache: "no-store",
-                redirect: "manual",
-            });
-            if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
+        const submitSignOut = async () => {
+            const button = signOut.querySelector("button");
+            const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+            button.disabled = true;
+            try {
+                const response = await fetch(new URL("setup/sign-out", base), {
+                    method: "POST",
+                    mode: "same-origin",
+                    credentials: "same-origin",
+                    cache: "no-store",
+                    redirect: "manual",
+                });
+                if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
+                    button.disabled = false;
+                    return;
+                }
+                try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
+                catch { /* Storage can be unavailable in private or embedded contexts. */ }
+                location.reload();
+            } catch {
                 button.disabled = false;
-                return;
             }
-            location.reload();
-        } catch {
-            button.disabled = false;
-        }
+        };
+        if (!guardNavigation(submitSignOut, navigationContentDocument(), "sign-out")) submitSignOut();
     });
     const controls = createMobileMenu();
     bindLanguageControl(guardNavigation, closeSettingsNavigation);

@@ -61,10 +61,11 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
 
     cookie = _session_cookie(page, url)
     parts = cookie["value"].split(".")
-    assert len(parts) == 2 and parts[0].isdigit() and TOKEN not in cookie["value"]
+    assert len(parts) == 3 and parts[0] and parts[1].isdigit()
+    assert TOKEN not in cookie["value"]
     now = time.time()
     assert now + 399 * 86400 < cookie["expires"] < now + 401 * 86400
-    assert abs(cookie["expires"] - int(parts[0])) < 5
+    assert abs(cookie["expires"] - int(parts[1])) < 5
     assert cookie["httpOnly"] is True
     assert cookie["sameSite"] == "Strict"
     assert cookie["path"] == "/"
@@ -124,6 +125,23 @@ def test_embedded_workspace_exposes_shell_sign_out_after_trusted_login(app_page)
 
     _open_sign_out(page).click()
     expect(content.get_by_label("Installation API token", exact=True)).to_be_visible()
+    assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
+
+
+def test_sign_out_reloads_another_standalone_view_with_a_retained_token(app_page):
+    """Sign-out reloads another same-origin view so its retained token cannot recreate a session."""
+    page, url = app_page
+    other = page.context.new_page()
+    other.goto(url + "/setup")
+    for view in (page, other):
+        view.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        view.get_by_role("button", name="Connect", exact=True).click()
+        expect(view.locator("#installation-shell")).to_be_visible()
+
+    _open_sign_out(page).click()
+
+    expect(page.locator("#connect")).to_be_visible()
+    expect(other.locator("#connect")).to_be_visible()
     assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
 
 

@@ -614,18 +614,18 @@ class MaintenanceHost:
                 await self.session.close()
 
 
-async def _route_during_recovery(request, handler, token):
+async def _route_during_recovery(request, handler, token, revoked):
     """Serve only the maintenance bootstrap and public pages while the runtime is paused."""
     if request.path == "/setup/session":
         response = web.json_response(
             {
                 "ingress": prefix(request) is not None,
-                "authenticated": has_session_cookie(request, token),
+                "authenticated": has_session_cookie(request, token, revoked=revoked),
                 "build_info": {"status": "unavailable"},
             },
             headers={"Cache-Control": "no-store"},
         )
-        renew_session_cookie(response, request, token)
+        renew_session_cookie(response, request, token, revoked=revoked)
         return response
     if request.path in {"/", "/workspace"}:
         embedded = "?embedded=1" if request.query.get("embedded") == "1" else ""
@@ -663,7 +663,8 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     """Compose stable maintenance routing around the existing app without another service dependency."""
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
         raise ValueError("A local API token of at least 24 characters is required")
-    host = MaintenanceHost(directory, token, factory, options)
+    revoked = {}
+    host = MaintenanceHost(directory, token, factory, {**options, "session_revocations": revoked})
 
     def maintenance_authorized(request):
         """Accept HA ingress, the administration token or a same-origin browser session."""
@@ -672,7 +673,9 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
         authorization = request.headers.get("Authorization", "").encode("utf-8", "replace")
         if hmac.compare_digest(authorization, f"Bearer {token}".encode()):
             return True
-        return has_session_cookie(request, token) and same_origin_write(request, request.host)
+        return has_session_cookie(request, token, revoked=revoked) and same_origin_write(
+            request, request.host
+        )
 
     def needs_schema_page(request):
         """Redirect public navigation while leaving the upgrade page and its assets reachable."""
@@ -693,7 +696,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             if not maintenance_authorized(request):
                 raise web.HTTPUnauthorized()
             response = await handler(request)
-            renew_session_cookie(response, request, token)
+            renew_session_cookie(response, request, token, revoked=revoked)
             return response
         if request.path == "/schema-upgrade/status":
             return await handler(request)
@@ -701,7 +704,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             return await host.proxy_runtime(request)
         if host.schema_progress and needs_schema_page(request):
             raise web.HTTPFound((prefix(request) or "") + "/schema-upgrade")
-        return await _route_during_recovery(request, handler, token)
+        return await _route_during_recovery(request, handler, token, revoked)
 
     app = web.Application(middlewares=[gateway], client_max_size=MAX_REQUEST_BYTES)
     app[MAINTENANCE] = host
@@ -778,7 +781,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def sign_out(request):
         """Clear a browser session without depending on the paused runtime."""
-        return sign_out_response(request, expected_host=request.host)
+        return sign_out_response(request, expected_host=request.host, token=token, revoked=revoked)
 
     app.router.add_post("/setup/sign-out", sign_out)
 
