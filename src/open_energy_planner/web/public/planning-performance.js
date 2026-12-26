@@ -1,4 +1,4 @@
-import {onBrowserSignOut} from "./browser-session-events.js";
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only measured calculation history. Missing progress never becomes a fictional first plan. */
 import "./chart_theme.js";
@@ -79,7 +79,8 @@ async function fetchCalculationRead(current, context, previous) {
    redirect: "error", cache: "no-store", signal,
   });
   if (!response.ok) {
-   await response.body?.cancel();
+   // Sign-out can already have aborted the body of this unauthorized response.
+   await response.body?.cancel().catch(() => {});
    rejectRead(response.status, context);
   }
   return await response.json();
@@ -797,4 +798,5 @@ find("calculation-retry").addEventListener("click", () => {
 find("performance-extra").addEventListener("change",render);
 find("performance-refresh").addEventListener("click", refreshView);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
+window.addEventListener(BROWSER_SIGN_IN_EVENT, load);
 initializeSession();
