@@ -32,10 +32,12 @@ def register_peak_history(request):
             if not authorized_recorder_peer(http_request):
                 raise web.HTTPForbidden()
             now = datetime.now(UTC)
-            live_report = request.live.report if request.live else None
-            if live_report is None or live_report.location is None:
+            live = request.live
+            if not (live and live.report and live.report.location):
                 raise web.HTTPConflict(text="Grid peak history request is unavailable")
-            expected = history.request(request.store.current, now, live_report.location.timezone)
+            if live.background_work.planning.is_set():
+                raise web.HTTPConflict(text="Grid peak history waits for planning")
+            expected = history.request(request.store.current, now, live.report.location.timezone)
             if expected is None:
                 raise web.HTTPConflict(text="Grid peak history request changed")
             try:

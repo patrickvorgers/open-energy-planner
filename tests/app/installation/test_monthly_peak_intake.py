@@ -25,13 +25,15 @@ def test_recorder_post_requires_confirmed_peer(tmp_path):
         app[PAIRING_KEY] = pairing
         history = Mock()
         lock = asyncio.Lock()
+        planning = asyncio.Event()
         register_peak_history(
             SimpleNamespace(
                 app=app,
                 store=SimpleNamespace(monthly_peak=SimpleNamespace(recorded=history), current=None),
                 lock=lock,
                 live=SimpleNamespace(
-                    report=SimpleNamespace(location=SimpleNamespace(timezone="UTC"))
+                    report=SimpleNamespace(location=SimpleNamespace(timezone="UTC")),
+                    background_work=SimpleNamespace(planning=planning),
                 ),
                 membership=None,
             )
@@ -45,6 +47,11 @@ def test_recorder_post_requires_confirmed_peer(tmp_path):
             response = await client.post(MONTHLY_PEAK_PATH, headers=headers, data=b"not JSON")
             assert response.status == 400
             history.request.assert_not_called()
+            planning.set()
+            response = await client.post(MONTHLY_PEAK_PATH, headers=headers, json={"start": 900})
+            assert response.status == 409
+            history.request.assert_not_called()
+            planning.clear()
             response = await client.post(MONTHLY_PEAK_PATH, headers=headers, json={"start": 900})
             assert response.status == 200
             history.accept.assert_called_once_with({"start": 900}, {"start": 900})

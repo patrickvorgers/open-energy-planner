@@ -163,8 +163,9 @@ import within one complete quarter. The planner calculates the measured peak
 from the grid import sensors configured in Home Assistant Energy when fine
 quarter boundary measurements are available. This automatic import requires a
 paired Home Assistant connection. Hourly estimates are excluded.
-If some quarters are missing, the available maximum can be lower than the
-meter's actual monthly peak.
+The import scans each quarter once. If a quarter is missing when scanned,
+the app leaves it out for that month. The available maximum can therefore be
+lower than the meter's actual monthly peak.
 
 Optionally select a **Monthly peak sensor**, in W or kW, that reports the
 highest quarter-hour import of the current month and resets at the next

@@ -62,7 +62,10 @@ class MonthlyPeakBridge:
         """Read a single bounded window and never fall back to hourly sums."""
         if "recorder" not in self.hass.config.components:
             return None
-        return await asyncio.wait_for(
-            get_instance(self.hass).async_add_executor_job(_capture, self.hass, request),
-            CAPTURE_TIMEOUT_SECONDS,
-        )
+        try:
+            return await asyncio.wait_for(
+                get_instance(self.hass).async_add_executor_job(_capture, self.hass, request),
+                CAPTURE_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            raise ValueError("Monthly peak history could not be read") from error
