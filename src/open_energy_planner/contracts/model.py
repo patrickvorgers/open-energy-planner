@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from functools import cached_property
+from unicodedata import category
 
 from open_energy_planner.contracts.calculation.formula import Formula
 
@@ -15,6 +16,7 @@ MAX_BONUS_FAMILIES = 8
 MAX_CONTRACT_ITEMS = 64
 MAX_CONTRACT_IDENTIFIER_LENGTH = 128
 MAX_PRICE_RULE_NAME_LENGTH = 80
+PRICE_RULE_NAME_ERROR = "Use a single-line price rule name of up to 80 characters."
 
 
 def _omit_default_bonus_version_fields(bonus):
@@ -44,10 +46,12 @@ def _normalize_price_rule_name(value: str | None) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise TypeError("Price rule name must be text")
+        raise TypeError(PRICE_RULE_NAME_ERROR)
     name = value.strip()
-    if len(name) > MAX_PRICE_RULE_NAME_LENGTH or (name and not name.isprintable()):
-        raise ValueError("Invalid price rule name")
+    if len(name) > MAX_PRICE_RULE_NAME_LENGTH or any(
+        category(character) in {"Cc", "Zl", "Zp"} for character in name
+    ):
+        raise ValueError(PRICE_RULE_NAME_ERROR)
     return name or None
 
 

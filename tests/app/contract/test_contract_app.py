@@ -356,6 +356,25 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
     asyncio.run(scenario())
 
 
+def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(tmp_path):
+    """Both contract writes reject a malformed label without returning it or storing a revision."""
+
+    async def scenario():
+        """Exercise the real preview and save endpoints with an invalid multiline label."""
+        async with running(tmp_path) as (session, url):
+            body = settings()
+            body["periods"][0]["name"] = "private label\nsecond line"
+            for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
+                async with session.request(method, url + path, json=body) as response:
+                    assert response.status == 400
+                    assert await response.text() == (
+                        "Use a single-line price rule name of up to 80 characters."
+                    )
+            assert not list_documents(tmp_path, "contracts")
+
+    asyncio.run(scenario())
+
+
 def test_contract_routes_require_the_existing_installation_token(tmp_path):
     """Reject anonymous contract reads, previews and writes without creating any revision."""
 

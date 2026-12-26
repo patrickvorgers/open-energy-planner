@@ -1528,6 +1528,7 @@ export const dutch = {
     "Rule name": "Naam van de regel",
     "Rule name (optional)": "Naam van de regel (optioneel)",
     "Rule starts": "Start regel",
+    "Use a single-line price rule name of up to 80 characters.": "Gebruik één regel tekst van maximaal 80 tekens voor de naam.",
     "Use up to 80 characters to recognize this rule in the list.": "Gebruik maximaal 80 tekens om deze regel in de lijst te herkennen.",
     "Save or cancel your changes before adding a price rule.": "Sla je wijzigingen op of annuleer ze voordat je een prijsregel toevoegt.",
     "Save or cancel your changes before deleting a rule.": "Sla je wijzigingen op of annuleer ze voordat je een regel verwijdert.",

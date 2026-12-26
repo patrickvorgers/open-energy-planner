@@ -306,13 +306,13 @@ def test_optional_rule_name_preserves_tariffs_and_unnamed_archive(tmp_path):
     assert original.version == "b47ff6c25617d36c668b52c79d3bc09eb3e43bc160b6354b4d87f7406d3ea461"
     store.save(original)
     body = settings()
-    body["periods"][0]["name"] = "  Winter rates  "
+    body["periods"][0]["name"] = "  Winter\u00a0rates  "
     named = parse_contract(body, original.recorded_at)
     store.save(named)
     assert named.version != original.version
     assert named.preview() == original.preview()
     reopened = make_store(tmp_path, ContractStore)
-    assert reopened.current.periods[0].name == "Winter rates"
+    assert reopened.current.periods[0].name == "Winter\u00a0rates"
     assert reopened.load(original.version) == original
     document = json.loads(read_document(tmp_path, "contracts", f"{original.version}.json"))
     assert "name" not in document["periods"][0]

@@ -17,6 +17,7 @@ from open_energy_planner.contracts.bonus_statistics import (
 )
 from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.contracts.export_meter import export_reading, export_sources
+from open_energy_planner.contracts.model import PRICE_RULE_NAME_ERROR
 from open_energy_planner.contracts.notifications import (
     contract_notifications,
     explain_contract_problem,
@@ -31,11 +32,25 @@ from open_energy_planner.contracts.wire import (
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
 from open_energy_planner.notifications.api import NOTIFICATIONS
+from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
 SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
+
+
+def _contract_validation_error(error):
+    """Return a fixed name correction or the existing contract formula error."""
+    return web.HTTPBadRequest(
+        text=request_error_message(
+            error,
+            logger=_LOGGER,
+            operation="Contract validation",
+            safe_messages=(PRICE_RULE_NAME_ERROR,),
+            fallback="Invalid or unsupported contract formulas",
+        )
+    )
 
 
 def _unconfirmed_statistics(seed):
@@ -337,8 +352,8 @@ class ContractAPI:
                 datetime.now(UTC),
                 installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
             )
-        except (ValueError, TypeError, KeyError, OverflowError):
-            raise web.HTTPBadRequest(text="Invalid or unsupported contract formulas") from None
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise _contract_validation_error(error) from None
         async with self.lock:
             self.validate_contract_identity(candidate)
             now = datetime.now(UTC)
@@ -383,8 +398,8 @@ class ContractAPI:
                 datetime.now(UTC),
                 installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
             )
-        except (ValueError, TypeError, KeyError, OverflowError):
-            raise web.HTTPBadRequest(text="Invalid or unsupported contract formulas") from None
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise _contract_validation_error(error) from None
         async with self.lock:
             self.validate_contract_identity(candidate)
             current_version = self.contracts.current.version if self.contracts.current else None
