@@ -72,6 +72,11 @@ def test_hosted_images_share_one_storage_setup_and_failed_machines_cancel_peers(
     assert quality.index("script.ci.parallel_checks join") < quality.index(
         "script.release.package_release"
     )
+    stable_project = "COMPOSE_PROJECT_NAME: oep-check-${{ github.run_id }}"
+    assert preparation.count(stable_project) == 1
+    assert tests.count(stable_project) == 1
+    assert "github.run_attempt" not in preparation
+    assert "github.run_attempt" not in tests
 
 
 def test_release_notes_use_an_isolated_tagged_job_and_attempt_matched_artifact():
@@ -202,7 +207,7 @@ def hosted_identity(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     monkeypatch.setenv("GITHUB_SHA", "1" * 40)
-    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-123-2")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-123")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
     monkeypatch.setattr(parallel, "checkout_tree", lambda: "2" * 40)
     monkeypatch.setattr(completion, "checkout_tree", lambda: "2" * 40)
@@ -221,6 +226,40 @@ def prepare_plan(profile):
     (parallel.PREPARED / "parallel-plan.json").write_text(json.dumps(document))
     (parallel.PREPARED / "preflight").mkdir()
     return document
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [None, "run_id", "tested_commit", "source_tree", "profile", "lanes", "machines"],
+)
+def test_read_plan_accepts_original_attempt_and_rejects_candidate_mismatches(
+    hosted_identity, monkeypatch, fault
+):
+    """A targeted rerun reuses its prepared plan while candidate and assignment mismatches fail."""
+    profile = "selected:browser,ci"
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    plan = prepare_plan(profile)
+    plan["run_attempt"] = "1"
+    if fault == "run_id":
+        plan["run_id"] = "456"
+    elif fault == "tested_commit":
+        plan["tested_commit"] = "3" * 40
+    elif fault == "source_tree":
+        plan["source_tree"] = "4" * 40
+    elif fault == "profile":
+        plan["profile"] = "selected:browser,ci,unit-app"
+    elif fault == "lanes":
+        plan["lanes"]["native"] = ["ci", "browser"]
+    elif fault == "machines":
+        plan["machines"][0]["images"] = ["unexpected"]
+    (parallel.PREPARED / "parallel-plan.json").write_text(json.dumps(plan))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert "run_attempt" not in parallel.identity(profile)
+    if fault is None:
+        assert parallel.read_plan(profile) == plan
+    else:
+        with pytest.raises(RuntimeError, match="Parallel plan does not match this candidate"):
+            parallel.read_plan(profile)
 
 
 @pytest.mark.parametrize(
@@ -277,8 +316,8 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
 
     collected = []
     export_inspections = []
-    available = {f"oep-check-123-2-{image}" for image in images}
-    available.update({"oep-check-123-2-db-tests", "oep-check-123-2-provision-tests"})
+    available = {f"oep-check-123-{image}" for image in images}
+    available.update({"oep-check-123-db-tests", "oep-check-123-provision-tests"})
 
     def run(command, **options):
         """Reject unbuilt image use at real inspect boundaries and write requested image archives."""
@@ -300,7 +339,7 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
         export_inspections.append(command[3:])
         metadata = []
         for tag in reversed(command[3:]):
-            target = tag.removeprefix("oep-check-123-2-")
+            target = tag.removeprefix("oep-check-123-")
             if target in {"db-tests", "provision-tests"}:
                 target = "native"
             metadata.append({"Id": f"sha256:{target}", "RepoTags": [f"{tag}:latest"]})
@@ -357,9 +396,9 @@ def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
     saved = [command for command in calls if "save" in command]
     assert len(saved) == 1
     assert saved[0][-3:] == [
-        "oep-check-123-2-native",
-        "oep-check-123-2-db-tests",
-        "oep-check-123-2-provision-tests",
+        "oep-check-123-native",
+        "oep-check-123-db-tests",
+        "oep-check-123-provision-tests",
     ]
     outputs = dict(line.split("=", 1) for line in Path("outputs").read_text().splitlines())
     matrix = json.loads(outputs["matrix"])
@@ -386,7 +425,7 @@ def test_export_rejects_bad_image_alias_before_saving_any_archive(
     hosted_identity, monkeypatch, fault
 ):
     """An invalid shared native alias aborts preparation even when another image is valid."""
-    project = "oep-check-123-2"
+    project = "oep-check-123"
     images = [
         {"Id": "sha256:app", "RepoTags": [f"{project}-app:latest"]},
         {"Id": "sha256:ha", "RepoTags": [f"{project}-ha-tests:latest"]},
@@ -412,7 +451,6 @@ def _lane_report_zip(profile, machine, fault):
         "profile": profile,
         "source_tree": "2" * 40,
         "run_id": "123",
-        "run_attempt": "3" if fault == "attempt" else "2",
         "tested_commit": "1" * 40,
         "lane": lane,
         "completed": sorted(suites),
@@ -442,7 +480,7 @@ def _restore_lane_artifacts(download_path, archives):
             archive.extractall(destination)
 
 
-@pytest.mark.parametrize("fault", ["none", "missing", "extra", "attempt", "failed"])
+@pytest.mark.parametrize("fault", ["none", "missing", "extra", "failed"])
 @pytest.mark.parametrize(
     "profile,names,expected_download_path",
     [
@@ -498,7 +536,7 @@ def test_exported_report_path_joins_single_and_multiple_downloads_without_relaxi
         assert not completion.REPORT.exists()
 
 
-@pytest.mark.parametrize("fault", ["none", "checksum", "image", "attempt", "assignment"])
+@pytest.mark.parametrize("fault", ["none", "checksum", "image", "assignment"])
 def test_image_load_requires_exact_archive_build_and_candidate_identity(
     hosted_identity, monkeypatch, fault
 ):
@@ -511,13 +549,11 @@ def test_image_load_requires_exact_archive_build_and_candidate_identity(
         "native": {
             "sha256": parallel.file_digest(archive),
             "image_id": "sha256:expected",
-            "tags": ["oep-check-123-2-native"],
+            "tags": ["oep-check-123-native"],
         }
     }
     if fault == "checksum":
         archive.write_bytes(b"altered image")
-    elif fault == "attempt":
-        plan["run_attempt"] = "1"
     elif fault == "assignment":
         plan["lanes"]["supervisor"] = ["supervisor"]
     (parallel.PREPARED / "parallel-plan.json").write_text(json.dumps(plan))
@@ -550,7 +586,7 @@ def test_browser_image_load_copies_only_its_original_worker_inventory(hosted_ide
         "ui-tests": {
             "sha256": parallel.file_digest(archive),
             "image_id": "sha256:expected",
-            "tags": ["oep-check-123-2-ui-tests"],
+            "tags": ["oep-check-123-ui-tests"],
         }
     }
     (parallel.PREPARED / "parallel-plan.json").write_text(json.dumps(plan))
@@ -584,7 +620,6 @@ def test_browser_image_load_copies_only_its_original_worker_inventory(hosted_ide
         "missing",
         "extra",
         "tree",
-        "attempt",
         "suite",
         "count",
         "failed",
@@ -622,8 +657,6 @@ def test_join_requires_every_original_lane_and_rechecks_actual_reports(
         (lanes / "ci-reports-browser").mkdir()
     elif fault == "tree":
         document["source_tree"] = "3" * 40
-    elif fault == "attempt":
-        document["run_attempt"] = "1"
     elif fault == "suite":
         document["completed"] = ["ci"]
     elif fault == "count":
