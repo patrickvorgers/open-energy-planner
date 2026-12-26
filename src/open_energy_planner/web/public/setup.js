@@ -1,4 +1,4 @@
-import {onBrowserSignOut} from "./browser-session-events.js";
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
@@ -32,7 +32,10 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
-onBrowserSignOut(() => { token = ""; });
+onBrowserSignOut(() => {
+    token = "";
+    sessionAuthenticated = false;
+});
 const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
@@ -1916,6 +1919,10 @@ async function refreshPairing() {
         readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
+window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
+    sessionAuthenticated = true;
+    refreshPairing();
+});
 setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(

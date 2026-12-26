@@ -280,9 +280,11 @@ The private revocation list is persisted in app state across restarts.
 Same-origin views clear their in-memory installation token before attempting a
 reload, using a broadcast channel if writing to browser storage fails. An
 editor kept open with an unsaved draft can sign in again without reloading it.
-Signing out or replacing persistent trust with a session-only cookie blocks
-pending explicit logins from re-establishing trust. Revocation of the previous
-persistent identity also prevents late background responses from renewing it.
+Signing out with an authenticated cookie or a recognizable signed trusted cookie
+blocks pending explicit logins from re-establishing trust. A cookie-less sign-out
+clears the browser cookie without interrupting other logins. Replacing persistent
+trust with a session-only cookie also blocks pending explicit logins, and
+revocation prevents late background responses from renewing the previous identity.
 The canonical
 [standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
 requires the TLS-terminating proxy to preserve the public `Host`, forward

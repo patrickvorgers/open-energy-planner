@@ -294,8 +294,8 @@ def sign_out_response(request, *, token, revoked, changes, expected_host=None):
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
     authenticated = has_session_cookie(request, token, revoked=revoked)
-    _revoke_trusted_cookie(request, token, revoked, changes.save_revocations)
-    if authenticated:
+    recognized = _revoke_trusted_cookie(request, token, revoked, changes.save_revocations)
+    if authenticated or recognized:
         changes.generation += 1
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"

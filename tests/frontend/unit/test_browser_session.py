@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.frontend.session import (
+    BROWSER_SESSION_CHANGES,
     SESSION_REVOCATION_BLOCK_ALL,
     trusted_session_cookie_value,
     trusted_session_expiry,
@@ -369,6 +370,8 @@ def test_sign_out_revocation_covers_latest_renewal_window(tmp_path):
     ("operation", "pending_login"),
     [
         ("sign-out", True),
+        ("expired-sign-out", True),
+        ("retry-sign-out", True),
         ("uncheck-trust", False),
         ("uncheck-trust", True),
         ("anonymous-sign-out", True),
@@ -387,9 +390,9 @@ def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pendi
 
         app = create_app(tmp_path, TEST_TOKEN)
         app.router.add_get("/v1/test-pending-session", hold)
-        headers = {
-            "Cookie": f"{SESSION_COOKIE}={trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, time.time() + 60)}"
-        }
+        expiry = time.time() + (-60 if operation == "expired-sign-out" else 60)
+        value = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, expiry)
+        headers = {"Cookie": f"{SESSION_COOKIE}={value}"}
         login_headers = {
             "Authorization": f"Bearer {TEST_TOKEN}",
             BROWSER_SESSION_HEADER: "1",
@@ -405,8 +408,20 @@ def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pendi
                 await asyncio.wait_for(started.wait(), 5)
                 if operation.endswith("sign-out"):
                     sign_out_headers = {"Origin": str(client.make_url("/").origin())}
-                    if operation == "sign-out":
+                    if operation != "anonymous-sign-out":
                         sign_out_headers.update(headers)
+                    if operation == "retry-sign-out":
+                        changes = app[BROWSER_SESSION_CHANGES]
+
+                        def fail_persistence():
+                            raise OSError("Synthetic failure")
+
+                        changes.save_revocations = fail_persistence
+                        failed = await client.post(
+                            "/setup/sign-out", headers=sign_out_headers, allow_redirects=False
+                        )
+                        assert failed.status == 503
+                        changes.save_revocations = None
                     response = await client.post(
                         "/setup/sign-out", headers=sign_out_headers, allow_redirects=False
                     )

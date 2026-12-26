@@ -287,17 +287,27 @@ def test_sign_out_timeout_releases_draft_lock_and_preserves_session(app_site, br
         assert any(cookie["name"] == "oep_session" for cookie in context.cookies(app_site))
 
 
-def test_ev_draft_survives_sign_out_and_reauthentication(app_page):
-    """Reconnect the open EV editor after dismissing the logout-triggered reload."""
+@pytest.mark.parametrize("editor", ["ev", "installation"])
+def test_draft_survives_other_tab_sign_out_and_reauthentication(app_page, editor):
+    """Reconnect an editor without losing the draft or its live pairing status."""
     page, url = app_page
     discover(page, url)
-    ev = page.context.new_page()
-    ev.goto(url + "/appliance-settings/ev")
-    sign_in(ev)
-    expect(ev.locator("#settings")).to_be_visible()
-    with complete_source_refresh((ev, url), "ev"):
-        capacity = add_vehicle_draft(ev)
-    ev.on("dialog", lambda dialog: dialog.dismiss())
+    draft = page.context.new_page()
+    if editor == "ev":
+        draft.goto(url + "/appliance-settings/ev")
+        sign_in(draft)
+        expect(draft.locator("#settings")).to_be_visible()
+        with complete_source_refresh((draft, url), "ev"):
+            field = add_vehicle_draft(draft)
+        value = "74"
+    else:
+        draft.goto(url + "/setup")
+        with draft.expect_response("**/v1/pairing"):
+            connect(draft)
+        field = draft.get_by_label("Maximum grid import (kW)", exact=True)
+        value = "6.3"
+        field.fill(value)
+    draft.on("dialog", lambda dialog: dialog.dismiss())
 
     page.goto(url + "/quality")
     open_primary_navigation(page)
@@ -307,11 +317,15 @@ def test_ev_draft_survives_sign_out_and_reauthentication(app_page):
         sign_out.click()
     assert done.value.status == 303
 
-    expect(ev.locator("#connect")).to_be_visible()
-    sign_in(ev)
-    expect(ev.locator("#connect")).to_be_hidden()
-    expect(capacity).to_have_value("74")
-    expect(ev.get_by_role("button", name="Save settings", exact=True)).to_be_visible()
+    expect(draft.locator("#connect")).to_be_visible()
+    if editor == "installation":
+        with draft.expect_response("**/v1/pairing") as pairing:
+            sign_in(draft)
+        assert pairing.value.ok
+    else:
+        sign_in(draft)
+    expect(draft.locator("#connect")).to_be_hidden()
+    expect(field).to_have_value(value)
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
