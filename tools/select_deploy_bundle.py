@@ -130,8 +130,11 @@ def _current_main(get):
     return main_sha, main_tree
 
 
-def _successful_job(get, run_id, attempt, head_sha, name):
-    """Return the named successful job from the exact run attempt, or None when skipped."""
+def _successful_job(get, run, name):
+    """Return the named successful job bound to the given run attempt."""
+    run_id = _positive_int(run.get("id"), "Checks run id")
+    attempt = _positive_int(run.get("run_attempt"), "Checks run attempt")
+    head_sha = _sha(run.get("head_sha"), "Checks run head SHA")
     document = _read_json(
         get,
         f"{API_ROOT}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={JOBS_PER_PAGE}",
@@ -242,9 +245,8 @@ def _repository_runs(rows):
 
 def _is_main_run(run, main_sha):
     """Recognize GitHub metadata for Checks executed from the current main checkout."""
-    return (run.get("head_branch"), run.get("head_sha")) == ("main", main_sha) and run.get(
-        "event"
-    ) in MAIN_EVENTS
+    head = (run.get("head_branch"), run.get("head_sha"))
+    return head == ("main", main_sha) and run.get("event") in MAIN_EVENTS
 
 
 def _reuse_log(get, job_id):
@@ -272,18 +274,17 @@ def _reuse_receipt(lines, main_tree):
     return (int(receipt["run"]), receipt["build"]), int(receipt["artifact"])
 
 
-def _main_reuses(get, main_sha, main_tree):
+def _main_reuses(get, main_revision):
     """Find original installation bundles verified by successful push Checks on main."""
+    main_sha, main_tree = main_revision
     url = f"{RUNS_API}?branch=main&event=push&head_sha={main_sha}&status=success&per_page={RUNS_PER_PAGE}"
     document = _read_json(get, url, f"successful push Checks for main commit {main_sha}")
     receipts = {}
     for run in _repository_runs(_rows(document, "workflow_runs", "main workflow run")):
         if not _is_main_run(run, main_sha) or run.get("event") != "push":
             raise BundleSelectionError(f"Invalid Checks reuse run for main commit {main_sha}.")
-        run_id = _positive_int(run.get("id"), "main Checks run id")
-        attempt = _positive_int(run.get("run_attempt"), "main Checks run attempt")
-        job = _successful_job(get, run_id, attempt, main_sha, MAIN_GATE_JOB)
-        if job is None or _step_outcomes(job, run_id).get(MAIN_REUSE_STEP) != [SUCCESSFUL_STEP]:
+        job = _successful_job(get, run, MAIN_GATE_JOB)
+        if job is None or _step_outcomes(job, run["id"]).get(MAIN_REUSE_STEP) != [SUCCESSFUL_STEP]:
             continue
         receipt = _reuse_receipt(_reuse_log(get, job.get("id")), main_tree)
         if receipt is None:
@@ -296,8 +297,7 @@ def _main_reuses(get, main_sha, main_tree):
 
 def _verified_artifact(get, run, main_tree):
     """Return the unexpired artifact from the exact successful tested job."""
-    run_id, attempt = run["id"], run["run_attempt"]
-    head_sha = _sha(run.get("head_sha"), "Checks run head SHA")
+    run_id = run["id"]
     artifacts = _read_json(
         get,
         f"{API_ROOT}/actions/runs/{run_id}/artifacts?per_page={ARTIFACTS_PER_PAGE}",
@@ -306,14 +306,15 @@ def _verified_artifact(get, run, main_tree):
     bundle_artifacts = _bundle_artifacts(artifacts)
     if not bundle_artifacts:
         return None
-    quality_job = _successful_job(get, run_id, attempt, head_sha, QUALITY_JOB)
+    quality_job = _successful_job(get, run, QUALITY_JOB)
     if quality_job is None or _tested_tree(quality_job, run_id) != main_tree:
         return None
-    return _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job)
+    return _artifact_for_job(bundle_artifacts, run_id, run["head_sha"], quality_job)
 
 
-def _matching_run(get, rows, main_sha, main_tree, receipts):
+def _matching_run(get, rows, main_revision, receipts):
     """Return the first tested bundle backed by main for the current tree."""
+    main_sha, main_tree = main_revision
     for run in _repository_runs(rows):
         run_id = _positive_int(run.get("id"), "Checks run id")
         attempt = _positive_int(run.get("run_attempt"), "Checks run attempt")
@@ -338,8 +339,8 @@ def select_latest_bundle(get):
 
     Raises BundleSelectionError naming the current main SHA when no run matches.
     """
-    main_sha, main_tree = _current_main(get)
-    receipts = _main_reuses(get, main_sha, main_tree)
+    main_revision = _current_main(get)
+    receipts = _main_reuses(get, main_revision)
     page = 1
     while True:
         runs = _read_json(
@@ -348,7 +349,7 @@ def select_latest_bundle(get):
             f"successful Checks runs page {page}",
         )
         rows = _rows(runs, "workflow_runs", "workflow run", paginated=True)
-        selection = _matching_run(get, rows, main_sha, main_tree, receipts)
+        selection = _matching_run(get, rows, main_revision, receipts)
         if selection is not None:
             return selection
         if len(rows) < RUNS_PER_PAGE:
@@ -356,7 +357,7 @@ def select_latest_bundle(get):
         page += 1
     raise BundleSelectionError(
         f"No successful Checks run has a verified unexpired {BUNDLE_ARTIFACT} artifact "
-        f"for the current main commit {main_sha}."
+        f"for the current main commit {main_revision[0]}."
     )
 
 
