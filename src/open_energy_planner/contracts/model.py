@@ -49,7 +49,7 @@ def _normalize_price_rule_name(value: str | None) -> str | None:
         raise TypeError(PRICE_RULE_NAME_ERROR)
     name = value.strip()
     if len(name) > MAX_PRICE_RULE_NAME_LENGTH or any(
-        category(character) in {"Cc", "Zl", "Zp"} for character in name
+        category(character) in {"Cc", "Cs", "Zl", "Zp"} for character in name
     ):
         raise ValueError(PRICE_RULE_NAME_ERROR)
     return name or None
@@ -160,9 +160,9 @@ class ContractSchedule:
         """Identify original rules and their recorded/effective instants by content hash."""
         body = asdict(self)
         for period in body["periods"]:
-            for field in ("contract_start", "name"):
-                if period[field] is None:
-                    period.pop(field)
+            period.pop("name")
+            if period["contract_start"] is None:
+                period.pop("contract_start")
         for bonus in body["bonuses"]:
             _omit_default_bonus_version_fields(bonus)
         if not self.bonuses:

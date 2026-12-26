@@ -1515,6 +1515,7 @@ export const dutch = {
     "Ready to change database": "Klaar om database te wisselen",
     "Reconnecting: Migration status temporarily unavailable": "Opnieuw verbinden: Migratiestatus tijdelijk niet beschikbaar",
     "Recover stored contract evidence before editing: {0}": "Herstel opgeslagen contractgegevens voordat je bewerkt: {0}",
+    "Recover stored contract evidence before saving": "Herstel de opgeslagen contractgegevens voordat je opslaat",
     "Reference location": "Referentielocatie",
     "Reference sum: {0} kWh: Latest sum: {1} kWh": "Referentiesom: {0} kWh: Laatste som: {1} kWh",
     "Remove {0}": "{0} verwijderen",

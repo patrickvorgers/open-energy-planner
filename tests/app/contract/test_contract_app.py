@@ -23,9 +23,11 @@ from tests.app.contract.test_contract_prices import price_series
 from tests.app.installation.support.problems import installation_problem
 from tests.app.planning.test_live_app import Solver, configure, send, wait_ready
 from tests.database.support.archive import (
+    corrupt_document,
     list_documents,
     make_store,
     read_current,
+    read_document,
     read_plan,
     read_version,
 )
@@ -239,6 +241,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
             async with session.get(url + "/v1/snapshot") as response:
                 assert (await response.json())["planning"]["reason"] == "contract_not_configured"
             body = settings()
+            body["periods"][0]["name"] = "Read-only projection probe"
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 assert response.status == 200
                 preview = await response.json()
@@ -274,6 +277,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                 contract = (await response.json())["result"]["structuredContent"]
                 assert contract["version"] == saved["version"]
                 assert contract["price_rule"]["import_formula"] == "(market + 0.10) * 1.21"
+                assert "name" not in contract["price_rule"]
                 assert contract["current_bonus_budget"] is None
             first = await wait_ready(session, url)
             plan = first["plan"]
@@ -393,6 +397,26 @@ def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
             assert not list_documents(tmp_path, "contracts")
 
     asyncio.run(scenario())
+
+
+def test_unreadable_contract_cannot_be_replaced_as_new_configuration(tmp_path):
+    """Distinguish a damaged stored revision from a new contract and preserve the failed pointer."""
+    store = make_store(tmp_path, ContractStore)
+    store.save(contract_api.parse_contract(settings(), datetime.now(UTC)))
+    bad_pointer = '"missing-contract"'
+    corrupt_document(tmp_path, "contracts", "current.json", bad_pointer)
+
+    async def scenario():
+        """Reject an initial save on the real HTTP route while retaining the stored pointer."""
+        async with (
+            running(tmp_path) as (session, url),
+            session.put(url + "/v1/contracts", json=settings()) as response,
+        ):
+            assert response.status == 409
+            assert await response.text() == "Recover stored contract evidence before saving"
+
+    asyncio.run(scenario())
+    assert read_document(tmp_path, "contracts", "current.json") == bad_pointer
 
 
 def test_contract_routes_require_the_existing_installation_token(tmp_path):

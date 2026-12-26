@@ -1016,6 +1016,9 @@ def test_optional_price_rule_name_is_saved_and_cleared(app_page):
         "Rule name (optional)", exact=True
     )
     expect(name).to_have_value("")
+    name.fill("A" * 79)
+    page.keyboard.insert_text("\U0001f7e2")
+    expect(name).to_have_value("A" * 79 + "\U0001f7e2")
     name.fill("Winter rates")
     captures = Path("results/ci/contract-rule-name")
     captures.mkdir(parents=True, exist_ok=True)

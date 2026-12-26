@@ -9,7 +9,6 @@ import {createLocationSelector, locationLabel} from "./location-selector.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
-const MAX_PRICE_RULE_NAME_LENGTH = 80;
 const AUTO_PREVIEW_DELAY_MS = 600;
 const PREVIEW_TIMEOUT_MS = 10000;
 const BONUS_HISTORY_REFRESH_MS = 3000;
@@ -174,7 +173,6 @@ function addPriceRuleDates(box, inputs, value, previous) {
     const dates = fieldGroup(box, "Effective dates");
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
     inputs.name = field(dates, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
-    inputs.name.maxLength = MAX_PRICE_RULE_NAME_LENGTH;
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
     inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), message("The whole rule starts at 00:00 in {0}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.", timezone));

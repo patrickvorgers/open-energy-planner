@@ -300,24 +300,31 @@ def test_archive_corrections_preserve_original_rule_text_and_reference(tmp_path)
 
 
 def test_optional_rule_name_preserves_tariffs_and_unnamed_archive(tmp_path):
-    """Save both versions and reload them independently with identical rate previews."""
+    """Archive valid tariffs independently from names and restore the current names after restart."""
     store = make_store(tmp_path, ContractStore)
     original = contract()
     assert original.version == "b47ff6c25617d36c668b52c79d3bc09eb3e43bc160b6354b4d87f7406d3ea461"
     store.save(original)
     body = settings()
     body["periods"][0]["name"] = "  Winter\u00a0rates  "
-    named = parse_contract(body, original.recorded_at)
+    assert parse_contract(body, original.recorded_at).version == original.version
+    named = parse_contract(body, NOW)
     store.save(named)
     assert named.version != original.version
     assert named.preview() == original.preview()
     reopened = make_store(tmp_path, ContractStore)
     assert reopened.current.periods[0].name == "Winter\u00a0rates"
     assert reopened.load(original.version) == original
-    document = json.loads(read_document(tmp_path, "contracts", f"{original.version}.json"))
+    archived = reopened.load(named.version)
+    assert archived.periods[0].name is None
+    assert archived.preview() == named.preview()
+    document = json.loads(read_document(tmp_path, "contracts", f"{named.version}.json"))
     assert "name" not in document["periods"][0]
+    corrupt_document(tmp_path, "contracts", "current-rule-names.json", "null")
+    assert make_store(tmp_path, ContractStore).current == archived
     body["periods"][0]["name"] = "  "
-    assert parse_contract(body, original.recorded_at).version == original.version
+    reopened.save(parse_contract(body, NOW))
+    assert make_store(tmp_path, ContractStore).current == archived
 
 
 @pytest.mark.parametrize("name", [42, "a" * 81, "two\nlines"])
@@ -333,6 +340,8 @@ def test_failed_pointer_save_does_not_publish_new_contract(tmp_path, monkeypatch
     """Fail the final atomic pointer replacement. Retain the previous current revision in memory and on disk."""
     store = make_store(tmp_path, ContractStore)
     old, new = contract(), contract(buy="market")
+    old = replace(old, periods=(replace(old.periods[0], name="Original label"),))
+    new = replace(new, periods=(replace(new.periods[0], name="Replacement label"),))
     store.save(old)
     replace_file = store._replace
 

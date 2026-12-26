@@ -117,7 +117,7 @@ def _budget_live_sources(api):
 
 
 def _effective_price_fields(period):
-    """Expose the selected rule name, formulas and effective limits."""
+    """Expose the exact scheduled formula and effective limits."""
     if period is None:
         return None
     return {
@@ -125,7 +125,6 @@ def _effective_price_fields(period):
         "effective_until": period.effective_until.isoformat() if period.effective_until else None,
         "import_formula": period.import_formula.text,
         "export_formula": period.export_formula.text,
-        **({"name": period.name} if period.name else {}),
     }
 
 
@@ -402,6 +401,8 @@ class ContractAPI:
             raise _contract_validation_error(error) from None
         async with self.lock:
             self.validate_contract_identity(candidate)
+            if self.contracts.issue:
+                raise web.HTTPConflict(text="Recover stored contract evidence before saving")
             current_version = self.contracts.current.version if self.contracts.current else None
             if body.get("expected_version") != current_version:
                 raise web.HTTPConflict(text="Contract changed. Reload before saving")
