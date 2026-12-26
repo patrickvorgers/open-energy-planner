@@ -286,22 +286,26 @@ starting OEP. If you supply the token through `OEP_API_TOKEN`, keep its current
 value in the container environment. Restoring an older ledger can undo a
 sign-out. Restoring an older token can undo a token rotation.
 
-If either item is unavailable, replace the installation token while OEP is
-stopped. Set a fresh `OEP_API_TOKEN` if you use that variable. Otherwise, move
-the restored `administration-token` out of the app data directory. OEP then
-generates a fresh token on startup, which you can retrieve as in step 4. If you
-changed `OEP_API_TOKEN`, recreate the container with
-`docker compose -f compose.ha-container.yaml up -d --force-recreate` so it receives
-the new value. Sign in with the new token and verify in a separate private
-browser window that OEP rejects the previous token. A fresh token invalidates
-all prior browser sessions. If the revocation file is damaged, replace it with
-a known good copy. If you have no such copy, move the damaged file aside while
-OEP is stopped and rotate the installation token before startup.
+If the revocation file is damaged, replace it with a known good copy before
+starting OEP. If the latest ledger or current token is unavailable, move any
+damaged ledger aside and rotate the installation token while OEP is stopped.
+A fresh token invalidates all prior browser sessions.
 
-In Home Assistant, open **Settings > Devices & services > Add integration**,
+- **Default Compose setup.** Move the restored `administration-token` out of
+  the app data directory. Start OEP with
+  `docker compose -f compose.ha-container.yaml up -d`. OEP generates a fresh
+  token during startup. Retrieve it with the command in step 4.
+- **Custom Compose setup with an environment token.** Set a fresh
+  `OEP_API_TOKEN` in the configuration that passes it into the app container.
+  The supplied Compose file uses the token file by default. With your usual
+  Compose files, run `up -d --force-recreate` so the app receives the new value.
+
+After rotating the token, sign in with the new token. If you still have the
+previous token, verify separately in a private browser window that OEP rejects
+it. In Home Assistant, open **Settings > Devices & services > Add integration**,
 choose **Open Energy Planner**, and enter the existing app URL and the new
-**Local API token** in the manual connection form. This updates the existing
-connection. Then sign in to the app with the new token.
+**Local API token** in the manual connection form to update the existing
+connection.
 
 ## Configure your first plan
 
