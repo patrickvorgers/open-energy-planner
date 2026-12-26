@@ -200,8 +200,13 @@ def _restore_tuple(value, arguments):
 
 
 def restore_problem(record):
-    """Read the fixed typed installation problem from trusted saved plan evidence."""
-    return _restore(record, InstallationProblem)
+    """Restore archived wiring, defaulting omitted phase fields without changing the evidence."""
+    physical = {"connection_phases": None, "ev_phase_configured": False, **record}
+    for collection in ("inverters", "ev_work"):
+        rows = record[collection]
+        if isinstance(rows, list):
+            physical[collection] = [{"phase": "", **row} for row in rows]
+    return _restore(physical, InstallationProblem)
 
 
 def read_capture(path):

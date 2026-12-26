@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
@@ -16,6 +17,7 @@ import {bufferDefaults, renderBuffer} from "./thermal-buffer-settings.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
 let token = "", current = null, energySources, draft = {stores: []}, savedVersion = null;
+onBrowserSignOut(() => { token = ""; });
 const api = applianceSettingsApi(base, () => token);
 let selectedId = null, editOriginId = null, editing = false, conflict = false, requestGeneration = 0;
 bindSettingsActions();
@@ -102,7 +104,7 @@ function renderApplicationSettings(editor, store) {
     renderApplication({app: store, current, draft, editor, summary: find("thermal-summary"),
         dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
         rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
-    if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
+    if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor, async () => { await refreshSources(); return current?.catalogue?.entities || []; });
     if (current.island_mode_configured && store.sources.some(source => source.allow_scheduling)) {
         appendIslandStartToggle(editor, store, () => saveState.update());
     }
@@ -117,6 +119,7 @@ function renderBoilerSettings(editor, store, profileOpen) {
         changed: () => saveState.update(),
         rerender: () => retainInputs(renderEditor),
         sync: syncEditor,
+        refresh: async () => { await refreshSources(); return current?.catalogue?.entities || []; },
     });
     if (current.island_mode_configured) appendIslandStartToggle(editor, store, () => saveState.update());
     renderSummary(store);
@@ -341,5 +344,5 @@ function confirmThermalRemoval(store) {
 
 find("refresh-thermal-evidence").onclick = refreshEvidence;
 find("connect").onsubmit = async event => { event.preventDefault(); token = find("token").value; try { await load(); } catch (error) { find("status").textContent = message(error.message); } };
-fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) return load(); }).catch(error => { find("status").textContent = message(error.message); });
 

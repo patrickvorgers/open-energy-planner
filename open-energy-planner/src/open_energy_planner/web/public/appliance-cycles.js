@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import "./chart_theme.js";
 import {message} from "./app-language.js";
 import {money, percentage, when, optionLabel, useHomeAssistantTimezone} from "./display.js";
@@ -8,6 +9,7 @@ import {applianceApi, readApplianceEvidence, followedDevices} from "./appliance-
 bindSettingsActions();
 const find = id => document.getElementById(id);
 let token = "", chart, energyChart, current, renderedProfile;
+onBrowserSignOut(() => { token = ""; });
 const RECENT_CYCLE_LIMIT = 8;
 const CYCLE_EVIDENCE_REFRESH_MS = 5 * 60 * 1000;
 let evidenceRefreshing = false, evidenceStarted = false;
@@ -271,4 +273,4 @@ window.addEventListener("hashchange", () => {
 });
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load(); };
 find("connect").querySelector("button").disabled = false;
-api("setup/session").then(session => { if (session.ingress) load(); }).catch(() => { find("status").textContent = message("Session information could not be loaded. Refresh this page and try again."); });
+api("setup/session").then(session => { if (session.ingress || session.authenticated) load(); }).catch(() => { find("status").textContent = message("Session information could not be loaded. Refresh this page and try again."); });

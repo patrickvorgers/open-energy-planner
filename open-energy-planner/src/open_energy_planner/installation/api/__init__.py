@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from aiohttp import web
 
+from open_energy_planner.core.electrical import normalize_phase
 from open_energy_planner.installation.model import shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse_edit, sources
 
@@ -133,6 +134,26 @@ class InstallationApiRequest:
     membership: object
 
 
+def _validate_links(candidate, solar):
+    """Reject contradictory converter copies or command identities before any settings are committed."""
+    if solar.configuration:
+        ids = {source.source_id for source in solar.configuration.sources}
+        if ids & {battery.device_id for battery in candidate.batteries}:
+            raise ValueError("PV and battery identities collide")
+        converters = {
+            inverter_item.inverter_id: inverter_item
+            for inverter_item in solar.configuration.inverters
+        }
+        for inverter in converters.values():
+            normalize_phase(inverter.phase, connection=candidate.effective_connection_phases)
+        shared = shared_inverter_ids(candidate.batteries, solar.configuration.sources)
+        for inverter in candidate.inverters:
+            if inverter.inverter_id in converters and converters[inverter.inverter_id] != inverter:
+                raise ValueError("Linked inverter definitions disagree")
+            if not inverter.hybrid and inverter.inverter_id in shared:
+                raise ValueError("PV and storage sharing requires hybrid connection")
+
+
 def register(request):
     """Register bounded compare-and-set settings without provider access or physical control."""
     app = request.app
@@ -160,33 +181,13 @@ def register(request):
         """Return the installation settings document to the app UI."""
         return web.json_response(await read_settings())
 
-    def validate_links(candidate):
-        """Reject contradictory converter copies or command identities before any settings are committed."""
-        if solar.configuration:
-            ids = {source.source_id for source in solar.configuration.sources}
-            if ids & {battery.device_id for battery in candidate.batteries}:
-                raise ValueError("PV and battery identities collide")
-            converters = {
-                inverter_item.inverter_id: inverter_item
-                for inverter_item in solar.configuration.inverters
-            }
-            shared = shared_inverter_ids(candidate.batteries, solar.configuration.sources)
-            for inverter in candidate.inverters:
-                if (
-                    inverter.inverter_id in converters
-                    and converters[inverter.inverter_id] != inverter
-                ):
-                    raise ValueError("Linked inverter definitions disagree")
-                if not inverter.hybrid and inverter.inverter_id in shared:
-                    raise ValueError("PV and storage sharing requires hybrid connection")
-
     async def preview(request):
         """Validate a prospective installation without changing forecasting or current settings."""
         try:
             body = await request.json()
             async with lock:
                 candidate = parse_edit(body, store.current)
-                validate_links(candidate)
+                _validate_links(candidate, solar)
             return web.json_response({"configuration": document(candidate)})
         except (ValueError, TypeError, KeyError, OverflowError):
             raise web.HTTPBadRequest(
@@ -209,7 +210,7 @@ def register(request):
                 raise web.HTTPBadRequest(text="Invalid installation settings") from None
             try:
                 membership.validate_membership("installation", candidate)
-                validate_links(candidate)
+                _validate_links(candidate, solar)
             except ValueError:
                 raise web.HTTPBadRequest(
                     text="Installation must match Energy sources and converter links"

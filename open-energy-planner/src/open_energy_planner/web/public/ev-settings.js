@@ -1,4 +1,6 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {onBrowserSignOut} from "./browser-session-events.js";
+import {effectiveChargingPhases, phaseCountLabel, phaseLabel, phaseOptions} from "./grid-phases.js";
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
@@ -20,10 +22,11 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start", "phase"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
+onBrowserSignOut(() => { token = ""; });
 let configurationLoadVersion = 0;
 const api = applianceSettingsApi(base, () => token, ["Each stage must increase both AC and battery power"]);
 const saveState = new SaveBar({form: "settings", bar: "ev-save-bar", save: "save", discard: "refresh", status: "dirty", read: () => draft, canSave: () => editing && !needsVehicleBasics()});
@@ -87,20 +90,22 @@ function recognitionSummary(row) {
     return message(count === 1 ? "{0} source linked" : "{0} sources linked", count);
 }
 
-/** Distinguish an original legacy curve from explicit AC phases and stages. */
+/** Summarize the effective AC curve shown in the vehicle profile. */
 function chargingProfileSummary(row) {
-    if (!row.charging_phases) return message("Original efficiency curve");
-    const count = row.efficiency_stages?.length ?? 0;
-    const mode = message(row.charging_phases === 1 ? "Single-phase" : "Three-phase");
+    const phases = vehicleChargingPhases(row);
+    if (!phases) return message("No effective charging curve");
+    const stages = phases === row.charging_phases ? row.efficiency_stages : current.efficiency_defaults[phases];
+    const count = stages.length;
+    const mode = phaseCountLabel(phases);
     return message(count === 1 ? "{0}: {1} efficiency stage" : "{0}: {1} efficiency stages", mode, count);
 }
 
-/** Disable controls until editing is ready. Keep hidden, Energy-owned and stage-limit controls locked. */
+/** Disable controls until editing is ready. Keep hidden and stage-limit controls locked. */
 function lockDraftControls(locked) {
     for (const section of document.querySelectorAll("#vehicles > section, #points > section")) {
         for (const control of section.querySelectorAll("input, select, button")) {
-            const sourceOwned = control.dataset.energyOwned === "true" || control.dataset.stageLimit === "true";
-            control.disabled = locked || !editing || section.hidden || sourceOwned || Boolean(control.closest("[data-ere-fields][hidden]"));
+            const stageLimited = control.dataset.stageLimit === "true";
+            control.disabled = locked || !editing || section.hidden || stageLimited || Boolean(control.closest("[data-ere-fields][hidden]"));
         }
     }
 }
@@ -145,36 +150,35 @@ function input(card, row, {key, label, help, type = "number", limits = {}, acces
     control.oninput = () => { const value = type === "number" ? inputNumber(control) : control.value; row[key] = watts && value !== null ? Math.round(value * WATTS_PER_KW) : value; changed(); };
     wrapper.append(control); if (help) wrapper.append(node("small", message(help))); card.append(wrapper); return control;
 }
-/** Render a discovered source, including the previous saved option if it became unavailable. */
-function select(card, row, {
-    key, label, help, options,
-    emptyMessage = "No matching Home Assistant sources were discovered. Check that the integration exposes this sensor, then choose Refresh Home Assistant sources.",
-}) {
+/** Render a selector for the allowed values of an editable setting. */
+function select(card, row, {key, label, help, options}) {
     const wrapper = node("label"), control = node("select"); wrapper.className = "ev-field"; wrapper.append(node("span", message(label))); control.required = true; control.dataset.field = key;
     control.setAttribute("aria-label", message(label));
     const blank = node("option", message("Select a source")); blank.value = ""; control.append(blank);
     for (const [value, text] of options) { const option = node("option", text); option.value = value; control.append(option); }
-    appendUnavailableSource(control, key, row[key], options);
     control.value = row[key] || ""; control.onchange = () => { row[key] = control.value; changed(); };
     wrapper.append(control, node("small", message(help))); card.append(wrapper);
-    if (!options.length && emptyMessage) wrapper.append(node("p", message(emptyMessage)));
     return control;
 }
-/** Preserve exact saved source identity when it stops appearing in current options. */
-function appendUnavailableSource(control, key, selectedValue, options) {
-    if (!selectedValue || options.some(([value]) => value === selectedValue)) return;
-    if (!["soc_entity", "energy_entity", "power_entity", "connected_entity", "charging_entity", "location_entity"].includes(key)) return;
-    const source = current.catalogue.entities.find(entity => entity.entity_id === selectedValue);
-    const reason = message(key === "energy_entity" ? "Current selection unavailable in Home Assistant Energy" : "Current selection outside this list");
-    const option = node("option", `${source?.name || selectedValue}: ${reason}`);
-    option.value = selectedValue;
-    control.append(option);
+/** Prefer the paired live charge point before a saved eligible point. */
+function vehicleChargingPhases(vehicle, points = draft.points) {
+    const active = current.points.find(point => point.vehicle_id === vehicle.id);
+    const point = points.find(item => item.id === active?.id && item.vehicle_ids.includes(vehicle.id))
+        || points.find(item => item.vehicle_ids.includes(vehicle.id));
+    return effectiveChargingPhases(vehicle.charging_phases, point?.phase, current.connection_phases);
+}
+
+/** Explain the single-phase template without overwriting the car's three-phase settings. */
+function singlePhaseCurveNote() {
+    return message("The connection or charge point limits this vehicle to single-phase charging. The single-phase charging curve applies.");
 }
 
 /** Edit AC-to-battery conversion on the car, using the same form and save boundary as its limits. */
 function chargingEfficiency(card, row) {
-    const phases = select(card, row, { key: "charging_phases", label: "AC charging phases", help: "Choose how this vehicle charges at your charge point. Changing phases loads the defaults for that mode.", options: [["1", message("Single-phase")], ["3", message("Three-phase")]] });
-    phases.options[0].textContent = message("Unspecified (original curve)");
+    const phases = select(card, row, {key: "charging_phases", label: "AC charging phases",
+        help: "A three-phase vehicle can also charge on one phase. The connection and charge point determine the effective charging phases.",
+        options: [["1", phaseCountLabel(1)], ["3", phaseCountLabel(3)]]});
+    phases.options[0].textContent = message("Not set (total limit only)");
     phases.required = false;
     const group = node("fieldset");
     group.className = "settings-fields ev-efficiency-stages";
@@ -183,9 +187,19 @@ function chargingEfficiency(card, row) {
 
     const defaults = () => structuredClone(current.efficiency_defaults[row.charging_phases]);
     const drawStages = () => {
-        group.hidden = !row.charging_phases;
+        const effective = vehicleChargingPhases(row);
+        group.hidden = !effective;
         while (group.children.length > 1) group.lastElementChild.remove();
         if (group.hidden) return;
+        if (effective !== row.charging_phases) {
+            const effectiveCurve = node("div");
+            effectiveCurve.className = "ev-effective-curve";
+            settingsSummary(effectiveCurve, [[null, current.efficiency_defaults[effective].map(stage =>
+                [power(stage.power_w), percentage(stage.efficiency_percent)])]]);
+            effectiveCurve.append(node("p", singlePhaseCurveNote()));
+            group.append(effectiveCurve);
+            return;
+        }
         group.append(node("p", message("Order the stages from lowest to highest AC power.")));
         const headings = node("div"); headings.className = "ev-stage-row ev-stage-labels";
         headings.append(node("span", message("AC power (kW)")), node("span", message("Efficiency (%)")));
@@ -232,7 +246,6 @@ function chargingEfficiency(card, row) {
     };
     drawStages();
 }
-function metadata(predicate, selection) { return (selection?.entities ?? current.catalogue.entities).filter(row => predicate(row) && (!selection?.device || row.device_id === selection.device) && (selection?.integration === undefined || (row.integration_id || "other") === selection.integration)).map((row) => { const name = sourceName(row, message("Sensor")); return [row.entity_id, `${name}${row.name === name ? "" : ": " + row.name} (${row.entity_id})`]; }); }
 /** A different car's SoC must not retain the previous car's recognition bindings. */
 function setSocSource(row, source) {
     if (row.soc_entity !== source) for (const field of ["connected_entity", "charging_entity", "location_entity"]) delete row[field];
@@ -241,10 +254,22 @@ function setSocSource(row, source) {
 /** Percentage SoC may omit HA's optional battery class, but incompatible classes remain excluded. */
 function isVehicleSoc(entity) { return entity.device_entry_type !== "service" && entity.entity_id.startsWith("sensor.") && entity.unit === "%" && ["battery", ""].includes(entity.device_class); }
 const RECOGNITION_FIELDS = [
-    ["connected_entity", "Vehicle plugged in", "binary_sensor.", "plug", "Optional. This car's cable status helps distinguish it before charging starts."],
-    ["charging_entity", "Vehicle charging", "binary_sensor.", "battery_charging", "Optional. This car's charging status supports recognition after charging starts."],
+    ["connected_entity", "Vehicle plugged in", "binary_sensor.", "plug", "Optional. This car's cable status helps distinguish it before charging starts. If the integration only exposes a text or state sensor, use a Home Assistant template binary sensor."],
+    ["charging_entity", "Vehicle charging", "binary_sensor.", "battery_charging", "Optional. This car's charging status supports recognition after charging starts. If the integration only exposes a text or state sensor, use a Home Assistant template binary sensor."],
     ["location_entity", "Vehicle location", "device_tracker.", null, "Optional. Only Home or Away and the sample time are sent. Exact coordinates are not sent to the planner."],
 ];
+
+/** Refresh the cached Home Assistant catalogue for sensor choices opened from the EV editor. */
+async function refreshEvCatalogue() {
+    if (!current?.catalogue) return [];
+    try {
+        const setup = await api("v1/setup");
+        current.catalogue = setup.catalogue?.data || setup.catalogue || current.catalogue;
+        return current.catalogue?.entities || [];
+    } catch {
+        return current.catalogue?.entities || [];
+    }
+}
 
 /** Use device identity first, or the same integration instance for device-less sources. */
 function recognitionCandidates(source) {
@@ -274,6 +299,7 @@ function recognitionSources(card, row) {
             allowNone: true, noneLabel: message("Not provided"), emptyLabel: message("Not provided"),
             emptyMessage: message("No compatible sources are available for this car. Recognition can use the other configured evidence."),
             className: "ev-field sensor-field", title: message(label),
+            refresh: refreshEvCatalogue,
             onChange: next => { row[field] = next || null; changed(); },
         });
     }
@@ -281,7 +307,10 @@ function recognitionSources(card, row) {
 
 /** Search all binary sensors without guessing that any one of them means plugged in. */
 function connectedSource(card, row) {
-    const group = node("fieldset"); group.className = "settings-fields"; group.append(node("legend", message("Physical connection"))); card.append(group);
+    const group = node("fieldset");
+    group.className = "settings-fields ev-charge-point-fields";
+    group.append(node("legend", message("Physical connection")));
+    card.append(group);
     const candidates = current.catalogue.entities.filter(entity => entity.entity_id.startsWith("binary_sensor."));
     createSensorTrigger(group, {
         label: message("Vehicle connected"),
@@ -290,6 +319,7 @@ function connectedSource(card, row) {
         matches: entity => entity.entity_id.startsWith("binary_sensor."),
         note: message("Only binary sensors are listed."), emptyLabel: message("Select a source"),
         title: message("Vehicle connected"), className: "ev-field sensor-field",
+        refresh: refreshEvCatalogue,
         onChange: next => { row.connected_entity = next; changed(); },
     });
 }
@@ -368,6 +398,7 @@ function renderVehicleEditor(row, openByVehicle) {
         note: message("Only compatible battery percentage sensors are listed."),
         emptyMessage: message("No compatible battery sensor was found. Refresh Home Assistant sources to check again."),
         title: message("Vehicle state of charge"), className: "ev-field sensor-field",
+        refresh: refreshEvCatalogue,
         onChange: next => { setSocSource(row, next); render(); changed(); },
     });
     socTrigger.button.dataset.required = "true";
@@ -389,26 +420,72 @@ function renderChargePointEditor(row) {
     card.hidden = row.id !== selectedId;
     card.append(node("h3", message("Home Assistant sources")));
     appendChargePointSources(card, row);
-    appendChargePointLimits(card, row);
+    const refreshPhases = appendChargePointLimits(card, row);
     if (current.island_mode_configured && row.control !== "read_only") appendIslandStartToggle(card, row, changed);
-    appendAllowedVehicles(card, row);
+    appendAllowedVehicles(card, row, refreshPhases);
     if (current.ere_available) renderEreEditor(card, row);
     find("points").append(card);
 }
 
-/** Keep Energy-owned readings pinned to the current choice for this draft. */
+/** Display the fixed Energy source identities and keep live power evidence in the draft. */
 function appendChargePointSources(card, row) {
     const energySource = current.energy_consumers.find(source => source.entity_id === row.energy_entity);
     if (editing && energySource) row.power_entity = energySource.power_entity || "";
-    const meter = select(card, row, { key: "energy_entity", label: "Charging consumption meter", help: "Defined by the selected Home Assistant Energy device. To use another device, remove this charge point and add it again.", options: energySource ? [[energySource.entity_id, energySource.name]] : [], emptyMessage: "This device is no longer configured in Home Assistant Energy. Restore it there, then refresh Home Assistant sources." });
-    meter.dataset.energyOwned = "true";
-    const measured = select(card, row, { key: "power_entity", label: "Measured AC charging power", help: "Defined by device power consumption in Home Assistant Energy. Update the source there, then refresh Home Assistant sources.", options: metadata(entity => entity.entity_id === energySource?.power_entity), emptyMessage: "Configure device power consumption in Home Assistant Energy, then refresh Home Assistant sources before saving." });
-    measured.dataset.energyOwned = "true";
+
+    const sources = node("div");
+    sources.className = "ev-energy-sources";
+    const energy = node("code", row.energy_entity);
+    energy.dataset.field = "energy-source";
+    sources.append(node("h4", message("Energy source")), energy);
+    if (!energySource) {
+        sources.append(node("p", message("This device is no longer configured in Home Assistant Energy. Restore it there, then refresh Home Assistant sources.")));
+    }
+
+    sources.append(node("h4", message("Power source")));
+    if (row.power_entity) {
+        const power = node("code", row.power_entity);
+        power.dataset.field = "power-source";
+        sources.append(power);
+    } else {
+        sources.append(node("p", message("Configure device power consumption in Home Assistant Energy, then refresh Home Assistant sources before saving.")));
+    }
+    card.append(sources);
     connectedSource(card, row);
+}
+
+/** Show the effective phase count for each allowed vehicle as the charger draft changes. */
+function renderChargePointPhasePreview(preview, point) {
+    preview.replaceChildren();
+    const effectivePhases = [];
+    for (const car of draft.vehicles.filter(vehicle => point.vehicle_ids.includes(vehicle.id))) {
+        const phases = effectiveChargingPhases(car.charging_phases, point.phase, current.connection_phases);
+        if (!phases) continue;
+        effectivePhases.push([
+            displayName(car, true),
+            phaseCountLabel(phases),
+        ]);
+    }
+    if (effectivePhases.length) {
+        settingsSummary(preview, [[message("Effective charging phases"), effectivePhases]]);
+    }
 }
 
 /** Show only the control limits applicable to the selected capability. */
 function appendChargePointLimits(card, row) {
+    const phase = select(card, row, {
+        key: "phase", label: "Charge point phase",
+        help: "Without a phase assignment, only the total import limit applies to this charge point.",
+        options: phaseOptions().filter(([value]) => value),
+    });
+    phase.options[0].textContent = phaseLabel("");
+    phase.required = false;
+    const preview = node("section");
+    preview.className = "ev-phase-preview";
+    preview.setAttribute("aria-live", "polite");
+    card.append(preview);
+    const refreshPhases = () => renderChargePointPhasePreview(preview, row);
+    phase.addEventListener("change", refreshPhases);
+    refreshPhases();
     card.append(node("h3", message("Charging limits")));
     const control = select(card, row, { key: "control", label: "Control capability", help: "Physical actions remain in your HA automation. Measurement only never produces a charging request.", options: [["read_only", message("Measurement only")], ["on_off", message("On/off at fixed power")], ["variable", message("Variable power")]] });
     control.parentElement.style.gridColumn = "1 / -1";
@@ -417,13 +494,36 @@ function appendChargePointLimits(card, row) {
     minimum.required = row.control === "variable";
     minimum.parentElement.hidden = row.control !== "variable";
     input(card, row, { key: "maximum_w", label: "Maximum charging power (kW)", help: "Point/cable upper limit, not a required vehicle rating. An 11 kW point can charge a 3.68 kW car at 3.68 kW. Set each car's actual AC limit under Vehicles.", limits: {min: 0.001, max: 100, step: 0.001} });
+    return refreshPhases;
+}
+
+/** Separate related controls with a rule while keeping an accessible fieldset. */
+function appendChargePointSection(card, group) {
+    const section = node("div");
+    section.className = "ev-charge-point-section";
+    group.classList.add("ev-charge-point-fields");
+    section.append(group);
+    card.append(section);
 }
 
 /** Retain explicit allowed-vehicle decisions in the same charge-point draft. */
-function appendAllowedVehicles(card, row) {
-    const group = node("fieldset"); group.append(node("legend", message("Allowed vehicles")));
-    for (const car of draft.vehicles) { const label = node("label"), check = node("input"); check.type = "checkbox"; check.checked = row.vehicle_ids.includes(car.id); check.onchange = () => { row.vehicle_ids = check.checked ? [...row.vehicle_ids, car.id] : row.vehicle_ids.filter((id) => id !== car.id); changed(); }; label.append(check, node("span", current.vehicles.find((vehicle) => vehicle.id === car.id)?.name || car.soc_entity || message("New vehicle"))); group.append(label); }
-    card.append(group);
+function appendAllowedVehicles(card, row, refreshPhases) {
+    const group = node("fieldset");
+    group.append(node("legend", message("Allowed vehicles")));
+    for (const car of draft.vehicles) {
+        const label = node("label"), check = node("input");
+        check.type = "checkbox";
+        check.checked = row.vehicle_ids.includes(car.id);
+        check.onchange = () => {
+            row.vehicle_ids = check.checked
+                ? [...row.vehicle_ids, car.id] : row.vehicle_ids.filter(id => id !== car.id);
+            refreshPhases();
+            changed();
+        };
+        label.append(check, node("span", current.vehicles.find(vehicle => vehicle.id === car.id)?.name || car.soc_entity || message("New vehicle")));
+        group.append(label);
+    }
+    appendChargePointSection(card, group);
 }
 
 /** Use the existing charger form and save bar for a Dutch installation's ERE policy. */
@@ -442,7 +542,8 @@ function renderEreEditor(card, row) {
         period.disabled = rate.disabled = !enabled.checked;
     }
     enabled.onchange = () => { row.ere = enabled.checked ? settings : null; applyEnabled(); changed(); };
-    applyEnabled(); card.append(group);
+    applyEnabled();
+    appendChargePointSection(card, group);
 }
 
 /** Show measured progress under the selected charge point and label the shared cap explicitly. */
@@ -493,10 +594,15 @@ function renderSavedVehicle(overview, row) {
         [message("Usable battery"), capacity],
         [message("Maximum AC power"), power(row.maximum_w)],
     ];
-    const efficiency = row.charging_phases
-        ? [[message("Phases"), message(row.charging_phases === 1 ? "Single-phase" : "Three-phase")],
-            ...row.efficiency_stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)])]
-        : [[message("Phases"), message("Unspecified")], [message("Efficiency"), message("Original curve")]];
+    const effective = vehicleChargingPhases(row, current.points);
+    const stages = effective === row.charging_phases ? row.efficiency_stages : current.efficiency_defaults[effective];
+    const capability = row.charging_phases ? phaseCountLabel(row.charging_phases)
+        : message("Not set (total limit only)");
+    const efficiency = [[message("Vehicle capability"), capability]];
+    if (effective) efficiency.push(
+        [message("Effective charging phases"), phaseCountLabel(effective)],
+        ...stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)]),
+    );
     const opened = overview.dataset.vehicleId === row.id
         ? overview.querySelector("details.ev-group[open]")?.dataset.evSection : undefined;
     overview.replaceChildren(); overview.dataset.vehicleId = row.id;
@@ -509,6 +615,7 @@ function renderSavedVehicle(overview, row) {
         [message("Original SoC sample timestamp"), row.soc_timestamp_attribute || message("Automatic")],
     ]]]);
     settingsSummary(profile, [[null, efficiency]]);
+    if (effective && effective !== row.charging_phases) profile.append(node("p", singlePhaseCurveNote()));
     settingsSummary(preferences, [[null, [[message("Target SoC"), percentage(row.target_soc)], [message("Departure time"), row.departure_time]]]]);
 }
 
@@ -527,6 +634,7 @@ function renderSavedChargePoint(overview, row) {
     ];
     if (row.control === "variable") limits.push([message("Minimum active power"), power(row.minimum_w)]);
     limits.push([message("Maximum charging power"), power(row.maximum_w)]);
+    limits.push([message("Charge point phase"), phaseLabel(row.phase)]);
     const vehicles = row.vehicle_ids.map(id => {
         const car = draft.vehicles.find(item => item.id === id);
         return car ? displayName(car, true) : id;
@@ -592,7 +700,25 @@ const refreshSources = sourceRefresh(api, "ev", find("refresh-ev-sources"), find
 find("refresh-ev-sources").onclick = () => { if (!saveState.busy) return refreshSources(); };
 find("edit-ev").onclick = () => { if (!saveState.busy && selected()) { editOriginId = selectedId; editing = true; syncEditor(); refreshSources(); } };
 find("ev-device-select").onchange = event => { if (saveState.busy || editing) return; selectedId = event.target.value; render(); };
-find("add-ev").onclick = () => { if (!saveState.busy && !editing && !saveState.dirty) find("ev-add-dialog").showModal(); };
+find("add-ev").onclick = () => {
+    if (saveState.busy || editing || saveState.dirty) return;
+    const dialog = find("ev-add-dialog");
+    const pointRadio = dialog.querySelector('input[name="ev-add-kind"][value="point"]');
+    const pointChoice = find("ev-add-point-choice");
+    const note = find("ev-add-note");
+    const hasVehicle = (draft?.vehicles?.length || 0) > 0;
+    pointRadio.disabled = !hasVehicle;
+    pointChoice.style.opacity = hasVehicle ? "" : "0.5";
+    if (!hasVehicle) {
+        dialog.querySelector('input[name="ev-add-kind"][value="vehicle"]').checked = true;
+        note.textContent = message("Add a vehicle first. A charge point can only be configured after at least one vehicle exists.");
+        note.hidden = false;
+    } else {
+        note.hidden = true;
+        note.textContent = "";
+    }
+    dialog.showModal();
+};
 /** Recheck the latest Energy list before staging the chosen charge point. */
 function stageAvailableChargePoint(picked) {
     const source = energySources.options.find(option => option.entity_id === picked.entity_id);
@@ -646,7 +772,13 @@ function stageNewDevice(vehicle, source) {
 
 find("continue-add-ev").onclick = async () => {
     if (saveState.busy || editing) return;
-    const vehicle = document.querySelector('input[name="ev-add-kind"]:checked').value === "vehicle";
+    const selectedKind = document.querySelector('input[name="ev-add-kind"]:checked')?.value;
+    const hasVehicle = (draft?.vehicles?.length || 0) > 0;
+    if (selectedKind === "point" && !hasVehicle) {
+        find("ev-add-note").hidden = false;
+        return;
+    }
+    const vehicle = selectedKind === "vehicle";
     find("ev-add-dialog").close();
     if (vehicle) {
         stageNewDevice(true, null);
@@ -676,4 +808,4 @@ find("settings").onsubmit = async (event) => { event.preventDefault(); if (saveS
 find("refresh").onclick = () => saveState.refresh(() => load(editOriginId), {discard: true}).finally(syncEditor);
 find("refresh-evidence").onclick = () => saveState.refresh(load);
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };
-fetch(base + "setup/session", {redirect: "error"}).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); if (session.ingress) load(); }).catch((error) => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error"}).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) load(); }).catch((error) => { find("status").textContent = message(error.message); });

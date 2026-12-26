@@ -1,6 +1,6 @@
 {
   "name": "Open Energy Planner App",
-  "version": "0.5.0",
+  "version": "2026.12.5",
   "slug": "open_energy_planner",
   "description": "Local energy optimization for Home Assistant",
   "url": "https://github.com/patrickvorgers/open-energy-planner",

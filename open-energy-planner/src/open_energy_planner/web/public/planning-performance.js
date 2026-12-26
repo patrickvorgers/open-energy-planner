@@ -1,3 +1,4 @@
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only measured calculation history. Missing progress never becomes a fictional first plan. */
 import "./chart_theme.js";
@@ -40,6 +41,14 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
 let manualDetailId = null, availableCaptureId = null, activeRefresh = null;
+onBrowserSignOut(() => {
+ token = "";
+ for (const read of pendingReads.values()) {
+  read.token = "";
+  read.controller.abort();
+ }
+ pendingReads.clear();
+});
 const solverCapture = bindSolverCapture(base, {
  onChange(identity) {
   availableCaptureId = identity;
@@ -70,7 +79,8 @@ async function fetchCalculationRead(current, context, previous) {
    redirect: "error", cache: "no-store", signal,
   });
   if (!response.ok) {
-   await response.body?.cancel();
+   // Sign-out can already have aborted the body of this unauthorized response.
+   await response.body?.cancel().catch(() => {});
    rejectRead(response.status, context);
   }
   return await response.json();
@@ -742,8 +752,9 @@ async function initializeSession() {
   if (version !== requestVersion) return;
   useHomeAssistantTimezone(session.timezone);
   performanceDay.set({start:initialDay || localDate(), enabled:false});
-  find("connect").hidden = Boolean(session.ingress);
-  if (session.ingress) await refreshView();
+  const authenticated = session.ingress || session.authenticated;
+  find("connect").hidden = Boolean(authenticated);
+  if (authenticated) await refreshView();
   else find("performance-status").textContent = message("Connect to read calculation history.");
  } catch (error) {
   if (version === requestVersion) reportReadFailure("performance-status", error);
@@ -787,4 +798,5 @@ find("calculation-retry").addEventListener("click", () => {
 find("performance-extra").addEventListener("change",render);
 find("performance-refresh").addEventListener("click", refreshView);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
+window.addEventListener(BROWSER_SIGN_IN_EVENT, load);
 initializeSession();

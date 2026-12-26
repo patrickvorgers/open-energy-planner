@@ -70,7 +70,7 @@ function sourceFact(parent, label, field, value) {
 }
 
 /** Show the selected Energy device's read-only meter and power links beside its editable temperature sensor. */
-function renderBoilerSources(editor, store, {current, editing, changed}) {
+function renderBoilerSources(editor, store, {current, editing, changed, refresh}) {
     const sources = node("div");
     sources.className = "settings-fields";
     sources.append(node("h3", message("Home Assistant sources")));
@@ -98,6 +98,7 @@ function renderBoilerSources(editor, store, {current, editing, changed}) {
         entities, matches: isBoilerTemperatureSensor,
         note: message("Only temperature sensors and water heaters reporting °C or °F are listed."),
         title: message("Measured water temperature"),
+        refresh,
         onChange: next => { store.temperature_entity = next; changed(); },
     });
     editor.append(sources);

@@ -1,4 +1,5 @@
 /** Show each day's frozen forecast evidence separately from current model status. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {createPeriodSelector} from "./period-selector.js";
 import "./chart_theme.js";
 import {qualityChart} from "./quality-chart.js";
@@ -14,6 +15,7 @@ const find = (id) => document.getElementById(id);
 let qualityDays = [];
 const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: message("Forecast day"), onChange: show});
 let token = "", cursor = null, requestVersion = 0, historyVersion = 0, charts = [], displayedDay = null;
+onBrowserSignOut(() => { token = ""; });
 /** Show missing or non-numeric measurements as unavailable instead of zero. */
 const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : message("Unavailable");
 let currentRows = new Map(), indexData = null;
@@ -264,4 +266,4 @@ find("connect").onsubmit = (event) => { event.preventDefault(); token = find("to
 find("quality-source").onchange = () => {selections[subject] = find("quality-source").value; remember(); renderSources();};
 for (const button of document.querySelectorAll("#quality-subjects button")) button.onclick = () => {subject = button.dataset.subject; devices(displayedDay || {}); remember(); renderSources();};
 find("quality-refresh").onclick = () => load(); find("quality-older").onclick = () => load(true);
-sessionResponse(base).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); watchSourceNames(() => sessionResponse(base).then(response => response.json()), show, session.source_names_revision); find("connect").hidden = Boolean(session.ingress); if (session.ingress) load(); }).catch((error) => { find("quality-status").textContent = message(error.message); });
+sessionResponse(base).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); watchSourceNames(() => sessionResponse(base).then(response => response.json()), show, session.source_names_revision); const authenticated = session.ingress || session.authenticated; find("connect").hidden = Boolean(authenticated); if (authenticated) load(); }).catch((error) => { find("quality-status").textContent = message(error.message); });

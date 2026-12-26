@@ -18,8 +18,10 @@
                 ><small id="token-help"
                      data-i18n>Sign in with the app administration token. Automatic HA
                     pairing creates its own credential. Do not copy this token
-                    into the integration. It is held only until this page closes.</small
-                ><button data-i18n>Connect</button>
+                    into the integration. The browser remembers this sign-in in a
+                    protected cookie until you close it, or longer when you trust this browser.</small
+                >
+                <button data-i18n>Connect</button>
             </form>
             <p id="status" role="status" aria-label="Installation status" aria-live="polite" data-i18n-label></p>
             <section id="energy-setup-help" class="chart-card" aria-labelledby="energy-setup-heading" hidden>
@@ -40,9 +42,9 @@
 
 
 <div id="installation-shell" hidden>
-<ol id="installation-steps" aria-label="Installation setup" data-i18n-label></ol>
+<ol id="installation-steps" aria-label="Installation setup" data-i18n-label title="Select a step or use Back and Continue at the bottom of the page." data-i18n-title></ol>
 <section class="settings-toolbar" id="installation-toolbar">
-<label><span data-i18n>Installation area</span><select id="installation-area"><option value="0" data-i18n>Overview</option><option value="1" data-i18n>Solar production</option><option value="2" data-i18n>Batteries</option><option value="4" data-i18n>Planning strategy</option><option value="5" data-i18n>Price sources</option><option value="-1" data-i18n>Home Assistant</option></select></label>
+<label><span data-i18n>Installation section</span><select id="installation-area"><option value="0" data-i18n>Overview</option><option value="1" data-i18n>Solar production</option><option value="2" data-i18n>Batteries</option><option value="4" data-i18n>Planning strategy</option><option value="5" data-i18n>Price sources</option><option value="-1" data-i18n>Home Assistant</option></select></label>
 <div class="settings-actions"><button type="button" id="installation-return" class="secondary" hidden data-i18n>Back to setup</button><button type="button" id="edit-installation" class="secondary" data-i18n>Edit installation</button>
 <div id="installation-save-bar"><span id="installation-save-state"></span><button id="save" type="button" form="wizard" data-i18n>Save installation</button><button id="discard-installation" type="button" form="wizard" class="secondary" data-i18n>Cancel</button></div></div></section>
 <div class="settings-layout"><div>
@@ -75,7 +77,9 @@
 <section id="installation-connection-editor" class="installation-editor chart-card" data-step="0"><h2 data-i18n>Connection and household</h2>
 <p data-i18n>Confirm the physical connection limits. Energy sources and direction come from Home Assistant.</p>
 <div class="settings-fields">
-<label><span data-i18n>Maximum grid import (kW)</span><input id="import" aria-label="Maximum grid import (kW)" aria-describedby="import-help" type="number" min="0" max="10000" step="any" required data-i18n-label><small id="import-help" data-i18n>Maximum total connection import in kW, from your installation documentation, not current consumption.</small></label>
+<label><span data-i18n>Grid connection type</span><select id="connection-phases" aria-label="Grid connection type" required data-i18n-label><option value="" data-i18n>Select a connection type</option><option value="1" data-i18n>Single-phase</option><option value="3" data-i18n>Three-phase</option></select><small data-i18n>Number of phases on the grid connection.</small></label>
+<label><span data-i18n>Fuse per phase (A)</span><input id="connection-fuse" aria-label="Fuse per phase (A)" type="number" min="0" step="any" data-i18n-label><small data-i18n>Optional. Suggests a maximum grid import.</small></label>
+<label><span data-i18n>Maximum grid import (kW)</span><input id="import" aria-label="Maximum grid import (kW)" aria-describedby="import-help" type="number" min="0" max="10000" step="any" required data-i18n-label><small id="import-help" data-i18n>Maximum total connection import in kW.</small></label>
 <label><input id="allow-feed-in" aria-label="Allow grid feed-in" aria-describedby="feed-in-help" type="checkbox" checked data-i18n-label><span data-i18n>Allow grid feed-in</span><small id="feed-in-help" data-i18n>Turn off to forbid planned export. The battery can then discharge only for consumption within your installation.</small></label>
 <label><span data-i18n>Maximum grid export (kW)</span><input id="export" aria-label="Maximum grid export (kW)" aria-describedby="export-help" type="number" min="0" max="10000" step="any" required data-i18n-label><small id="export-help" data-i18n>Maximum total permitted connection export in kW. Zero also disables feed-in. Confirm this limit when enabling feed-in again.</small></label>
 <label id="annual-field"><span data-i18n>Annual whole-home consumption (kWh)</span><input id="annual" aria-label="Annual whole-home consumption (kWh)" aria-describedby="annual-help" type="number" min="0" max="1000000" step="any" required data-i18n-label><small id="annual-help" data-i18n>Estimated total household electricity use in kWh/year, including self-consumed solar. Required only without sufficient history.</small></label>
@@ -84,16 +88,15 @@
 </div>
 <label hidden><input id="grid-invert" aria-label="Invert measured grid power" aria-describedby="grid-invert-help" type="checkbox" disabled data-i18n-label><span data-i18n>Invert measured grid power</span></label><small id="grid-invert-help" data-i18n>Power direction is managed in Home Assistant Energy.</small>
 <dl id="installation-grid-sources" class="settings-summary"></dl>
-<div id="island-mode-settings" class="settings-fields">
-<div>
+<fieldset id="island-mode-settings" class="island-mode-settings">
+<legend data-i18n>Island mode</legend>
 <div id="island-mode-sensor"></div>
+<label id="island-mode-invert-field"><input id="island-mode-invert" aria-label="Invert island mode sensor" aria-describedby="island-mode-invert-help" type="checkbox" disabled data-i18n-label><span data-i18n>Invert island mode sensor</span><small id="island-mode-invert-help" data-i18n>Use this when the sensor reports grid connection as on.</small></label>
 <p id="island-mode-status" class="muted" role="status" hidden></p>
-</div>
-</div>
+</fieldset>
 <input id="timezone" type="hidden">
-<p id="connection-examples" class="installation-note" data-i18n>At 230 V per phase: Three-phase 25 A is 3 × 230 × 25 ÷ 1000 = 17.25 kW. Single-phase 35 A is 230 × 35 ÷ 1000 = 8.05 kW. Use your actual permitted import and export limits, which may differ.</p>
 <p id="feed-in-warning" class="installation-note" role="note" hidden data-i18n>Feed-in is disabled. Surplus solar can be switched off only for sources with curtailment permission and working Home Assistant automations. If fixed solar exceeds consumption and available battery charging, there may be no feasible plan. You must arrange suitable physical export control. This setting does not prevent real-world export.</p>
-<p class="installation-note" data-i18n>Import and battery discharge are positive. Confirm the total connection limits. These are planning limits, not physical protection.</p></section>
+</section>
                 <section class="installation-editor chart-card" data-step="1" hidden>
                     <h2 data-i18n>Solar production</h2>
                     <p data-i18n>
@@ -127,7 +130,7 @@
                         responsible for physical control.
                     </p>
                     <p>
-                        <span data-i18n>Existing contract rules and market-area configuration
+                        <span data-i18n>Existing contract rules and market area configuration
                         are still required before a live plan is available.</span> <a href="/contract" data-i18n>Configure Contract</a><a href="/appliance-settings" data-i18n>Choose Appliances</a>
                     </p>
                 </section>

@@ -28,7 +28,7 @@ def price_factory(market_area, *, home_assistant=False):
     """Build available market adapters and their shared automatic/manual selection policy.
 
     Args:
-        market_area: Bidding area for published prices and compatible forecasts.
+        market_area: Market area for published prices and compatible forecasts.
         home_assistant: Wrap Nord Pool in AutomaticPublishedPrices when true.
             The default False retains direct retrieval. configured_price_factory enables
             the automatic HA route by default.

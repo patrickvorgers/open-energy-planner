@@ -6,10 +6,11 @@ from functools import partial
 
 from aiohttp import web
 
+from open_energy_planner.core.electrical import nominal_phase_voltage, normalize_phase
 from open_energy_planner.demand.wire import parse_configuration as parse_demand
 from open_energy_planner.home_assistant.catalogue import (
-    COUNTRY_BIDDING_AREA_HINTS,
-    COUNTRY_BIDDING_AREA_OPTIONS,
+    COUNTRY_MARKET_AREA_HINTS,
+    COUNTRY_MARKET_AREA_OPTIONS,
 )
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings
@@ -70,6 +71,8 @@ def _validate_setup_converters(physical, pv):
         if converter.inverter_id in converters and converters[converter.inverter_id] != converter:
             raise SetupBlocker("inverter_mismatch", "solar", converter.inverter_id)
         converters[converter.inverter_id] = converter
+    for converter in converters.values():
+        normalize_phase(converter.phase, connection=physical.effective_connection_phases)
     ids = {source.source_id for source in pv.sources}
     if ids & {battery.device_id for battery in physical.batteries}:
         raise SetupBlocker("device_identity", "home_assistant")
@@ -124,14 +127,16 @@ class SetupWorkflow:
         data = self.catalogue.value
         now = datetime.now(UTC)
         country = data.get("country") if data else None
+        current = self.catalogue.current(now)
         return {
             "mode": "home_assistant" if self.live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             "island_mode_status": self.live.grid_mode_status() if self.live else None,
+            "phase_voltage_v": nominal_phase_voltage(country),
             **self.setup_definitions(),
-            "catalogue": self.catalogue.current(now),
-            "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
-            "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
+            "catalogue": current,
+            "market_area_options": COUNTRY_MARKET_AREA_OPTIONS.get(country, ()),
+            "market_area_hint": COUNTRY_MARKET_AREA_HINTS.get(country),
             "devices": self.catalogue.devices(
                 installation_catalogue(
                     self.installation,
@@ -225,8 +230,12 @@ class SetupWorkflow:
             self.catalogue.validate_panel_settings(pv, self.solar.store.current, now)
         solar_inverters = {inverter.inverter_id for inverter in pv.inverters}
         with setup_validation("connection_settings", "connection"):
+            settings = dict(body["installation"])
+            if "connection_phases" in settings:
+                catalogue = self.catalogue.value or {}
+                settings["phase_voltage_v"] = nominal_phase_voltage(catalogue.get("country"))
             physical = parse_edit(
-                body["installation"],
+                settings,
                 self.installation.current,
                 record_context=partial(setup_record, solar_inverters=solar_inverters),
             )

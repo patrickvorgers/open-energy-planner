@@ -1,30 +1,46 @@
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
+import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
 import {fieldBlocker, readSetupBlocker} from "./setup-blockers.js";
-import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
+import {SOURCE_WAIT_MS, fetchSourceChoice, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
 import {message as translate} from "./app-language.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
+const ISLAND_CANDIDATE_REUSE_MS = 60000;
 const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
 const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
 const MAX_INVERTER_ID_LENGTH = 128;
-let token = "", ingressSession = false,
+let token = "", ingressSession = false, sessionAuthenticated = false,
     config,
+    islandSensorTrigger = null,
+    islandCandidates = null,
+    islandCandidatesLoadedAt = 0,
+    islandLoadVersion = 0,
     step = 0,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+onBrowserSignOut(() => {
+    token = "";
+    sessionAuthenticated = false;
+    ++configurationGeneration;
+    ++strategyRequestVersion;
+    clearTimeout(discoveryTimer);
+    clearTimeout(strategyRetryTimer);
+});
+const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
@@ -92,18 +108,22 @@ const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", sav
     ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
-const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames);
+const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames, navigateWizard);
 $("allow-feed-in").addEventListener("change", () => {
     const limit = $("export");
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
     else { limit.dataset.previousLimit = limit.value; limit.value = "0"; }
 });
+for (const id of ["connection-phases", "connection-fuse"]) {
+    $(id).addEventListener("change", updateConnectionPhases);
+}
 $("edit-installation").addEventListener("click", () => { ++configurationGeneration; });
 for (const type of ["input", "change"]) $("wizard").addEventListener(type, event => {
     if (!event.target.hasAttribute("data-view-control")) ++configurationGeneration;
 });
 const priceSettings = new PriceSourceSettings(() => { saveState.update(); layout.sync(); });
 const help = {
+    phase: "The battery follows its inverter. With no phase assignment, only the total grid limit applies.",
     calibration_enabled: "Periodically reach 100.0% and hold without active discharge. Up to 2.0 percentage points of natural absorption drift is allowed. Your Home Assistant automation must execute the battery commands.",
     calibration_interval_days: "Choose an interval from 1 to 180 days. The default is 14 days. The first due date follows this interval after enabling. Later dates are based on the last measured completion.",
     calibration_hold_hours: "Continuous hours after a measured 100.0%. Discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold.",
@@ -192,6 +212,10 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
+/** Adapt the setup API to source chooser paths with an optional request body. */
+function sourceChoiceApi(path, body, signal) {
+    return api(path, body === undefined ? "GET" : "POST", body, signal);
+}
 /** Recognize the write whose response confirms persistence of the setup draft. */
 function isInstallationSave(path, method) {
     return path === "/v1/setup" && method === "PUT";
@@ -228,6 +252,36 @@ function field(parent, title, key, value, options = {}) {
     });
 }
 
+/** Build a phase field within the existing inverter editor. */
+function addInverterPhase(settings, phase) {
+    return field(settings, "Inverter phase", "phase", phase || "", {
+        choices: phaseOptions($("connection-phases").value === "1"),
+    });
+}
+
+/** Rebuild inverter options after a connection type changes without silently saving invalid wiring. */
+function updateInverterPhaseOptions() {
+    for (const control of document.querySelectorAll('[data-key="phase"]')) {
+        const previous = control.value;
+        const choices = phaseOptions($("connection-phases").value === "1");
+        control.replaceChildren();
+        appendOptions(control, choices);
+        control.value = choices.some(([value]) => value === previous) ? previous : "";
+    }
+}
+
+/** Suggest total import from the fuse while keeping the total field independently editable. */
+function updateConnectionPhases(event) {
+    const count = Number($("connection-phases").value);
+    const fuse = Number($("connection-fuse").value);
+    if (count && fuse > 0) {
+        const voltage = config.phase_voltage_v || DEFAULT_PHASE_VOLTAGE_V;
+        $("import").value = String(count * voltage * fuse / 1000);
+    }
+    if (event.target.id === "connection-phases") updateInverterPhaseOptions();
+}
+
+/** Resolve current Home Assistant choices for one field role. */
 function sensorChoices(kind, selected, assigned) {
     return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected, assigned);
 }
@@ -490,6 +544,8 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverter.hybrid,
         { type: "checkbox" },
     );
+    const phase = addInverterPhase(settings, inverter.phase);
+    phase.addEventListener("change", () => synchronizeInverterPhase(id.value.trim(), phase.value));
     const adoptCurve = bindSolarInverterCurve(settings, rating, inverter);
     const launcher = sharedStageButton("Edit conversion stages");
     launcher.onclick = () => {
@@ -525,6 +581,15 @@ function addSolarInverterFields(node, inverterId, inverter) {
     return settings;
 }
 
+/** Keep a shared inverter's phase when a different source becomes its editor owner. */
+function synchronizeInverterPhase(inverterId, value) {
+    for (const {node} of solarRows) {
+        if (node.querySelector('[data-key="inverter_id"]').value.trim() === inverterId) {
+            node.querySelector('[data-key="phase"]').value = value;
+        }
+    }
+}
+
 /** Bind a PV source to an existing inverter using its type and rating, or start a new one. */
 function selectSolarInverter(node, id) {
     const rows = solarRows.map(editor => editor.node);
@@ -534,6 +599,7 @@ function selectSolarInverter(node, id) {
     if (source && source !== node) {
         rating.value = fieldFor(source, "rating").value;
         fieldFor(node, "hybrid").checked = fieldFor(source, "hybrid").checked;
+        fieldFor(node, "phase").value = fieldFor(source, "phase").value;
     }
     const identityField = fieldFor(node, "inverter_id");
     identityField.value = id || identity("solar");
@@ -587,7 +653,10 @@ function syncSolarInverterEditors() {
     for (const row of rows) {
         const stages = row.querySelector("[data-inverter-stages]");
         setInverterChargeAvailable(stages, row.querySelector('[data-key="hybrid"]').checked);
-        stages.hidden = sharedSolarStagesRow(row, rows) !== row;
+        const owner = sharedSolarStagesRow(row, rows);
+        const phase = row.querySelector('[data-key="phase"]');
+        if (phase) phase.closest("label").hidden = owner !== row;
+        stages.hidden = owner !== row;
         for (const control of stages.querySelectorAll(".installation-stage-summary,.installation-stage-launch")) {
             control.hidden = true;
         }
@@ -648,6 +717,11 @@ function addSolar(old = {}) {
         detected: Boolean(old.curtailment_entity_id && feedbackEntities.some(entity =>
             entity.entity_id === old.curtailment_entity_id && feedbackMatches(entity))),
         allowNone: true, noneLabel: translate("No feedback sensor"),
+        refresh: async () => {
+            const next = await api("/v1/setup?refresh=1");
+            if (next?.catalogue) config.catalogue = next.catalogue;
+            return config.catalogue?.data?.entities || [];
+        },
     });
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
@@ -840,6 +914,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
+    addInverterPhase(settings, own.hybrid ? "" : own.phase);
     addBatteryInverterRename(link, connection, batteryRows.at(-1).old, node.dataset.standaloneInverter);
     const battery = batteryRows.at(-1).old;
     const powerLimits = {charge, discharge};
@@ -932,6 +1007,7 @@ function syncBatteryConverterStages(node, connection) {
     const rating = node.querySelector('[data-key="rating"]');
     rating.closest("label").hidden = !own;
     rating.disabled = !own;
+    node.querySelector('[data-key="phase"]').closest("label").hidden = !own;
     node.querySelector("[data-inverter-stages]").hidden = !own;
     node.querySelector("[data-shared-inverter-stages]").hidden = own;
 }
@@ -1077,6 +1153,7 @@ function solarDefinition({node, old}, inverters) {
         ac_limit_w: rating,
         efficiency: conversion.efficiency,
         hybrid: draft.hybrid,
+        ...(conversion.phase ? {phase: conversion.phase} : {}),
         ...inverterStages(conversion, saved, {charge:draft.hybrid, rating}),
     });
     return {
@@ -1121,6 +1198,7 @@ function batteryConverter(draft, old, inverters, standaloneInverter) {
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
+        ...(draft.phase ? {phase: draft.phase} : {}),
         ...inverterStages(draft, saved),
     };
     registerConverter(inverters, converter);
@@ -1181,8 +1259,11 @@ function definitions() {
             grid_power_inverted: $("grid-invert").checked,
             grid_export_entity: $("export-energy").value.trim() || null,
             island_mode_entity: $("island-mode-sensor").querySelector("select")?.value || null,
+            island_mode_inverted: $("island-mode-invert").checked,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
+            connection_phases: Number($("connection-phases").value),
+            fuse_a: Number($("connection-fuse").value) || null,
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
             batteries: savedOrder(batteries, config.installation?.batteries, "device_id"),
             inverters: savedOrder([...used.values()], config.installation?.inverters, "inverter_id"),
@@ -1230,6 +1311,7 @@ function refreshHybridConnections() {
         id,
         id === "standalone" ? translate("Own inverter") : inverterName(id),
     ]);
+    let changed = false;
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
         const previous = select.value;
@@ -1238,9 +1320,11 @@ function refreshHybridConnections() {
         select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
         syncBatteryConverterStages(node, select);
         if (select.value !== previous) {
+            changed = true;
             status(translate("A hybrid connection was removed. Confirm the affected battery's solar connection before saving."));
         }
     }
+    return changed;
 }
 
 let connectionCheckRead;
@@ -1274,6 +1358,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
         node.hidden = Number(node.dataset.step) !== step;
@@ -1419,7 +1504,8 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
-    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity) {
+    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity
+        && Boolean(state.installation?.island_mode_inverted) === Boolean(config.installation?.island_mode_inverted)) {
         config.island_mode_status = state.island_mode_status;
     }
     refreshEditorOwnership(state.panel_settings, panelsChanged);
@@ -1458,7 +1544,8 @@ function refreshSourceLabels(entities) {
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
     }
     for (const button of document.querySelectorAll(".sensor-trigger[data-sensor-kind]")) {
-        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, button.dataset.sensorKind));
+        const available = button.dataset.sensorKind === "island" ? islandPickerEntities(entities) : entities;
+        button._sensorTrigger?.update(available, entity => matchesSensor(entity, button.dataset.sensorKind));
     }
 }
 
@@ -1488,10 +1575,24 @@ function loadGridSensorFields(hints) {
     $("grid-invert").disabled = true;
 }
 
-/** Present live status only for the sensor that currently owns island mode. */
+/** Name which raw sensor state means island mode for the current inversion setting. */
+function islandModeHelp(inverted) {
+    return translate(inverted
+        ? "Optional Home Assistant binary sensor. On means grid connected. Off means island mode."
+        : "Optional Home Assistant binary sensor. On means island mode. Off means grid connected.");
+}
+
+/** Present live status only for the saved sensor and inversion setting. */
 function updateIslandModeFields() {
     const sensor = $("island-mode-sensor").querySelector("select")?.value;
-    const evidence = sensor === config.installation?.island_mode_entity ? config.island_mode_status : null;
+    const invert = $("island-mode-invert");
+    $("island-mode-invert-field").hidden = false;
+    invert.disabled = !sensor;
+    const help = $("island-mode-help");
+    if (help) help.textContent = islandModeHelp(invert.checked);
+    const savedInverted = config.installation?.island_mode_inverted === true;
+    const evidence = sensor === config.installation?.island_mode_entity
+        && invert.checked === savedInverted ? config.island_mode_status : null;
     const status = $("island-mode-status");
     status.hidden = !evidence;
     if (evidence) status.textContent = translate(islandModeStatusLabel(evidence));
@@ -1506,20 +1607,67 @@ function islandModeStatusLabel({available, confirmed}) {
         : "Island mode sensor unavailable. Still using grid operation.";
 }
 
+/** Combine active metadata with picker-only island candidates, keeping active records authoritative. */
+function islandPickerEntities(active = config.catalogue?.data?.entities || []) {
+    const entities = new Map(active.map(entity => [entity.entity_id, entity]));
+    for (const entity of islandCandidates || []) {
+        if (!entities.has(entity.entity_id)) entities.set(entity.entity_id, entity);
+    }
+    return [...entities.values()];
+}
+
 /** Rebuild the Grid editor from confirmed installation and Energy sources. */
 function loadIslandModeFields() {
     const savedSensor = config.installation?.island_mode_entity;
     const field = $("island-mode-sensor");
+    let selectedSensor = savedSensor || "";
+    $("island-mode-invert").checked = Boolean(savedSensor && config.installation?.island_mode_inverted);
     field.replaceChildren();
-    installationSensorField(field, {
+    const version = ++islandLoadVersion;
+    islandCandidates = null;
+    islandCandidatesLoadedAt = 0;
+    let trigger;
+    const load = () => {
+        if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
+            return islandPickerEntities();
+        }
+        return fetchSourceChoice(
+            sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
+            async (catalogue, signal) => {
+                signal.throwIfAborted();
+                if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
+                islandCandidates = catalogue.entities;
+                islandCandidatesLoadedAt = Date.now();
+                const entities = islandPickerEntities();
+                trigger.update(entities, entity => matchesSensor(entity, "island"));
+                return entities;
+            },
+        );
+    };
+    trigger = installationSensorField(field, {
         title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
         value: savedSensor,
-        help: translate("Optional Home Assistant binary sensor. On means island mode. Off means grid connected."),
-        helpId: "island-mode-help", entities: config.catalogue.data.entities,
+        help: islandModeHelp($("island-mode-invert").checked),
+        helpId: "island-mode-help", entities: islandPickerEntities(),
         matches: entity => matchesSensor(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
+        load,
+        refresh: () => {
+            islandCandidates = null;
+            islandCandidatesLoadedAt = 0;
+            return load();
+        },
     });
-    field.onchange = updateIslandModeFields;
+    islandSensorTrigger = trigger;
+    $("island-mode-invert").onchange = updateIslandModeFields;
+    field.onchange = () => {
+        const sensor = field.querySelector("select")?.value || "";
+        if (sensor !== selectedSensor) {
+            $("island-mode-invert").checked = false;
+            selectedSensor = sensor;
+        }
+        updateIslandModeFields();
+    };
     updateIslandModeFields();
 }
 
@@ -1530,6 +1678,11 @@ function loadConnectionFields(catalogue, hints) {
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";
+    $("connection-phases").value = config.installation
+        ? String(config.installation.connection_phases || inferredPhases(config.installation.import_limit_w))
+        : "";
+    $("connection-fuse").value = config.installation?.fuse_a ?? "";
+    updateInverterPhaseOptions();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000
         : "";
@@ -1601,11 +1754,12 @@ async function load(refresh = false, discard = false, signal) {
     if (generation !== configurationGeneration) return;
     if (nextConfig.mode !== "home_assistant")
         throw new Error("Installation setup requires Home Assistant mode.");
+    await refreshInstallationPreferences(refresh, discard, signal);
+    if (generation !== configurationGeneration) return;
     config = nextConfig;
     inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
     loadGeneratedSolarNames(config.inverter_names);
     installationReady = false;
-    await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
 }
@@ -1752,7 +1906,7 @@ function renderPairing(state) {
 
 /** Refresh optional pairing status without blocking setup or losing the current controls. */
 async function refreshPairing() {
-    if ((!token && !ingressSession) || pairingBusy) return;
+    if ((!token && !sessionAuthenticated) || pairingBusy) return;
     const readStatus = $("pairing-read-status");
     pairingBusy = true;
     try {
@@ -1770,10 +1924,17 @@ async function refreshPairing() {
         readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
+window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
+    sessionAuthenticated = true;
+    refreshPairing();
+    if (!config || waitingForCatalogue(config.catalogue)) {
+        void load().catch(error => status(error.message));
+    }
+});
 setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(
-    (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
+    sourceChoiceApi, null,
     $("reload"), $("status"), async (_catalogue, signal) => refreshSourceNames(signal)
 );
 /** Reload a conflicted strategy before discarding its draft. Preserve unrelated editors. */
@@ -1842,35 +2003,47 @@ async function refreshEnergySetup() {
 }
 $("energy-setup-refresh").onclick = refreshEnergySetup;
 $("discard-installation").onclick = () => refreshInstallation(true);
-$("back").onclick = () => {
-    if (!busy) showStep(step - 1);
-};
-/** Check the current stage and the connection details before asking the app for review. */
-function canAdvanceWizard() {
-    const areas = step === 2 ? [2, 0, 1] : [step];
-    return !busy && areas.every(area => validateVisible(area));
+$("back").onclick = () => navigateWizard(step - 1);
+$("next").onclick = () => navigateWizard(step + 1);
+
+/** Validate every crossed stage and keep the final review on the normal preview path. */
+function canAdvanceWizard(target) {
+    if (!layout.ready) return false;
+    for (let area = step; area < target; area += 1) {
+        if (area === 2 && area !== step && refreshHybridConnections()) {
+            showStep(area);
+            return false;
+        }
+        if (!validateVisible(area)) return false;
+    }
+    return target !== 3 || [0, 1].every(area => validateVisible(area));
 }
 
-$("next").onclick = async () => {
-    if (!canAdvanceWizard()) return;
+/** Open a visited step or advance by one step when the requested step is still locked. */
+function navigateWizard(requested) {
+    if (busy || saveState.busy || requested === step) return;
+    if (requested < step) return showStep(requested);
+    const target = visitedWizardSteps.has(requested) ? requested : step + 1;
+    if (!canAdvanceWizard(target)) return;
     setInstallationBlocker("");
-    const from = step, generation = ++wizardAdvanceGeneration;
+    if (target === 3) return previewWizard();
+    showStep(target);
+}
+
+/** Load review evidence without overriding a later navigation. */
+async function previewWizard() {
+    const generation = ++wizardAdvanceGeneration, draft = configurationGeneration;
+    const isCurrent = () => generation === wizardAdvanceGeneration && draft === configurationGeneration;
     try {
-        if (from === 2) {
-            const summary = await api(
-                "/v1/setup/preview",
-                "POST",
-                definitions(),
-            );
-            if (generation !== wizardAdvanceGeneration) return;
-            $("review").textContent =
-                translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
-        }
-        showStep(from + 1);
+        const summary = await api("/v1/setup/preview", "POST", definitions());
+        if (!isCurrent()) return;
+        $("review").textContent =
+            translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
+        showStep(3);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
+        if (isCurrent()) showInstallationFailure(error);
     }
-};
+}
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
@@ -2053,8 +2226,9 @@ async function initializeIngress() {
         const base = document.querySelector('meta[name="oep-api-base"]').content;
         const response = await sessionResponse(base);
         const session = await response.json();
-        if (!session.ingress) return;
-        ingressSession = true;
+        if (!session.ingress && !session.authenticated) return;
+        ingressSession = Boolean(session.ingress);
+        sessionAuthenticated = true;
         $("connect").hidden = true;
         await load();
         refreshPairing();

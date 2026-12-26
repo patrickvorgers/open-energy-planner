@@ -52,6 +52,15 @@ from .demand.storage import DemandStore
 from .forecast_selection.device_history import replay_weather_history_floor
 from .frontend.assets import is_public
 from .frontend.assets import register as register_assets
+from .frontend.session import (
+    BROWSER_SESSION_CHANGES,
+    BrowserSessionChanges,
+    browser_session_requested,
+    has_session_cookie,
+    renew_session_cookie,
+    same_origin_write,
+    set_session_cookie,
+)
 from .frontend.session import register as register_session
 from .home_assistant.catalogue import HACatalogue
 from .home_assistant.source_choices import configured_sources
@@ -627,21 +636,49 @@ def _create_http_application(token, repository, lock, save_state):
 
     @web.middleware
     async def authentication(request, handler):
-        """Require the installation Bearer token before executing any API handler."""
+        """Require the installation Bearer token or browser session before API handlers."""
         from .ingress import prefix
 
         if request.path == MCP_PATH:
+            return await handler(request)
+        if request.path in {"/setup/sign-in", "/setup/sign-out"}:
             return await handler(request)
         if request.method in ("GET", "HEAD") and (
             is_public(request) or request.path == "/setup/session"
         ):
             return await handler(request)
-        if not prefix(request) and not hmac.compare_digest(
+        if prefix(request):
+            return await handler(request)
+        bearer_valid = hmac.compare_digest(
             request.headers.get("Authorization", "").encode("utf-8", "replace"),
             f"Bearer {token}".encode(),
-        ):
+        )
+        session_revocations = request.app["session_revocations"]
+        if bearer_valid:
+            changes = request.app[BROWSER_SESSION_CHANGES]
+            login = browser_session_requested(request)
+            generation = changes.generation
+            response = await handler(request)
+            if login:
+                if generation != changes.generation:
+                    raise web.HTTPConflict(
+                        text="A browser signed out while signing in. Sign in again.",
+                        headers={"Cache-Control": "no-store"},
+                    )
+                set_session_cookie(
+                    response, request, token, revoked=session_revocations, changes=changes
+                )
+            else:
+                renew_session_cookie(response, request, token, revoked=session_revocations)
+            return response
+        if not has_session_cookie(request, token, revoked=session_revocations):
             raise web.HTTPUnauthorized()
-        return await handler(request)
+        expected_host = request.headers.get("X-OEP-Original-Host") or request.host
+        if not same_origin_write(request, expected_host):
+            raise web.HTTPForbidden(text="Cross-site request rejected.")
+        response = await handler(request)
+        renew_session_cookie(response, request, token, revoked=session_revocations)
+        return response
 
     @web.middleware
     async def persist_invalidations(request, handler):
@@ -653,17 +690,21 @@ def _create_http_application(token, repository, lock, save_state):
         fail-closed committed authority even while the background flush is blocked.
         Other protected responses retain the durability barrier on handler failure.
         """
-        if is_public(request) or (
-            request.method in {"GET", "HEAD"}
-            and request.path
-            in {
-                "/setup/session",
-                "/v1/readiness",
-                "/v1/planning-readiness",
-                "/v1/ha/plan-status",
-                "/v1/ha/measurement-config",
-                WATCH_PATH,
-            }
+        if (
+            request.path in {"/setup/sign-in", "/setup/sign-out"}
+            or is_public(request)
+            or (
+                request.method in {"GET", "HEAD"}
+                and request.path
+                in {
+                    "/setup/session",
+                    "/v1/readiness",
+                    "/v1/planning-readiness",
+                    "/v1/ha/plan-status",
+                    "/v1/ha/measurement-config",
+                    WATCH_PATH,
+                }
+            )
         ):
             return await handler(request)
         try:
@@ -685,6 +726,9 @@ def _create_http_application(token, repository, lock, save_state):
         client_max_size=DEFAULT_REQUEST_LIMIT_KIB * BYTES_PER_KIB,
     )
     register_request_timing(app)
+    app["admin_token"] = token
+    app["session_revocations"] = {}
+    app[BROWSER_SESSION_CHANGES] = BrowserSessionChanges()
     return app
 
 
@@ -1031,7 +1075,7 @@ def _register_configuration_endpoints(
             source_entities=lambda: _configured_source_states(live, ev, thermal),
         )
     )
-    register_session(app, setup_catalogue)
+    register_session(app, setup_catalogue, app["admin_token"])
     register_assets(app, installation, demand, solar)
     from .demand.consumer_api import register as register_consumers
 
@@ -1054,9 +1098,6 @@ def _register_configuration_endpoints(
         currency=lambda: contracts.current.currency if contracts.current else None,
     )
 
-    register_solar(
-        SolarApi(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
-    )
     _register_weather_inputs(
         app,
         live,
@@ -1069,12 +1110,29 @@ def _register_configuration_endpoints(
             oldest_demand_history=oldest_demand_history,
         ),
     )
-    register_installation(
+    _register_installation_and_solar(
         InstallationApiRequest(
             app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
         )
     )
     return setup_catalogue
+
+
+def _register_installation_and_solar(request):
+    """Share the installation topology with both configuration routes."""
+    register_solar(
+        SolarApi(
+            request.app,
+            request.solar,
+            request.live,
+            request.lock,
+            request.persist,
+            request.snapshot,
+            request.membership,
+            connection=lambda: request.store.current,
+        )
+    )
+    register_installation(request)
 
 
 def _open_app_repository(
@@ -1394,6 +1452,20 @@ def _forecast_runtimes(repository, source, demand_scorer):
     return demand, solar
 
 
+def _installation_and_ev(engine, consumers, appliances):
+    """Create the installation store and give EV planning its live connection definition."""
+    from open_energy_planner.appliances.ev.service import EVService
+
+    installation = InstallationStore(SqlDocuments(engine, "installation"))
+    ev = EVService(
+        SqlDocuments(engine, "planning"),
+        consumers,
+        appliances,
+        connection=lambda: installation.current,
+    )
+    return installation, ev
+
+
 def create_app(
     directory,
     token,
@@ -1437,9 +1509,7 @@ def create_app(
     from open_energy_planner.appliances.cycles.service import ApplianceService
 
     appliances = ApplianceService(SqlDocuments(repository.engine, "planning"), demand.consumers)
-    from open_energy_planner.appliances.ev.service import EVService
-
-    ev = EVService(SqlDocuments(repository.engine, "planning"), demand.consumers, appliances)
+    installation, ev = _installation_and_ev(repository.engine, demand.consumers, appliances)
     from open_energy_planner.appliances.thermal.service import ThermalService
 
     thermal = ThermalService(
@@ -1447,7 +1517,6 @@ def create_app(
     )
     weather_store = SeriesArchive(SqlDocuments(repository.engine, "weather"))
     solar.weather_archive = weather_store
-    installation = InstallationStore(SqlDocuments(repository.engine, "installation"))
     strategy = StrategyStore(SqlDocuments(repository.engine, "planning"))
     installation_basis = basis_source is None
     basis_source = _input_basis(basis_source, installation, demand, solar)

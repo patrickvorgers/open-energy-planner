@@ -268,6 +268,7 @@ class InstallationBasisSource:
             ),
             settings.import_limit_w,
             settings.export_limit_w,
+            connection_phases=settings.effective_connection_phases,
         )
         solar_evidence = (
             (

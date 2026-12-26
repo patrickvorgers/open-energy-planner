@@ -1,3 +1,4 @@
+import {phaseCountLabel, phaseLabel} from "./grid-phases.js";
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
@@ -35,7 +36,7 @@ function toleranceLabel(value, displayStep, format) {
         ? message("Less than {0}", format(displayStep))
         : format(amount);
 }
-const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
+const excludedSummaryIds = new Set(["grid-invert", "island-mode-invert", "grid", "export-energy", "connection-phases", "connection-fuse"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
 const physicalAreas = [0, 1, 2];
 const saveLabels = {4: "Save planning strategy", 5: "Save price sources"};
@@ -264,6 +265,14 @@ function appendAnnualConsumptionFact(facts, estimate) {
 const capacityNumber = value => value == null ? message("Not configured") : Number(value).toLocaleString();
 const capacityQuantity = (value, unit) => value == null ? message("Not configured") : `${capacityNumber(value)} ${unit}`;
 
+/** Combine connection type and optional fuse rating into a single readable value. */
+function gridConnectionLabel() {
+    const phases = find("connection-phases").value;
+    if (!phases) return null;
+    const fuse = Number(find("connection-fuse").value);
+    return fuse > 0 ? `${phases}×${capacityNumber(fuse)} A` : phaseCountLabel(Number(phases));
+}
+
 /** Only valid, finite draft values can contribute to a complete total. */
 function draftNumber(input) {
     if (!input || input.value === "" || !input.validity.valid) return null;
@@ -349,7 +358,8 @@ function appendBatteryCapacityCards(container, summary, ready) {
 /** Present the existing setup draft without owning validation, writes or HA discovery. */
 export class InstallationLayout {
     /** Reuse SaveBar locks and the setup module's navigation and refresh boundaries. */
-    constructor(saveState, select, draftInverterNames) {
+    constructor(saveState, select, draftInverterNames, navigateWizard) {
+        this.navigateWizard = navigateWizard;
         this.draftInverterNames = draftInverterNames;
         this.inverterSummarySelection = new Map();
         this.saveState = saveState;
@@ -358,8 +368,12 @@ export class InstallationLayout {
         this.wizard = true;
         this.editing = false;
         this.area = -1;
-        // Capture this static field before read-only rendering can disable it.
-        this.controls = new Map([[find("export"), find("export").disabled]]);
+        // Capture static fields before read-only rendering can disable them. The island
+        // inversion checkbox becomes editable when its sensor field is configured.
+        this.controls = new Map([
+            [find("export"), find("export").disabled],
+            [find("island-mode-invert"), false],
+        ]);
         this.config = null;
         this.diagram = new InstallationDiagram(find("installation-diagram"), device => this.#visitDiagramDevice(device));
         this.connectionTab = null;
@@ -510,6 +524,11 @@ export class InstallationLayout {
         for (const [control, managed] of this.controls) {
             if (control.isConnected) control.disabled = managed || !this.editing;
         }
+        const invert = find("island-mode-invert");
+        if (invert?.isConnected) {
+            const sensor = find("island-mode-sensor")?.querySelector("select")?.value;
+            invert.disabled = !this.editing || !sensor;
+        }
         const exportLimit = find("export");
         exportLimit.disabled = this.controls.get(exportLimit) !== false || !this.editing || !find("allow-feed-in").checked;
     }
@@ -620,22 +639,30 @@ export class InstallationLayout {
     /** Render wizard navigation and expose one current keyboard-accessible stage. */
     #syncWizardSteps(locked) {
         find("next").disabled = locked || !this.ready;
-        find("next").hidden = this.area === 3 || this.area > 3;
+        find("next").hidden = this.area >= 3;
         find("back").disabled = locked || this.area === -1;
         find("progress").textContent = this.area === 3 ? message("Nothing is saved until you finish.") : message("Stage {0} of {1}", wizardAreas.indexOf(this.area) + 1, wizardAreas.length);
         const steps = find("installation-steps");
-        if (!steps.children.length) steps.replaceChildren(...wizardAreas.map((area, index) => {
-            const item = document.createElement("li"), button = document.createElement("button");
-            button.type = "button"; button.textContent = message(["Home Assistant", "Connection", "Solar", "Battery", "Review"][index]);
-            button.onclick = () => this.select(area);
-            item.append(button); return item;
-        }));
+        if (!steps.children.length) this.#renderWizardSteps(steps);
         wizardAreas.forEach((area, index) => {
             const button = steps.children[index].firstElementChild;
-            button.disabled = locked || index > wizardAreas.indexOf(this.area);
+            button.disabled = locked || (!this.ready && area > this.area);
             if (area === this.area) button.setAttribute("aria-current", "step");
             else button.removeAttribute("aria-current");
         });
+    }
+
+    /** Bind the stage buttons once and let setup own the navigation. */
+    #renderWizardSteps(steps) {
+        const labels = ["Home Assistant", "Connection", "Solar", "Battery", "Review"];
+        steps.replaceChildren(...wizardAreas.map((area, index) => {
+            const item = document.createElement("li"), button = document.createElement("button");
+            button.type = "button";
+            button.textContent = message(labels[index]);
+            button.onclick = () => this.navigateWizard(area);
+            item.append(button);
+            return item;
+        }));
     }
 
     /** Follow a device link through the same local setup navigation as the area and device selectors. */
@@ -780,6 +807,7 @@ export class InstallationLayout {
         summaryFact(facts, "Inverter", this.#inverterTitle(root, inverter));
         summaryFact(facts, "Type", message(inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter"));
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
+        summaryFact(facts, "Inverter phase", phaseLabel(inverter.phase));
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
             summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
         }
@@ -805,6 +833,7 @@ export class InstallationLayout {
         if (ownership) summaryFact(list, "Panel settings", message(ownership.textContent));
         const groups = this.area === 1 && root ? root.querySelectorAll(".solar-panel") : [];
         const {panelLists, panelSections} = panelSummaries(groups);
+        if (this.area === 0) summaryFact(list, "Grid connection", gridConnectionLabel());
         appendInputSummary(root, list, panelLists, feedInDisabled);
         this.#appendCapacitySourceFacts(list, root);
         return panelSections;
@@ -815,10 +844,18 @@ export class InstallationLayout {
         if (this.area === 0) {
             const gridMode = find("island-mode-status");
             if (!gridMode.hidden) summaryFact(list, "Grid operating mode", gridMode.textContent);
+            this.#appendIslandInversionFact(list);
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
         } else if (this.area === 2 && root) {
             summaryFact(list, "Usable capacity source", message("Home Assistant Energy: Read-only"));
         }
+    }
+
+    /** Record an active island sensor inversion without adding another branch to the main summary. */
+    #appendIslandInversionFact(list) {
+        const invert = find("island-mode-invert");
+        const sensor = find("island-mode-sensor")?.querySelector("select")?.value;
+        if (invert?.checked && sensor) summaryFact(list, "Invert island mode sensor", message("Enabled"));
     }
 
     #summaryRoot(heading) {
@@ -845,19 +882,16 @@ export class InstallationLayout {
         const container = find("installation-capacities"); container.replaceChildren();
         const summary = summarizeCapacities();
         renderCapacityReview(summary);
-        const facts = [
-            ["home", "Grid import limit", summary.gridImport, "kW"],
-            ["home", "Grid export limit", summary.gridExport, "kW"],
-            ["solar", "Panel capacity", summary.solarCapacity, "kWp"],
-            ["battery", "Usable storage", summary.batteryCapacity, "kWh"],
-        ];
-        for (const [icon, label, value, unit] of facts) {
-            appendCapacityCard(container, icon, label, this.ready ? capacityQuantity(value, unit) : message("Unavailable"));
-        }
+        const quantity = (value, unit) => this.ready ? capacityQuantity(value, unit) : message("Unavailable");
+        appendCapacityCard(container, "home", "Grid import limit", quantity(summary.gridImport, "kW"));
+        appendCapacityCard(container, "home", "Grid export limit", quantity(summary.gridExport, "kW"));
+        const connection = gridConnectionLabel();
+        if (connection) appendCapacityCard(container, "grid", "Grid connection", connection);
+        appendCapacityCard(container, "solar", "Panel capacity", quantity(summary.solarCapacity, "kWp"));
+        appendCapacityCard(container, "battery", "Usable storage", quantity(summary.batteryCapacity, "kWh"));
         if (summary.batteryCount) appendBatteryCapacityCards(container, summary, this.ready);
         const goal = find("strategy");
-        const goalCard = appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));
-        goalCard.className = "capacity-goal";
+        appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));
         const note = find("installation-capacity-note");
         note.textContent = message(this.saveState.dirty ? "Unsaved configuration values, not live measurements." : "Configured values, not live measurements.");
         if (summary.batteryCount) note.textContent += message(" Battery power totals are before converter limits.");

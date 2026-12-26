@@ -106,7 +106,7 @@ def _parse_tariff_period(period, installation_timezone):
     if (
         not isinstance(period, dict)
         or not required <= set(period)
-        or set(period) - required - {"contract_start"}
+        or set(period) - required - {"contract_start", "name"}
     ):
         raise ValueError("Unsupported contract period")
     return ContractPeriod(
@@ -119,6 +119,7 @@ def _parse_tariff_period(period, installation_timezone):
         effective_instant(period["contract_start"], installation_timezone)
         if period.get("contract_start") is not None
         else None,
+        name=period.get("name"),
     )
 
 
@@ -179,6 +180,7 @@ def contract_document(contract: ContractSchedule | None) -> dict:
                 else None,
                 "import_formula": period.import_formula.text,
                 "export_formula": period.export_formula.text,
+                **({"name": period.name} if period.name else {}),
                 **(
                     {"contract_start": period.contract_start.isoformat()}
                     if period.contract_start

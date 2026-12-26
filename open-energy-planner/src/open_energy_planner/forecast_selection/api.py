@@ -38,6 +38,13 @@ def _comparison_settings(record, optional_curves):
     return normalized
 
 
+def _inverter_comparison_settings(record):
+    """Match an omitted inverter phase to the legacy unassigned setting."""
+    normalized = _comparison_settings(record, _INVERTER_CURVE_FIELDS)
+    normalized.setdefault("phase", "")
+    return normalized
+
+
 def _battery_comparison_settings(record):
     """Treat legacy batteries without maximum_soc as the original 100% ceiling."""
     normalized = _comparison_settings(record, _BATTERY_LIMIT_FIELDS)
@@ -144,14 +151,16 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
         problem = snapshot["problem"]
         current = installation.current
         converters = {
-            row.inverter_id: _comparison_settings(asdict(row), _INVERTER_CURVE_FIELDS)
+            row.inverter_id: _inverter_comparison_settings(row.record())
             for row in (*current.inverters, *solar.configuration.inverters)
         }
         return (
             problem["grid_import_limit_w"] == current.import_limit_w
             and problem["grid_export_limit_w"] == current.export_limit_w
+            and problem.get("connection_phases", current.effective_connection_phases)
+            == current.effective_connection_phases
             and {
-                row.get("inverter_id"): _comparison_settings(row, _INVERTER_CURVE_FIELDS)
+                row.get("inverter_id"): _inverter_comparison_settings(row)
                 for row in problem["inverters"]
             }
             == converters

@@ -9,9 +9,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
-from .schema_v2 import has_v1_archive_tables
+from .schema_v2 import MARKER, has_v1_archive_tables
 from .schema_versions import (
+    ENCODED_ARCHIVE_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    prepare_archive_schema,
     read_schema_version,
     validate_archive_columns,
 )
@@ -146,9 +148,11 @@ class SourceArchiveNeedsUpgrade(ValueError):
 def validate_transfer_destination(connection):
     """Refuse an incompatible archive before confirming or performing replacement."""
     tables = set(inspect(connection).get_table_names())
+    if MARKER in tables:
+        raise OSError("Complete the destination archive update before replacing it")
     version = read_schema_version(connection) if META.name in tables else None
     validate_archive_columns(connection, tables)
-    if version is not None and version != SCHEMA_VERSION:
+    if version not in (None, ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported destination archive schema")
     return bool(tables & SCHEMA.tables.keys())
 
@@ -160,9 +164,10 @@ def _validate_transfer_source(connection, tables):
         raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
     if not SCHEMA.tables.keys() <= tables:
         raise ValueError("Source archive schema is incomplete")
-    if version != SCHEMA_VERSION:
+    if version not in (ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported source archive schema")
     validate_archive_columns(connection, tables)
+    return version
 
 
 def migrate_archive(source, target, *, overwrite_target=False, progress=None):
@@ -172,6 +177,8 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     maintenance operation. Target DDL commits before the copy on every backend.
     Failure can leave the target empty, but it is never activated by this function.
     Unrelated target tables are not deleted. Explicit permission is mandatory.
+    A compatible encoded source is copied and verified in its original form.
+    The destination advances to the current version before the copy commits.
 
     Returns:
         Copied row counts keyed by table name, after exact verification and commit.
@@ -186,7 +193,7 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     try:
         source_tables = set(inspect(source).get_table_names())
         with source.connect() as connection:
-            _validate_transfer_source(connection, source_tables)
+            source_version = _validate_transfer_source(connection, source_tables)
             state_row = connection.execute(
                 select(STATE.c.payload, STATE.c.encoding).where(STATE.c.id == STATE_KEY)
             ).first()
@@ -205,6 +212,8 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
         SCHEMA.create_all(target)
         with source.connect() as original, target.begin() as destination:
             counts = _copy_and_verify(original, destination, SCHEMA.sorted_tables, progress)
+            if source_version == ENCODED_ARCHIVE_SCHEMA_VERSION:
+                prepare_archive_schema(destination, required=True)
         return counts
     except SQLAlchemyError:
         raise OSError(

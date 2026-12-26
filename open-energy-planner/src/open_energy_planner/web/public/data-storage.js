@@ -1,4 +1,5 @@
 /** Present read-only storage evidence using the shared authenticated app shell. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {bindStorageMigration} from "./storage-migration.js";
@@ -8,6 +9,7 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
 const READ_TIMEOUT_MILLISECONDS = 35000;
 let token = "", busy = false;
+onBrowserSignOut(() => { token = ""; });
 const refreshMigration = bindStorageMigration(() => token, load);
 const refreshHistory = bindStorageHistory(() => token, bytes, showDatabase);
 
@@ -69,5 +71,5 @@ async function load(current = false) {
 find("refresh").onclick = () => load(true);
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load(); };
 fetch(base + "setup/session", {redirect: "error", cache: "no-store", signal: AbortSignal.timeout(READ_TIMEOUT_MILLISECONDS)})
-    .then(response => response.json()).then(session => { if (session.ingress) return load(); })
+    .then(response => response.json()).then(session => { if (session.ingress || session.authenticated) return load(); })
     .catch(() => { find("status").textContent = message("Connection status unavailable. Connect or refresh to try again."); });

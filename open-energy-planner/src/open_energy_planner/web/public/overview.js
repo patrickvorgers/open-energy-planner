@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {createSavingsView} from "./savings-view.js";
 // Read-only views never activate an archived plan or reset the reference scenario.
 import {updateCharts} from "./chart_theme.js";
@@ -21,6 +22,7 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 let requestedPlan = new URL(location.href).searchParams.get("plan");
 let pinnedOriginalPlan = false;
 let token = "", cursor = null, selectionRequest = 0, periodRequest = 0;
+onBrowserSignOut(() => { token = ""; });
 let planRefreshEnabled = false, planRefreshBusy = false, overviewLoads = 0, renderedPlanId = null;
 let planPublicationFailures = 0;
 let overviewLoadRequest = 0;
@@ -2514,9 +2516,9 @@ async function initializeOverview() {
             sourceNamesGeneration++;
             return location.hash === "#savings" ? savings() : showPlan();
         }, session.source_names_revision);
-        overviewIngress = Boolean(session.ingress);
+        overviewIngress = Boolean(session.ingress || session.authenticated);
         $("overview-connect").hidden = overviewIngress;
-        if (!session.ingress) $("overview-status").textContent = message("Connect to view your plans and savings.");
+        if (!overviewIngress) $("overview-status").textContent = message("Connect to view your plans and savings.");
         overviewSessionReady = true;
         return session;
     } catch (error) {
@@ -2524,4 +2526,4 @@ async function initializeOverview() {
         return null;
     }
 }
-initializeOverview().then(session => { if (session?.ingress) load(); });
+initializeOverview().then(session => { if (session?.ingress || session?.authenticated) load(); });

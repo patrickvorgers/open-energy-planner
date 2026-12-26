@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,6 +15,16 @@ from open_energy_planner.app import DEFAULT_REQUEST_LIMIT_KIB, MIN_API_TOKEN_LEN
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
+from open_energy_planner.frontend.session import (
+    BROWSER_SESSION_CHANGES,
+    SESSION_REVOCATION_BLOCK_ALL,
+    BrowserSessionChanges,
+    has_session_cookie,
+    renew_session_cookie,
+    same_origin_write,
+    sign_in_response,
+    sign_out_response,
+)
 from open_energy_planner.ingress import INGRESS_PEER, prefix
 from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
 from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
@@ -61,6 +72,7 @@ HOP_HEADERS = frozenset(
         "upgrade",
     }
 )
+SESSION_REVOCATIONS_FILE = "browser-session-revocations.json"
 ACTIVE_PHASES = frozenset(
     {
         MigrationPhase.PREPARING,
@@ -70,6 +82,32 @@ ACTIVE_PHASES = frozenset(
         MigrationPhase.RESTARTING,
     }
 )
+
+
+def _load_session_revocations(root):
+    """Load only future signed-session revocations from the private app state file."""
+    now = int(time.time())
+    blocked = {SESSION_REVOCATION_BLOCK_ALL: 2**63 - 1}
+    if not (Path(root) / SESSION_REVOCATIONS_FILE).exists():
+        return {}
+    try:
+        document = read_private(root, SESSION_REVOCATIONS_FILE)
+    except (OSError, ValueError, TypeError):
+        return blocked
+    entries = document.get("revocations") if isinstance(document, dict) else None
+    if not isinstance(entries, dict):
+        return blocked
+    revoked = {}
+    for session_id, expiry in entries.items():
+        if (
+            not isinstance(session_id, str)
+            or (session_id != SESSION_REVOCATION_BLOCK_ALL and len(session_id) != 32)
+            or type(expiry) is not int
+        ):
+            return blocked
+        if expiry > now:
+            revoked[session_id] = expiry
+    return revoked
 
 
 def _log_migration_phase(phase):
@@ -131,6 +169,23 @@ class MaintenanceHost:
         self.schema_progress = None
         self.boot_task = None
         self.schema_started = asyncio.Event()
+        self.session_revocations = _load_session_revocations(self.root)
+        self.browser_sessions = BrowserSessionChanges(
+            save_revocations=lambda: self.save_session_revocations()
+        )
+
+    def save_session_revocations(self):
+        """Persist active trusted-session revocations atomically before sign-out completes."""
+        now = int(time.time())
+        for session_id in [
+            session_id for session_id, expiry in self.session_revocations.items() if expiry <= now
+        ]:
+            del self.session_revocations[session_id]
+        write_private(
+            self.root,
+            SESSION_REVOCATIONS_FILE,
+            {"revocations": self.session_revocations},
+        )
 
     def record(self, **changes):
         """Replace private recovery evidence before crossing any externally meaningful boundary."""
@@ -344,6 +399,8 @@ class MaintenanceHost:
         except BaseException:
             await self.stop_runtime()
             raise
+        application["session_revocations"] = self.session_revocations
+        application[BROWSER_SESSION_CHANGES] = self.browser_sessions
 
         @web.middleware
         async def private_gateway(request, handler):
@@ -388,6 +445,7 @@ class MaintenanceHost:
             not in HOP_HEADERS | {"host", "x-ingress-path", "content-length", "content-encoding"}
         }
         headers["X-OEP-Maintenance-Gateway"] = self.gateway_token
+        headers["X-OEP-Original-Host"] = request.host
         if trusted_prefix := prefix(request):
             headers["X-Ingress-Path"] = trusted_prefix
         try:
@@ -398,14 +456,10 @@ class MaintenanceHost:
                 data=request.content.iter_any() if request.body_exists else None,
                 allow_redirects=False,
             ) as response:
-                outgoing = web.StreamResponse(
-                    status=response.status,
-                    headers={
-                        name: value
-                        for name, value in response.headers.items()
-                        if name.lower() not in HOP_HEADERS
-                    },
-                )
+                outgoing = web.StreamResponse(status=response.status)
+                for name, value in response.headers.items():
+                    if name.lower() not in HOP_HEADERS:
+                        outgoing.headers.add(name, value)
                 await outgoing.prepare(request)
                 async for chunk in response.content.iter_any():
                     await outgoing.write(chunk)
@@ -611,13 +665,19 @@ class MaintenanceHost:
                 await self.session.close()
 
 
-async def _route_during_recovery(request, handler):
+async def _route_during_recovery(request, handler, token, revoked):
     """Serve only the maintenance bootstrap and public pages while the runtime is paused."""
     if request.path == "/setup/session":
-        return web.json_response(
-            {"ingress": prefix(request) is not None, "build_info": {"status": "unavailable"}},
+        response = web.json_response(
+            {
+                "ingress": prefix(request) is not None,
+                "authenticated": has_session_cookie(request, token, revoked=revoked),
+                "build_info": {"status": "unavailable"},
+            },
             headers={"Cache-Control": "no-store"},
         )
+        renew_session_cookie(response, request, token, revoked=revoked)
+        return response
     if request.path in {"/", "/workspace"}:
         embedded = "?embedded=1" if request.query.get("embedded") == "1" else ""
         raise web.HTTPFound((prefix(request) or "") + "/data-storage" + embedded)
@@ -655,13 +715,18 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
         raise ValueError("A local API token of at least 24 characters is required")
     host = MaintenanceHost(directory, token, factory, options)
+    revoked = host.session_revocations
 
     def maintenance_authorized(request):
-        """Accept HA ingress or the authenticated local maintenance token."""
+        """Accept HA ingress, the administration token or a same-origin browser session."""
         if prefix(request):
             return True
         authorization = request.headers.get("Authorization", "").encode("utf-8", "replace")
-        return hmac.compare_digest(authorization, f"Bearer {token}".encode())
+        if hmac.compare_digest(authorization, f"Bearer {token}".encode()):
+            return True
+        return has_session_cookie(request, token, revoked=revoked) and same_origin_write(
+            request, request.host
+        )
 
     def needs_schema_page(request):
         """Redirect public navigation while leaving the upgrade page and its assets reachable."""
@@ -675,18 +740,22 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     @web.middleware
     async def gateway(request, handler):
         """Keep maintenance APIs local and sanitize trust headers before loopback forwarding."""
+        if request.path in {"/setup/sign-in", "/setup/sign-out"}:
+            return await handler(request)
         maintenance_route = request.path.startswith("/v1/storage/migration")
         if maintenance_route:
             if not maintenance_authorized(request):
                 raise web.HTTPUnauthorized()
-            return await handler(request)
+            response = await handler(request)
+            renew_session_cookie(response, request, token, revoked=revoked)
+            return response
         if request.path == "/schema-upgrade/status":
             return await handler(request)
         if host.accepting:
             return await host.proxy_runtime(request)
         if host.schema_progress and needs_schema_page(request):
             raise web.HTTPFound((prefix(request) or "") + "/schema-upgrade")
-        return await _route_during_recovery(request, handler)
+        return await _route_during_recovery(request, handler, token, revoked)
 
     app = web.Application(middlewares=[gateway], client_max_size=MAX_REQUEST_BYTES)
     app[MAINTENANCE] = host
@@ -760,6 +829,29 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     app.router.add_get("/v1/storage/migration", status)
     app.router.add_post("/v1/storage/migration/{action}", action)
+
+    async def sign_in(request):
+        """Authenticate the maintenance UI with or without the inner runtime."""
+        return sign_in_response(
+            request,
+            expected_host=request.host,
+            token=token,
+            revoked=revoked,
+            changes=host.browser_sessions,
+        )
+
+    async def sign_out(request):
+        """Clear a browser session without depending on the paused runtime."""
+        return sign_out_response(
+            request,
+            expected_host=request.host,
+            token=token,
+            revoked=revoked,
+            changes=host.browser_sessions,
+        )
+
+    app.router.add_post("/setup/sign-in", sign_in)
+    app.router.add_post("/setup/sign-out", sign_out)
 
     async def lifecycle(_app):
         """Keep the gateway serving independently of managed runtime failures."""

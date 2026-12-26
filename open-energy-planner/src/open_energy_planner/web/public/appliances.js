@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {applianceApi, readApplianceEvidence, followedDevices} from "./appliance-data.js";
 import {confirmAction} from "./confirmation.js";
@@ -12,6 +13,7 @@ const find = (id) => document.getElementById(id);
 const CONNECTED = message("Connected: A schedule never proves physical execution.");
 const EVIDENCE_UNAVAILABLE = message("Learning evidence refresh unavailable. Retained evidence is shown.");
 let token = "", current;
+onBrowserSignOut(() => { token = ""; });
 let evidenceRefreshing = false;
 let pollVersion = 0;
 const taskViews = new WeakMap();
@@ -258,4 +260,4 @@ async function load() {
 find("refresh").onclick = load;
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };
 find("connect").querySelector("button").disabled = false;
-api("setup/session").then(session => { if (session.ingress) load(); }).catch(() => { find("status").textContent = message("Session information could not be loaded. Refresh this page and try again."); });
+api("setup/session").then(session => { if (session.ingress || session.authenticated) load(); }).catch(() => { find("status").textContent = message("Session information could not be loaded. Refresh this page and try again."); });

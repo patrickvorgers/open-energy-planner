@@ -1,4 +1,5 @@
 /** Thermal monitoring and daily intent reuse the existing app and HA contracts. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {localOccurrenceLabels, when, useHomeAssistantTimezone} from "./display.js";
 import "./chart_theme.js";
@@ -12,6 +13,7 @@ const EVIDENCE_REFRESH_MILLISECONDS = 30 * 1000;
 const QUARTER_MILLISECONDS = 15 * 60 * 1000;
 let requestGeneration = 0;
 let token = "", current = null, selectedId = null, chart = null, busy = false, minimumDirty = false, minimum = null;
+onBrowserSignOut(() => { token = ""; });
 /** Read original evidence or submit one explicit intent through the authorized app. */
 async function api(path, body) {
     const response = await fetch(base + path, {method: body ? "POST" : "GET", headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined, redirect: "error", cache: "no-store"});
@@ -165,5 +167,5 @@ find("reset-comfort").onclick = () => { minimumDirty = false; renderSelection();
 find("thermal-store-select").onchange = event => { selectedId = event.target.value; minimumDirty = false; renderSelection(); load().catch(error => { find("status").textContent = message(error.message); }); };
 find("refresh-thermal-evidence").onclick = () => !busy && load().catch(error => { find("status").textContent = message(error.message); });
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load().catch(error => { find("status").textContent = message(error.message); }); };
-fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) return load(); }).catch(error => { find("status").textContent = message(error.message); });
 setInterval(() => { if (current && !busy) load().catch(error => { find("status").textContent = message(error.message); }); }, EVIDENCE_REFRESH_MILLISECONDS);
