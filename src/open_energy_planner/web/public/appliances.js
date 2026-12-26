@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {applianceApi, readApplianceEvidence, followedDevices} from "./appliance-data.js";
 import {confirmAction} from "./confirmation.js";
@@ -12,6 +13,7 @@ const find = (id) => document.getElementById(id);
 const CONNECTED = message("Connected: A schedule never proves physical execution.");
 const EVIDENCE_UNAVAILABLE = message("Learning evidence refresh unavailable. Retained evidence is shown.");
 let token = "", current;
+onBrowserSignOut(() => { token = ""; });
 let evidenceRefreshing = false;
 let pollVersion = 0;
 const taskViews = new WeakMap();

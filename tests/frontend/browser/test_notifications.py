@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -769,8 +770,9 @@ def _check_export_details(page, url, path, banner, result):
     ],
 )
 def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page(app_page, path):
-    """Desktop/mobile and direct/ingress share active notices and clear both views without writes."""
+    """Desktop/mobile and direct/ingress clear active notices with no write beyond standalone sign-in."""
     page, url = app_page
+    standalone = "/api/hassio_ingress/" not in url
     if path == "/contract":
         discover(page, url)
     page.clock.install()
@@ -780,8 +782,12 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
 
     def respond(route):
         """Check the real request authority while returning controlled changing server status."""
-        if "/api/hassio_ingress/" not in url:
-            assert route.request.headers.get("authorization") == "Bearer " + TOKEN
+        if standalone:
+            headers = route.request.all_headers()
+            assert "authorization" not in headers
+            if "oep_session=" not in headers.get("cookie", ""):
+                route.fulfill(status=401)
+                return
         requests.append(route.request.url)
         route.fulfill(json=result)
 
@@ -789,7 +795,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     page.on(
         "request",
         lambda request: (
-            writes.append(request.url)
+            writes.append((request.method, request.url))
             if request.method in {"POST", "PUT", "DELETE"}
             and not request.url.endswith("/v1/contracts/preview")
             else None
@@ -799,7 +805,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     banner = page.get_by_role("region", name="Notifications")
     bell = page.get_by_role("button", name="Notifications: 1 active", exact=True)
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
-    if "/api/hassio_ingress/" not in url:
+    if standalone:
         expect(banner).to_be_hidden()
         expect(bell).to_be_hidden()
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -834,7 +840,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     expect(bell).to_be_hidden()
     expect(popup).to_be_hidden()
     assert len(requests) > initial
-    assert writes == []
+    assert writes == ([("POST", url + "/setup/sign-in")] if standalone else [])
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -1298,7 +1304,7 @@ def test_workspace_navigation_does_not_turn_notification_loading_into_a_warning(
 
     def notifications(route):
         """Hold the next document's real read independently of its load event."""
-        if reading_next_page:
+        if reading_next_page and urlsplit(route.request.frame.url).path.endswith("/contract"):
             held_reads.append(route)
             page.evaluate("window.notificationReadPending = true")
         else:
@@ -1380,7 +1386,7 @@ def test_workspace_notification_read_deadline_replaces_loading_with_private_safe
 
     def notifications(route):
         """Hold only the new document's actual read, preserving the supplied native deadline."""
-        if reading_next_page:
+        if reading_next_page and urlsplit(route.request.frame.url).path.endswith("/contract"):
             held_reads.append(route)
             page.evaluate("window.notificationReadPending = true")
         else:

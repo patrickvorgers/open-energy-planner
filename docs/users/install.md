@@ -230,9 +230,17 @@ select **Cancel** if that form appears and return to step 3.
 
 6. On the Docker host, open `http://127.0.0.1:8099` in your browser. From another
    device, open the HTTPS reverse proxy address from step 7. Enter the same token
-   in **Installation API token** and select **Connect**. The browser remembers
-   this sign-in in a protected session cookie until you close the browser, so a
-   reload and other pages do not ask for the token again. Follow
+   in **Installation API token**. Leave **Trust this browser** off on shared
+   devices. On a personal device, select it to keep the sign-in in a protected
+   cookie that survives browser restarts and renews during use for up to 400
+   days. Trust is offered only over HTTPS or at `localhost`, `127.0.0.1` and
+   `::1`. Replacing the installation API token invalidates existing trusted
+   browser cookies. Without **Trust this browser**, the browser keeps a
+   protected session cookie until you close it. Select **Connect**. Use the
+   **Sign out** exit icon in the sidebar to clear the browser cookie and return
+   to the token form. If another tab asks whether to reload an unsaved draft,
+   stay on that tab and use its token form to sign in again before saving.
+   Follow
    [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.
@@ -244,7 +252,11 @@ select **Cancel** if that form appears and return to step 3.
    never crosses the LAN over plain HTTP. To use the browser interface from
    another device, connect Home Assistant from another Docker network, or connect
    Home Assistant on another host, put an HTTPS reverse proxy with a trusted
-   certificate in front of `127.0.0.1:8099` and use its `https://` address. Do
+   certificate in front of `127.0.0.1:8099` and use its `https://` address.
+   Configure the proxy to preserve the public `Host`, forward
+   `X-Forwarded-Proto: https`, and overwrite any client-supplied `Host` or
+   `X-Forwarded-Proto` headers instead of passing them through. Without that
+   protocol forwarding, persistent browser trust is unavailable over HTTPS. Do
    not publish port `8099` directly on a LAN interface or share its plain HTTP
    port across Docker networks. If your Docker setup needs another host address
    or port, change the host side of `"127.0.0.1:8099:8099"` in
@@ -264,6 +276,36 @@ matching release identities. The `oep-data` volume keeps the saved data.
 This route uses the manual connection form instead of automatic Supervisor
 pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)
 describes the local discovery and pairing flow for standalone containers.
+
+### Restoring standalone app data
+
+Stop OEP before restoring an older app-data backup. Carry forward both the
+latest `browser-session-revocations.json` and the current installation token
+from the same installation. Keep these files private and restore them before
+starting OEP. If you supply the token through `OEP_API_TOKEN`, keep its current
+value in the container environment. Restoring an older ledger can undo a
+sign-out. Restoring an older token can undo a token rotation.
+
+If the revocation file is damaged, replace it with a known good copy before
+starting OEP. If the latest ledger or current token is unavailable, move any
+damaged ledger aside and rotate the installation token while OEP is stopped.
+A fresh token invalidates all prior browser sessions.
+
+- **Default Compose setup.** Move the restored `administration-token` out of
+  the app data directory. Start OEP with
+  `docker compose -f compose.ha-container.yaml up -d`. OEP generates a fresh
+  token during startup. Retrieve it with the command in step 4.
+- **Custom Compose setup with an environment token.** Set a fresh
+  `OEP_API_TOKEN` in the configuration that passes it into the app container.
+  The supplied Compose file uses the token file by default. With your usual
+  Compose files, run `up -d --force-recreate` so the app receives the new value.
+
+After rotating the token, sign in with the new token. If you still have the
+previous token, verify separately in a private browser window that OEP rejects
+it. In Home Assistant, open **Settings > Devices & services > Add integration**,
+choose **Open Energy Planner**, and enter the existing app URL and the new
+**Local API token** in the manual connection form to update the existing
+connection.
 
 ## Configure your first plan
 

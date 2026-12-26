@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import "./chart_theme.js";
 import {message} from "./app-language.js";
 import {money, percentage, when, optionLabel, useHomeAssistantTimezone} from "./display.js";
@@ -8,6 +9,7 @@ import {applianceApi, readApplianceEvidence, followedDevices} from "./appliance-
 bindSettingsActions();
 const find = id => document.getElementById(id);
 let token = "", chart, energyChart, current, renderedProfile;
+onBrowserSignOut(() => { token = ""; });
 const RECENT_CYCLE_LIMIT = 8;
 const CYCLE_EVIDENCE_REFRESH_MS = 5 * 60 * 1000;
 let evidenceRefreshing = false, evidenceStarted = false;

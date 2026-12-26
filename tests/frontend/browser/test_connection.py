@@ -38,12 +38,16 @@ def test_ingress_never_paints_token_forms_before_scripts_or_session_discovery(ap
         installation_token_input = page.get_by_label("Installation API token", exact=True)
         expect(installation_token_input).to_have_count(1)
         connect_form = page.locator("form").filter(has=installation_token_input)
+        trust_browser = page.get_by_role("checkbox", name="Trust this browser", exact=True)
         if ingress:
             expect(installation_token_input).to_be_hidden()
             expect(connect_form).to_be_hidden()
+            expect(trust_browser).to_be_hidden()
         else:
             expect(installation_token_input).to_be_visible()
             expect(connect_form).to_be_visible()
+            expect(trust_browser).to_be_visible()
+            expect(trust_browser).not_to_be_checked()
     if not ingress:
         assert page.request.get(url + "/v1/setup").status == 401
 

@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {effectiveChargingPhases, phaseCountLabel, phaseLabel, phaseOptions} from "./grid-phases.js";
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
@@ -25,6 +26,7 @@ const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity",
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
+onBrowserSignOut(() => { token = ""; });
 let configurationLoadVersion = 0;
 const api = applianceSettingsApi(base, () => token, ["Each stage must increase both AC and battery power"]);
 const saveState = new SaveBar({form: "settings", bar: "ev-save-bar", save: "save", discard: "refresh", status: "dirty", read: () => draft, canSave: () => editing && !needsVehicleBasics()});

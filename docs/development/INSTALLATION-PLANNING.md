@@ -251,10 +251,44 @@ the changes before it encountered the error.
 
 The app serves static HTML/CSS/JavaScript without another frontend service. The
 shell contains no installation data. Direct standalone access authenticates data
-and discovery APIs with the app administration token sent from page memory. A
-successful request exchanges the token for an HttpOnly, SameSite=Strict
-browser-session cookie, so the token itself is never written to links or browser
-storage. HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
+and discovery APIs. The same-origin `POST /setup/sign-in` exchanges the
+installation token for a protected browser cookie before page data loads. Only
+the exchange sends the Bearer token. Subsequent browser API requests use the
+cookie, including when another tab cannot receive a sign-out notification.
+Home Assistant ingress and external Bearer clients keep their own credentials.
+
+Both temporary and trusted cookies carry an encrypted browser identity,
+credential identity, scope and expiry. OEP uses Fernet with a dedicated key
+derived from the installation token. The cookies are HttpOnly and SameSite
+Strict, have Path=/, and are Secure for HTTPS or trusted HTTPS forwarding. A
+temporary cookie has no browser Max-Age or Expires. **Trust this browser** is
+available on HTTPS or loopback and sets a 400-day Max-Age with renewal on
+authenticated use. All cookies expire on the server and changing the
+installation token invalidates them. Upgrading from a build with the previous
+session cookie requires one new sign-in.
+
+The protected API keeps the same-origin check for cookie-authenticated writes.
+`POST /setup/sign-out` clears the cookie, invalidates the browser identity and
+redirects to the fixed app root. Both cookie scopes share the browser identity.
+Changing scope revokes the old credential while preserving the browser
+identity. A sign-out carrying the earlier credential therefore also revokes a
+replacement cookie already in transit. An anonymous sign-out does not cancel
+other browsers' sign-in requests. Same-origin views use storage events or the
+broadcast channel to clear sign-in state and prompt for reauthentication while
+preserving drafts. The server enforces revocation regardless of whether the
+notification arrives.
+
+The private revocation ledger persists across restarts. An unreadable ledger
+blocks new browser sessions until app storage is repaired. A point-in-time
+restore can roll the ledger or token back. Follow the
+[standalone restore procedure](../users/install.md#restoring-standalone-app-data)
+to preserve the current token and revocations.
+The canonical
+[standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
+requires the TLS-terminating proxy to preserve the public `Host`, forward
+`X-Forwarded-Proto: https`, and overwrite client-supplied forwarding headers.
+MCP and other Bearer API clients never accept `oep_session` as a Bearer replacement.
+HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.
 
 The workspace iframe has its initial content URL in the HTML. The browser starts

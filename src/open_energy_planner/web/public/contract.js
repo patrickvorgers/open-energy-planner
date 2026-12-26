@@ -1,3 +1,4 @@
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {money, when, dateLabel, localDate, localInstant, optionLabel, useHomeAssistantTimezone} from "./display.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
@@ -9,6 +10,10 @@ import {createLocationSelector, locationLabel} from "./location-selector.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
+onBrowserSignOut(() => { token = ""; });
+window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
+    if (saveState.dirty) preview();
+});
 const AUTO_PREVIEW_DELAY_MS = 600;
 const PREVIEW_TIMEOUT_MS = 10000;
 const BONUS_HISTORY_REFRESH_MS = 3000;
@@ -27,7 +32,7 @@ const say = (text) => { const localized = message(text); find("contract-status")
 
 async function api(path, method = "GET", body, signal) {
     const response = await fetch(base + path, {
-        method, headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+        method, headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
     if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${message(await response.text())}`, {cause: response.status});

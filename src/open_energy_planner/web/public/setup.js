@@ -1,3 +1,4 @@
+import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
@@ -31,6 +32,14 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+onBrowserSignOut(() => {
+    token = "";
+    sessionAuthenticated = false;
+    ++configurationGeneration;
+    ++strategyRequestVersion;
+    clearTimeout(discoveryTimer);
+    clearTimeout(strategyRetryTimer);
+});
 const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
@@ -1745,11 +1754,12 @@ async function load(refresh = false, discard = false, signal) {
     if (generation !== configurationGeneration) return;
     if (nextConfig.mode !== "home_assistant")
         throw new Error("Installation setup requires Home Assistant mode.");
+    await refreshInstallationPreferences(refresh, discard, signal);
+    if (generation !== configurationGeneration) return;
     config = nextConfig;
     inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
     loadGeneratedSolarNames(config.inverter_names);
     installationReady = false;
-    await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
 }
@@ -1914,6 +1924,13 @@ async function refreshPairing() {
         readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
+window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
+    sessionAuthenticated = true;
+    refreshPairing();
+    if (!config || waitingForCatalogue(config.catalogue)) {
+        void load().catch(error => status(error.message));
+    }
+});
 setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(

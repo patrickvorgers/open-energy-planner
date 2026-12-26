@@ -7,7 +7,12 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from open_energy_planner.runtime.maintenance import MAINTENANCE, create_managed_app
+from open_energy_planner.frontend.session import _decode_session
+from open_energy_planner.runtime.maintenance import (
+    MAINTENANCE,
+    SESSION_REVOCATIONS_FILE,
+    create_managed_app,
+)
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     JOURNAL_FILE,
     SELECTION_FILE,
@@ -98,7 +103,8 @@ def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
         app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
         async with TestClient(TestServer(app)) as client:
             response = await client.get(
-                "/v1/notifications", headers={**HEADERS, "Sec-Fetch-Mode": "cors"}
+                "/v1/notifications",
+                headers={**HEADERS, "X-OEP-Browser-Session": "1", "Sec-Fetch-Mode": "cors"},
             )
             assert response.status == 200
             assert "oep_session" in response.cookies
@@ -126,6 +132,277 @@ def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
             response = await client.get("/v1/storage/migration")
             assert response.status == 200
             assert (await response.json())["running"] is False
+
+    asyncio.run(scenario())
+
+
+def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_path):
+    """The paused maintenance host accepts, renews and signs out a trusted browser cookie."""
+
+    async def scenario():
+        """Use the real sign-in route while normal runtime routes are paused."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            app[MAINTENANCE].accepting = False
+            origin = str(client.make_url("/").origin())
+            denied = await client.post("/setup/sign-in", headers={"Origin": origin})
+            assert denied.status == 401
+            cross_site = await client.post(
+                "/setup/sign-in", headers={**HEADERS, "Origin": "https://other.invalid"}
+            )
+            assert cross_site.status == 403
+            response = await client.post(
+                "/setup/sign-in",
+                headers={**HEADERS, "Origin": origin, "X-OEP-Trust-Browser": "1"},
+            )
+            assert response.status == 204
+            cookie = response.cookies["oep_session"]
+            session_id = _decode_session(cookie.value, TOKEN).browser_id
+            assert len(session_id) == 32
+            assert cookie["max-age"] == "34560000"
+
+            response = await client.get("/setup/session")
+            assert response.headers["Cache-Control"] == "no-store"
+            assert await response.json() == {
+                "ingress": False,
+                "authenticated": True,
+                "build_info": {"status": "unavailable"},
+            }
+            renewed = response.cookies["oep_session"]
+            renewed_id = _decode_session(renewed.value, TOKEN).browser_id
+            assert renewed_id == session_id
+            assert renewed["max-age"] == "34560000"
+
+            response = await client.get("/v1/storage/migration")
+            assert response.status == 200
+            assert response.cookies["oep_session"]["max-age"] == "34560000"
+            origin = str(client.make_url("/")).rstrip("/")
+            refused = await client.post(
+                "/setup/sign-out", headers={"Origin": "https://evil.example"}
+            )
+            assert refused.status == 403
+            assert (await client.get("/v1/storage/migration")).status == 200
+
+            signed_out = await client.post(
+                "/setup/sign-out",
+                headers={"Origin": origin, "Referer": origin + "/data-storage"},
+                allow_redirects=False,
+            )
+            assert signed_out.status == 303
+            assert signed_out.headers["Location"] == "/"
+            assert signed_out.cookies["oep_session"]["max-age"] == "0"
+            old_session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await old_session.json())["authenticated"] is False
+            assert (
+                await client.get(
+                    "/v1/storage/migration", headers={"Cookie": f"oep_session={cookie.value}"}
+                )
+            ).status == 401
+            assert (await (await client.get("/setup/session")).json())["authenticated"] is False
+            assert (await client.get("/v1/storage/migration")).status == 401
+
+            app[MAINTENANCE].accepting = True
+            runtime_session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await runtime_session.json())["authenticated"] is False
+
+        restarted = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(restarted)) as client:
+            session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await session.json())["authenticated"] is False
+            assert (
+                await client.get(
+                    "/v1/storage/migration", headers={"Cookie": f"oep_session={cookie.value}"}
+                )
+            ).status == 401
+
+        async with TestClient(
+            TestServer(
+                create_managed_app(
+                    tmp_path / "remote-http", TOKEN, factory=create_app, source="home_assistant"
+                )
+            )
+        ) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                    "Host": "oep.example",
+                },
+            )
+            assert response.status == 200
+            insecure = response.cookies["oep_session"]
+            assert not _decode_session(insecure.value, TOKEN).trusted
+            assert not insecure.get("max-age")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("sign_out", [True, False], ids=["sign-out", "uncheck-trust"])
+def test_session_persistence_failure_keeps_revocation_and_allows_retry(
+    tmp_path, monkeypatch, sign_out
+):
+    """A failed revocation write reports retryable failure before the cookie changes."""
+
+    async def scenario():
+        """Fail durable revocation, retain it in memory, then retry successfully."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        host = app[MAINTENANCE]
+        async with TestClient(TestServer(app)) as client:
+            login = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert login.status == 200
+            session = _decode_session(login.cookies["oep_session"].value, TOKEN)
+            session_id = session.browser_id if sign_out else session.credential_id
+            origin = str(client.make_url("/")).rstrip("/")
+            original_save = host.save_session_revocations
+
+            async def remove_trust():
+                if sign_out:
+                    return await client.post(
+                        "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
+                    )
+                return await client.post("/setup/sign-in", headers={**HEADERS, "Origin": origin})
+
+            def fail_save():
+                """Simulate a full or read-only application data volume."""
+                raise OSError("private persistence failure")
+
+            monkeypatch.setattr(host, "save_session_revocations", fail_save)
+            failed = await remove_trust()
+            assert failed.status == 503
+            assert "oep_session" not in failed.cookies
+            assert session_id in host.session_revocations
+            assert not (tmp_path / SESSION_REVOCATIONS_FILE).exists()
+            assert (await client.get("/v1/storage/migration")).status == 401
+
+            monkeypatch.setattr(host, "save_session_revocations", original_save)
+            if not sign_out:
+                conflict = await remove_trust()
+                assert conflict.status == 409
+                assert "oep_session" not in conflict.cookies
+            retried = await remove_trust()
+            assert retried.status == (303 if sign_out else 204)
+            assert retried.cookies["oep_session"]["max-age"] == ("0" if sign_out else "")
+            persisted = read_private(tmp_path, SESSION_REVOCATIONS_FILE)["revocations"]
+            assert session_id in persisted
+
+    asyncio.run(scenario())
+
+
+def test_in_flight_migration_check_cannot_restore_signed_out_browser(tmp_path, monkeypatch):
+    """A held maintenance response cannot renew a trusted cookie after the same browser signs out."""
+    from open_energy_planner.runtime import maintenance
+
+    async def scenario():
+        """Hold the migration probe, sign out, then release the late response."""
+        started, release = asyncio.Event(), asyncio.Event()
+        normal_complete_write = maintenance.complete_write
+
+        async def held_complete_write(save, *args):
+            """Pause the probe at the shared write boundary until sign-out has completed."""
+            started.set()
+            await release.wait()
+            await asyncio.to_thread(save, *args)
+
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            login = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert login.status == 200
+            trusted = login.cookies["oep_session"].value
+            origin = str(client.make_url("/")).rstrip("/")
+            monkeypatch.setattr(maintenance, "complete_write", held_complete_write)
+            monkeypatch.setattr(
+                maintenance,
+                "check_destination",
+                lambda *_args: {"source": "SQLite", "destination": "PostgreSQL"},
+            )
+            pending = asyncio.create_task(
+                client.post(
+                    "/v1/storage/migration/check",
+                    headers={"Origin": origin},
+                    json={"url": SECRET_URL},
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                monkeypatch.setattr(maintenance, "complete_write", normal_complete_write)
+                signed_out = await asyncio.wait_for(
+                    client.post(
+                        "/setup/sign-out",
+                        headers={"Origin": origin},
+                        allow_redirects=False,
+                    ),
+                    10,
+                )
+                assert signed_out.status == 303
+                release.set()
+                late = await asyncio.wait_for(pending, 10)
+                assert late.status == 200
+                assert "oep_session" not in late.cookies
+                replay = await client.get(
+                    "/setup/session", headers={"Cookie": f"oep_session={trusted}"}
+                )
+                assert (await replay.json())["authenticated"] is False
+                assert (
+                    await client.get(
+                        "/v1/storage/migration", headers={"Cookie": f"oep_session={trusted}"}
+                    )
+                ).status == 401
+            finally:
+                release.set()
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("file_contents", ["{", '["malformed"]', '{"revocations":{"bad":1}}'])
+def test_unreadable_revocation_state_disables_browser_sessions(tmp_path, file_contents):
+    """Malformed persisted revocations fail closed before issuing any browser cookie."""
+
+    async def scenario():
+        """Start with unreadable revocation state and request persistent browser trust."""
+        (tmp_path / SESSION_REVOCATIONS_FILE).write_text(file_contents, encoding="utf-8")
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert response.status == 503
+            assert "oep_session" not in response.cookies
+            assert "revocations could not be loaded" in await response.text()
+            assert (await client.get("/v1/readiness", headers=HEADERS)).status == 200
 
     asyncio.run(scenario())
 

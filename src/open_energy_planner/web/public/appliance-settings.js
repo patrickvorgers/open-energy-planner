@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {pickEnergySource} from "./energy-source-picker.js";
 import {confirmAction} from "./confirmation.js";
@@ -12,6 +13,7 @@ import {islandStartToggle} from "./appliance-settings-detail.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
 let token = "", consumerVersion, applianceVersion, retainedSpecialized = [], savedConsumers = "";
+onBrowserSignOut(() => { token = ""; });
 const api = applianceSettingsApi(base, () => token);
 const consumerChoices = new Map(), pending = new Map();
 let energySources;
