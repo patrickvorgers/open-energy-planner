@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 
 REPOSITORY = "patrickvorgers/open-energy-planner"
+REPOSITORY_ID = 1444075572
 API_ROOT = f"https://api.github.com/repos/{REPOSITORY}"
 BUNDLE_ARTIFACT = "installation-bundle-amd64"
 QUALITY_JOB = "Quality and integration (AMD64)"
@@ -186,7 +187,12 @@ def _artifact_run(artifact):
     workflow_run = artifact.get("workflow_run")
     if not isinstance(workflow_run, dict):
         raise BundleSelectionError("Bundle artifact is missing its Checks run identity.")
-    return workflow_run.get("id"), workflow_run.get("head_sha")
+    return (
+        workflow_run.get("repository_id"),
+        workflow_run.get("head_repository_id"),
+        workflow_run.get("id"),
+        workflow_run.get("head_sha"),
+    )
 
 
 def _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job):
@@ -196,7 +202,7 @@ def _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job):
     matched = []
     for artifact in bundle_artifacts:
         artifact_id = _positive_int(artifact.get("id"), "bundle artifact id")
-        if _artifact_run(artifact) != (run_id, head_sha):
+        if _artifact_run(artifact) != (REPOSITORY_ID, REPOSITORY_ID, run_id, head_sha):
             raise BundleSelectionError("Bundle artifact is not bound to the selected Checks run.")
         created = _timestamp(artifact.get("created_at"), "bundle artifact creation")
         if job_started <= created <= job_completed:
@@ -206,11 +212,22 @@ def _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job):
     return matched[0] if matched else None
 
 
-def _matching_run(get, rows, main_tree):
-    """Return the first verified run and artifact matching main's tested tree."""
+def _repository_runs(rows):
+    """Yield Checks runs whose workflow and source repository are both upstream."""
     for run in rows:
         if not isinstance(run, dict):
             raise BundleSelectionError("Invalid Checks run evidence.")
+        repositories = (run.get("repository"), run.get("head_repository"))
+        if all(
+            isinstance(repository, dict) and repository.get("id") == REPOSITORY_ID
+            for repository in repositories
+        ):
+            yield run
+
+
+def _matching_run(get, rows, main_tree):
+    """Return the first verified run and artifact matching main's tested tree."""
+    for run in _repository_runs(rows):
         run_id = _positive_int(run.get("id"), "Checks run id")
         attempt = _positive_int(run.get("run_attempt"), "Checks run attempt")
         run_number = _positive_int(run.get("run_number"), "Checks run number")

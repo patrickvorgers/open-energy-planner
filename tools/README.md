@@ -26,7 +26,8 @@ imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
 failed deployment the backups stay in the printed temp directory for manual
 restore. It also updates `/config/custom_components/open_energy_planner`.
 
-In dev mode the script searches recent successful `checks.yaml` runs across branches.
+In dev mode the script searches recent successful `checks.yaml` runs across branches
+in the Open Energy Planner repository. Automatic selection excludes fork runs.
 For each unexpired `installation-bundle-amd64` artifact, it verifies the successful
 Quality job for that exact run attempt and requires its recorded tested source tree
 to match the current `main` tree. This also finds PR candidate bundles that `main`

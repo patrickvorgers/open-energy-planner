@@ -12,6 +12,8 @@ from tools.select_deploy_bundle import (
 )
 
 API = "https://api.github.com/repos/patrickvorgers/open-energy-planner"
+UPSTREAM_ID = 1444075572
+FORK_ID = 9244075572
 MAIN_SHA = "1" * 40
 MAIN_TREE = "a" * 40
 CANDIDATE_SHA = "2" * 40
@@ -36,11 +38,13 @@ def _documents(*runs):
     }
 
 
-def _run(run_id, *, head_sha=CANDIDATE_SHA, attempt=1, number=None):
+def _run(run_id, *, head_sha=CANDIDATE_SHA, attempt=1, number=None, source_id=UPSTREAM_ID):
     """Build one successful Checks run identity with its displayed build components."""
     return {
         "id": run_id,
         "head_sha": head_sha,
+        "repository": {"id": UPSTREAM_ID},
+        "head_repository": {"id": source_id},
         "run_attempt": attempt,
         "run_number": run_id if number is None else number,
     }
@@ -91,7 +95,12 @@ def _artifact(artifact_id, run, *, expired=False, created_at=ARTIFACT_CREATED):
         "name": BUNDLE,
         "expired": expired,
         "created_at": created_at,
-        "workflow_run": {"id": run["id"], "head_sha": run["head_sha"]},
+        "workflow_run": {
+            "id": run["id"],
+            "head_sha": run["head_sha"],
+            "repository_id": run["repository"]["id"],
+            "head_repository_id": run["head_repository"]["id"],
+        },
     }
 
 
@@ -141,6 +150,30 @@ def test_selects_newest_bundle_from_tested_tree_and_pins_artifact():
     assert all("branch=" not in url for url in requested)
     assert f"{API}/git/commits/{CANDIDATE_SHA}" not in requested
     assert not any("/actions/runs/305/artifacts" in url for url in requested)
+
+
+def test_fork_run_cannot_claim_current_main_tree():
+    """Only upstream candidates qualify even when a newer fork claims matching evidence."""
+    fork_run = _run(391, source_id=FORK_ID)
+    upstream_run = _run(390)
+    documents = _documents(fork_run, upstream_run)
+    _add_run(documents, fork_run, artifacts=[_artifact(4391, fork_run)])
+    _add_run(documents, upstream_run, artifacts=[_artifact(4390, upstream_run)])
+    del documents[f"{API}/actions/runs/391/artifacts?per_page=100"]
+
+    assert select_latest_bundle(documents.__getitem__) == (390, 4390, "390.1")
+
+
+def test_bundle_artifact_must_also_identify_upstream_repository():
+    """Reject an artifact with a fork identity even when its run and tree match."""
+    run = _run(392)
+    documents = _documents(run)
+    artifact = _artifact(4392, run)
+    artifact["workflow_run"]["head_repository_id"] = FORK_ID
+    _add_run(documents, run, artifacts=[artifact])
+
+    with pytest.raises(BundleSelectionError, match="not bound to the selected Checks run"):
+        select_latest_bundle(documents.__getitem__)
 
 
 def test_evidence_lookup_failure_stops_instead_of_falling_back():
