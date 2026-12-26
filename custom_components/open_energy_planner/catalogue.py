@@ -454,7 +454,7 @@ def _source_measurement_metadata(hass, state):
 async def setup_catalogue(hass, selected=None, *, include_history=True):
     """Capture selected active sources or all supported metadata for a deliberate candidate query.
 
-    Country remains an optional bidding-area hint. Complete bounded transfer,
+    Country remains an optional market area hint. Complete bounded transfer,
     including explicit incomplete optional geometry, belongs to the serializer.
     """
     from homeassistant.components.energy.data import async_get_manager

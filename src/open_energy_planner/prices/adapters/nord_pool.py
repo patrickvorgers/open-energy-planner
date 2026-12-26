@@ -17,7 +17,7 @@ class NordPoolPrices:
     KWH_PER_MWH = 1000
 
     def __init__(self, client: JsonClient, market_area: str):
-        """Configure one bidding area. No provider selectors enter planner contracts."""
+        """Configure one market area. No provider selectors enter planner contracts."""
         self.client, self.market_area = client, market_area
         self.provider_area = {"DE-LU": "GER"}.get(market_area, market_area)
 

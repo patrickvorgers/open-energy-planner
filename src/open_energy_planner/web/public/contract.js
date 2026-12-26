@@ -30,7 +30,7 @@ async function api(path, method = "GET", body, signal) {
         method, headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`, {cause: response.status});
+    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${message(await response.text())}`, {cause: response.status});
     return response.json();
 }
 
@@ -95,7 +95,7 @@ function refreshRows(collection, title, collapse = false) {
     for (const inputs of collection) {
         const details = inputs.effective_from.closest("details"), start = details.dataset.savedStart;
         const status = savedRuleStatus(start, title);
-        details.querySelector("summary").textContent = message("{0}: {1}: {2}{3}", message(title), inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Start date required"), message(status), details.dataset.dirty ? message(": Unsaved changes") : "");
+        details.querySelector("summary").textContent = message("{0}: {1}: {2}{3}", inputs.name.value.trim() || message(title), inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Start date required"), message(status), details.dataset.dirty ? message(": Unsaved changes") : "");
         if (collapse) details.open = status === "Active" || !start;
     }
 }
@@ -200,6 +200,7 @@ function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
     const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
+    inputs.name = field(box, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
     addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
@@ -423,7 +424,7 @@ function payload() {
     const bonuses = bonusDrafts();
     return {
         contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
-        periods: periods.map((inputs, index) => ({contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
+        periods: periods.map((inputs, index) => ({name: inputs.name.value.trim(), contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
         bonuses,
     };
 }
@@ -781,19 +782,19 @@ function prepareContractEditor(result, setup) {
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = result.market_area || automatic || message("Choose area");
+    find("contract-market-area").textContent = result.market_area || automatic || message("Choose market area");
     find("contract-timezone").textContent = timezone;
 }
 
-/** Reject an absent bidding area or a saved area from another country. */
+/** Reject an absent market area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        const error = new Error(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        const error = new Error(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         error.code = "home_assistant_country_missing";
         throw error;
     }
     if (saved && !options.includes(saved)) {
-        throw new Error(message("Saved bidding area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
+        throw new Error(message("Saved market area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
     }
 }
 
@@ -806,13 +807,13 @@ function renderMarketArea(saved, options, automatic) {
         area.id = "market-area";
         area.value = automatic;
         const info = document.createElement("p");
-        info.textContent = message("Bidding area: {0}: Determined automatically from Home Assistant.", automatic);
+        info.textContent = message("Market area: {0}: Determined automatically from Home Assistant.", automatic);
         target.append(area, info);
         return;
     }
-    const area = field(target, "Bidding area", saved || "", "Choose the area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
+    const area = field(target, "Market area", saved || "", "Choose the market area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only market areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
     area.id = "market-area";
-    area.options[0].textContent = message("Choose bidding area");
+    area.options[0].textContent = message("Choose market area");
     area.required = true;
 }
 
@@ -859,7 +860,7 @@ async function load() {
         find("contract-connect").hidden = true;
         find("contract-status").hidden = true;
         changed();
-        say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and bidding area. No supplier settings are assumed.");
+        say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and market area. No supplier settings are assumed.");
         saveState.loaded(Boolean(version));
         editing = !version;
         selectedPeriod = Math.max(0, periods.findIndex(inputs => inputs.effective_from.closest("details").dataset.savedStart === activeStarts["Price rule"]));
@@ -873,7 +874,7 @@ async function load() {
             status.hidden = false;
             status.replaceChildren();
             status.append(
-                document.createTextNode(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
+                document.createTextNode(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
                 document.createTextNode(" "),
             );
             const link = document.createElement("a");
@@ -882,7 +883,7 @@ async function load() {
             link.rel = "noopener noreferrer";
             link.textContent = message("Open Home Assistant general settings");
             status.append(link);
-            saveState.update(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+            saveState.update(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         } else {
             say(error.message);
         }
@@ -933,6 +934,7 @@ async function duplicatePriceRule() {
 
     addPeriod({
         effective_from: start,
+        name: source.name.value,
         import_formula: source.import_formula.value,
         export_formula: source.export_formula.value,
     }, undefined, source);
@@ -1085,6 +1087,7 @@ function renderContractSummary() {
         ["Export formula", inputs.export_formula.value],
         ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
     ];
+    if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
     for (const [label, value] of facts) contractFact(summary, label, value);
     if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;

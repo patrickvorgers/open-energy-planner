@@ -179,8 +179,8 @@ select **Cancel** if that form appears and return to step 3.
 
 2. Create a `.env` file in the repository root. Set `OEP_RELEASE_TAG` to the
    release tag that matches your installed integration version. For example,
-   tag `v0.4.0` belongs to release `0.4.0`. The default bidding area is `NL`. Set
-   your own area when the planner does not serve your market.
+   tag `v0.4.0` belongs to release `0.4.0`. The default market area is `NL`. Set
+   your own market area when the planner does not serve your market.
 
    ```text
    OEP_RELEASE_TAG=v0.4.0

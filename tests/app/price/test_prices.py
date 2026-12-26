@@ -577,7 +577,7 @@ class ResponseFixture:
         ("DE-LU", "GER"),
     ],
 )
-def test_published_adapter_preserves_bidding_zone_and_translates_only_provider_alias(
+def test_published_adapter_preserves_market_area_and_translates_only_provider_alias(
     area, provider_code
 ):
     """Request an explicit region. Preserve its internal identity while translating the German source alias inside the adapter only."""
@@ -616,7 +616,7 @@ def test_published_adapter_preserves_bidding_zone_and_translates_only_provider_a
         ("DE-LU", "de"),
     ],
 )
-def test_forecast_adapter_preserves_exact_bidding_zone(area, provider_code):
+def test_forecast_adapter_preserves_exact_market_area(area, provider_code):
     """Fetch one zone's forecast. Keep DK1/DK2 and other regional identities separate rather than falling back to a country average."""
     client = ResponseFixture(
         {

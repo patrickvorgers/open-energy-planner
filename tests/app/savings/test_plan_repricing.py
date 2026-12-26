@@ -119,6 +119,14 @@ def test_contract_repricing_changes_money_not_plan_or_market_knowledge():
     assert plan["input_snapshot"]["tariff_evidence"][0]["market_price"] == 0.1
 
 
+def test_contract_repricing_reports_incompatible_market_area():
+    """Reject repricing when the saved contract belongs to a different electricity market."""
+    with pytest.raises(
+        ValueError, match="A market area change cannot reinterpret original market prices"
+    ):
+        reprice(original_plan(), replace(contract(), market_area="BE"), None, END)
+
+
 @pytest.mark.parametrize("timestamp_kind", ["ha_report", "ha_state", "device_sample"])
 def test_archived_capture_keeps_unchanged_export_usable_without_retiming_original_samples(
     timestamp_kind,

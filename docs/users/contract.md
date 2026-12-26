@@ -12,6 +12,12 @@ Your contract translates market prices into what grid imports cost and exports e
 
 Negative prices are valid inputs. An effective export rate can be negative, meaning export costs money for that interval. A favourable import price does not permit fictitious household consumption or charging beyond physical limits.
 
+The **Market area** in **Settings > Contract** selects the electricity market
+for the connection. The Home Assistant country prefills it when only one market
+area is possible. For countries with multiple market areas, choose the
+connection's market area from the list. If Home Assistant has no country, set it
+in Home Assistant general settings before editing the contract.
+
 ## Review the effective price rule
 
 1. Open **Settings > Contract** and select the intended rule.
@@ -21,7 +27,9 @@ Negative prices are valid inputs. An effective export rate can be negative, mean
 5. The app checks rates automatically after a change. Inspect the examples at negative, zero and positive market prices. If the check times out or the service is temporarily unavailable, choose **Retry rate check**.
 6. Save the contract and wait for confirmation.
 
-To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same supplier start, import and export formulas, and optional export bonus settings. The default is 1 January of the year after the latest saved rule starts, even when you copy an older rule. Adjust the date and any changed terms, check the rate examples, then choose **Save contract** to apply them.
+Give a price rule an optional name of up to 80 characters, such as **Winter 2027**. The rule selector shows the name alongside the start date and status. Clear the name to return to the default **Price rule** label. The name is for recognition and has no effect on rates or planning decisions. Older app versions can still read the tariffs after a rollback and use the standard unnamed label.
+
+To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same optional name, supplier start, import and export formulas, and optional export bonus settings. The default is 1 January of the year after the latest saved rule starts, even when you copy an older rule. Adjust the date and any changed terms, check the rate examples, then choose **Save contract** to apply them.
 
 [![A saved January 2027 bonus rule with separate base export and bonus formulas, monthly hours, annual allowance and battery-export protection.](../assets/contract-rule.png)](../assets/contract-rule.png)
 
