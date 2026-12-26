@@ -210,8 +210,7 @@ def _prove_priorities(request):
     if problem.monthly_peak is not None:
         from .monthly_peak import prioritize_monthly_peak
 
-        if peak_issue := prioritize_monthly_peak(model, problem.monthly_peak, deadline):
-            return None, (Status.NO_CANDIDATE, peak_issue)
+        prioritize_monthly_peak(model, problem.monthly_peak, deadline)
     if options.strategy != Strategy.CONSUMPTION:
         return None, None
     _report_progress(observer, SolvePhase.CONSUMPTION)

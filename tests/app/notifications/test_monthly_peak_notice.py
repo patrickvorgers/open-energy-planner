@@ -10,20 +10,10 @@ from open_energy_planner.runtime.diagnostics.monthly_peak_notice import (
     remember_seen,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.notifications.monthly_peak_fixture import WARNING
 
 TOKEN = "fixture-monthly-peak-notification-token"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-WARNING = {
-    "month": "2026-10",
-    "planned_at": "2026-10-31T23:45:00+01:00",
-    "target_kw": 5,
-    "effective_kw": 5,
-    "measured_kw": 4,
-    "planned_kw": 11,
-    "exceeds_target": True,
-    "partial_quarter": False,
-    "ev_sessions": ["fixed-charger"],
-}
 
 
 def test_peak_warning_requires_exact_seen_and_survives_restart(tmp_path):

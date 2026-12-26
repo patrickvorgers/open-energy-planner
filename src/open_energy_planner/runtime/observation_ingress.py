@@ -112,7 +112,11 @@ class ObservationIngress:
     async def _retain_monthly_peak(self, report):
         """An optional historical write must not reject otherwise usable meter inputs."""
         settings = self.installation.current
-        if settings is None or settings.monthly_peak_target_kw is None:
+        if (
+            settings is None
+            or settings.monthly_peak_target_kw is None
+            or not settings.monthly_peak_entity
+        ):
             return None
         try:
             return await complete_write(self.installation.observe_monthly_peak, report)

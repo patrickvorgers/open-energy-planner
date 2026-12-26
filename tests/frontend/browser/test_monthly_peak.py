@@ -3,8 +3,8 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.app.notifications.test_monthly_peak_notice import WARNING
-from tests.frontend.browser.test_planning_returns import connect
+from tests.app.notifications.monthly_peak_fixture import WARNING
+from tests.frontend.browser.plan_helpers import open_plan
 
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
@@ -29,7 +29,16 @@ def test_monthly_peak_plan_and_seen_action(app_page):
         """Keep the original plan, attaching synthetic bounded peak evidence."""
         response = route.fetch()
         payload = response.json()
-        payload["plan"]["monthly_peaks"] = [WARNING]
+        intervals = payload["plan"]["input_snapshot"]["problem"]["intervals"]
+        payload["plan"]["monthly_peaks"] = [
+            {
+                **WARNING,
+                "limit_changes": [
+                    [intervals[0]["start"], 5],
+                    [intervals[len(intervals) // 2]["start"], 11],
+                ],
+            }
+        ]
         route.fulfill(response=response, json=payload)
 
     def notifications(route):
@@ -44,12 +53,30 @@ def test_monthly_peak_plan_and_seen_action(app_page):
     page.route("**/v1/plans/*/comparison?view=plan", comparison)
     page.route("**/v1/notifications", notifications)
     page.route("**/v1/notifications/monthly-peak-seen?*", acknowledge)
-    connect(page, url)
-    peak = page.locator("#monthly-peaks")
-    expect(peak).to_contain_text("Peak target: 5 kW")
-    expect(peak).to_contain_text("Measured peak: 4 kW")
-    expect(peak).to_contain_text("Planned peak: 11 kW")
-    expect(peak).to_contain_text("EV charging is scheduled")
+    open_plan(page, url)
+    peak = page.locator("#grid-exchange-comparison")
+    canvas = peak.locator("canvas")
+    expect(peak.locator(".planning-series").filter(has_text="Monthly peak limit")).to_be_visible()
+    assert page.locator("#monthly-peaks").count() == 0
+    values = canvas.evaluate(
+        """canvas => Chart.getChart(canvas).data.datasets
+            .find(item => item.label === "Monthly peak limit").data.map(point => point.y)"""
+    )
+    assert values == [5000, 5000, 11000, 11000]
+    canvas.scroll_into_view_if_needed()
+    position = canvas.evaluate(
+        """canvas => {
+            const chart = Chart.getChart(canvas);
+            const {left, top, right, bottom} = chart.chartArea;
+            return {x: (left + right) / 2, y: (top + bottom) / 2};
+        }"""
+    )
+    canvas.hover(position=position, timeout=5000)
+    tooltip = page.locator(".chart-tooltip").filter(has_text="Planned peak")
+    expect(tooltip).to_contain_text("Peak target: 5 kW")
+    expect(tooltip).to_contain_text("Measured peak: 4 kW")
+    expect(tooltip).to_contain_text("Planned peak: 11 kW")
+    expect(tooltip).to_contain_text("EV charging is scheduled")
     peak.screenshot(path=f"results/ci/monthly-peak-plan-{page.viewport_size['width']}.png")
     page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
     warning = page.get_by_role("dialog", name="Notifications", exact=True)
@@ -58,7 +85,7 @@ def test_monthly_peak_plan_and_seen_action(app_page):
     warning.get_by_role("button", name="Seen", exact=True).click()
     expect(warning).to_be_hidden()
     assert seen == ["POST"]
-    expect(peak).to_contain_text("Planned peak: 11 kW")
+    expect(peak.locator(".planning-series").filter(has_text="Monthly peak limit")).to_be_visible()
 
 
 def test_monthly_peak_setting_saves_and_reopens_optional_goal(app_page):
@@ -77,21 +104,24 @@ def test_monthly_peak_setting_saves_and_reopens_optional_goal(app_page):
     connect_setup(page)
     settings = page.locator("#monthly-peak-settings")
     target = settings.get_by_label("Monthly peak target (kW)", exact=True)
-    source = settings.get_by_label("Current-month peak sensor", exact=True)
+    source = settings.locator("#monthly-peak-entity select")
     expect(target).to_have_value("")
     target.fill("5")
-    source.fill("sensor.p1_monthly_peak")
+    expect(source).to_have_value("")
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
     saved = read_settings(page, url)["installation"]
     assert saved["monthly_peak_target_kw"] == 5
-    assert saved["monthly_peak_entity"] == "sensor.p1_monthly_peak"
+    assert saved.get("monthly_peak_entity") is None
     page.reload()
     connect_setup(page)
     installation_area(page, 0)
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     page.get_by_role("button", name="Edit installation", exact=True).click()
     expect(target).to_have_value("5")
-    expect(source).to_have_value("sensor.p1_monthly_peak")
-    settings.screenshot(path=f"results/ci/monthly-peak-settings-{page.viewport_size['width']}.png")
+    expect(source).to_have_value("")
+    page.evaluate("window.scrollTo(0, 0)")
+    page.screenshot(
+        full_page=True, path=f"results/ci/monthly-peak-settings-{page.viewport_size['width']}.png"
+    )

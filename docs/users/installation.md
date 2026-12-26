@@ -157,26 +157,32 @@ If the available PV and battery power cannot cover demand, or fixed PV output ca
 
 ### Monthly peak target
 
-For a Flemish digital meter, optionally set **Monthly peak target (kW)** under
-**Connection and household**. Leave it empty to keep ordinary planning. The
-target applies to average grid import within a meter quarter. Connect the
-meter's current-month maximum import sensor, in W or kW, to give the planner
-the measured peak. Home Assistant exposes that result separately from live
-grid power for meters that support Belgian peak reporting. A monthly maximum
-needs completed quarter-hour import. The ordinary hourly energy total alone
-cannot establish that peak. The highest accepted reading is retained for that meter and month, including
-through restarts and brief sensor outages. If there is no current-month
-reading yet, Planning shows it as unavailable and uses the configured target.
+Set an optional **Monthly peak target (kW)** under **Connection and household**.
+Leave it empty to keep ordinary planning. The target applies to average grid
+import within one complete quarter. The planner calculates the measured peak
+from the grid import sensors configured in Home Assistant Energy when fine
+quarter boundary measurements are available. Hourly estimates are excluded.
+If some quarters are missing, the available maximum can be lower than the
+meter's actual monthly peak.
 
-Planning uses the greater of the configured target and the measured peak.
-The user setting remains in place at the next local month boundary, where
-the previous month's measurement no longer counts. An 11 kW on/off charger
-still charges at its configured vehicle power when active. The planner
-considers solar and battery output and minimizes excess above the planning limit after satisfying
-device needs and physical limits. Review the planned peak and any expected
-overshoot in Planning. Select **Seen** in Notifications to acknowledge a
-warning. The previously elapsed part of an in-progress quarter is not
-reconstructed, so its estimate can differ from the meter's completed quarter.
+Optionally select a **Monthly peak sensor**, in W or kW, that reports the
+highest quarter-hour import of the current month and resets at the next
+month. Its reading takes the place of the calculated peak. The highest
+accepted value is retained for the meter and month through restarts. If no
+current-month readings are available, the configured target remains in use.
+
+Open **Planning → Grid exchange comparison** and inspect the **Monthly peak
+limit** line. It starts at the configured target or higher measured peak,
+steps up when a quarter is planned above it, and starts again from the
+configured target in the next month. Planned peaks remain forecasts. Only
+measured values raise the starting limit of future plans. An 11 kW on/off
+charger still charges at its configured vehicle power when active. The
+planner looks for the least excess above the limit after meeting device
+needs and physical limits. Peak search uses at most two seconds and at most
+one fifth of the remaining solver time. A difficult case can keep the best
+peak found and continue planning. Select **Seen** in Notifications to
+acknowledge a warning.
+A partially elapsed first quarter is estimated over its remaining time.
 
 ### Allow grid feed-in
 

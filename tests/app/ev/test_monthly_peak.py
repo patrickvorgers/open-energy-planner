@@ -6,8 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from open_energy_planner.appliances.ev.model import refine
+from open_energy_planner.installation.model import BatteryState, InstallationProblem
 from open_energy_planner.installation.monthly_peak import MonthlyPeak, peak_summary, quarters
-from open_energy_planner.optimization.domain import Interval
+from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.solar.calculation.model import SolarInverter
 from tests.app.ev.support.solver import START, problem, solve, work
 
 
@@ -135,3 +138,98 @@ def test_original_snapshot_preserves_optional_peak_policy():
     record = enabled.record()["problem"]
     assert record["monthly_peak"]["measured_kw"] == 5.8
     assert restore_problem(record) == enabled.problem
+
+
+@pytest.mark.parametrize("with_peak", [False, True])
+def test_native_48h_plan_serves_fixed_ev_with_stationary_battery(with_peak, monkeypatch):
+    """Keep 48 hours of physical dispatch and meet EV service in both solver paths."""
+    from open_energy_planner.optimization.adapters.highs import monthly_peak as peak_solver
+
+    budgets = []
+    set_time_budget = peak_solver.set_time_budget
+
+    def track_budget(native, seconds):
+        budgets.append(seconds)
+        return set_time_budget(native, seconds)
+
+    monkeypatch.setattr(peak_solver, "set_time_budget", track_budget)
+    intervals = tuple(
+        Interval(
+            START + timedelta(minutes=15 * index),
+            0.25,
+            (0.32, 0.13, 0.28, 0.17)[index // 24 % 4],
+            0.06,
+            load_kwh=(0.24, 0.39, 0.31)[index % 3],
+        )
+        for index in range(192)
+    )
+    inputs = InstallationProblem(
+        intervals,
+        (SolarInverter("hybrid", 5000, 0.95, True),),
+        (
+            BatteryState(
+                "home", "hybrid", Battery(10, 4, charge_limit_w=4000, discharge_limit_w=4000)
+            ),
+        ),
+        (),
+        16000,
+        11000,
+        monthly_peak=MonthlyPeak(5, "Europe/Amsterdam", START, 4) if with_peak else None,
+    )
+    inputs = refine(inputs, (work(target_soc=95, deadline=START + timedelta(hours=8)),))
+
+    plan = solve(inputs)
+
+    assert len(plan.flows) == len(inputs.intervals)
+    assert sum(step.duration_h for step in inputs.intervals) == pytest.approx(48)
+    assert sum(entry.stored_kwh for flow in plan.flows for entry in flow.ev) == pytest.approx(27)
+    assert any(flow.batteries[0].discharge_kwh > 0 for flow in plan.flows)
+    if with_peak:
+        (seconds,) = budgets
+        assert 0 < seconds <= 2
+        (summary,) = peak_summary(inputs.monthly_peak, inputs.intervals, plan.flows)
+        assert summary["planned_kw"] >= 5
+    else:
+        assert not budgets
+
+
+def test_recorded_monthly_peak_uses_complete_quarters_and_survives_reload(tmp_path):
+    """Retain the highest evidenced quarter while leaving missing quarters unknown."""
+    from types import SimpleNamespace
+
+    from open_energy_planner.installation.model import Installation
+    from open_energy_planner.installation.monthly_peak_history import RecordedMonthlyPeak
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    zone = "Europe/Amsterdam"
+    now = datetime(2026, 11, 1, 0, 5, tzinfo=UTC)
+    settings = Installation("sensor.grid", 17000, 10000, monthly_peak_target_kw=5)
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        documents = SqlDocuments(repository.engine, "installation")
+        catalogue = SimpleNamespace(
+            value={"suggestions": {"settlement": {"imports": ["sensor.import_kwh"]}}}
+        )
+        history = RecordedMonthlyPeak(documents)
+        history.catalogue = catalogue
+        assert history.measured(now, zone) is None
+        request = history.request(settings, now, zone)
+        assert request["end"] - request["start"] == 3600
+        with pytest.raises(ValueError, match="coverage"):
+            history.accept(request, {**request, "quarter_kwh": [1.45]})
+        history.accept(request, {**request, "quarter_kwh": [0.5, None, 1.45, 0]})
+        restored = RecordedMonthlyPeak(documents)
+        restored.catalogue = catalogue
+        assert restored.measured(now, zone) == pytest.approx(5.8)
+        assert restored.request(settings, now, zone) is None
+        assert restored.measured(now + timedelta(days=31), zone) is None
+        assert restored.request(replace(settings, monthly_peak_target_kw=None), now, zone) is None
+        assert (
+            restored.request(
+                replace(settings, monthly_peak_entity="sensor.monthly_peak"), now, zone
+            )
+            is None
+        )
+    finally:
+        repository.close()

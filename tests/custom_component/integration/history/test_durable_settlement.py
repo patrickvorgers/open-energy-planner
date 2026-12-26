@@ -19,6 +19,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.components.recorder.statistics import async_import_statistics
 
+from custom_components.open_energy_planner.monthly_peak import quarter_import
 from custom_components.open_energy_planner.settlement import SettlementBridge
 from open_energy_planner.app import _create_http_application
 from open_energy_planner.demand.calculation.model import EnergyTerm
@@ -39,6 +40,17 @@ from tests.database.support.plan_identity import plan_key
 IMPORT = "sensor.settlement_import"
 DISCHARGE = "sensor.settlement_discharge"
 SITE = SiteLocation(52, 5, "UTC")
+
+
+def test_peak_capture_needs_both_quarter_boundaries_for_every_grid_meter():
+    """Only cumulative Energy sums spanning the same measured quarter can be added."""
+    start = int(START.timestamp())
+    first = {start: {"sum": 10}, start + 900: {"sum": 10.75}}
+    second = {start: {"sum": 20}, start + 900: {"sum": 20.5}}
+    datasets = {IMPORT: first, "sensor.second_import": second}
+    assert quarter_import(datasets, tuple(datasets), start) == 1.25
+    second.pop(start + 900)
+    assert quarter_import(datasets, tuple(datasets), start) is None
 
 
 async def _seed_recorder(hass):

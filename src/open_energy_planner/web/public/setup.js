@@ -1241,7 +1241,7 @@ function efficiencyFraction(percent, original) {
 function monthlyPeakSettings() {
     return {
         monthly_peak_target_kw: $("monthly-peak-target").valueAsNumber,
-        monthly_peak_entity: $("monthly-peak-entity").value.trim() || null,
+        monthly_peak_entity: $("monthly-peak-entity").querySelector("select")?.value || null,
     };
 }
 
@@ -1680,6 +1680,29 @@ function loadIslandModeFields() {
     updateIslandModeFields();
 }
 
+/** Load compatible power sensors with the common optional Home Assistant picker. */
+function loadMonthlyPeakSensor(catalogue) {
+    const field = $("monthly-peak-entity");
+    const value = config.installation?.monthly_peak_entity;
+    field.replaceChildren();
+    const matches = entity => matchesSensor(entity, "power", value);
+    const entities = catalogue.data.entities || [];
+    const load = () => fetchSourceChoice(
+        sourceChoiceApi, "monthly_peak", AbortSignal.timeout(SOURCE_WAIT_MS),
+        async (choices, signal) => {
+            signal.throwIfAborted();
+            return Array.from(new Map([...entities, ...choices.entities].map(entity => [entity.entity_id, entity])).values());
+        },
+    );
+    installationSensorField(field, {
+        title: translate("Monthly peak sensor"), key: "monthly_peak_entity", kind: "power",
+        value, entities, matches, allowNone: true, noneLabel: translate("Calculate from grid import"),
+        helpId: "monthly-peak-sensor-help",
+        help: translate("Optional. Use a power sensor that reports the highest quarter-hour import and resets each month."),
+        load,
+    });
+}
+
 /** Apply confirmed connection and household values to the editor. */
 function loadConnectionFields(catalogue, hints) {
     loadGridSensorFields(hints);
@@ -1692,7 +1715,7 @@ function loadConnectionFields(catalogue, hints) {
         : "";
     $("connection-fuse").value = config.installation?.fuse_a ?? "";
     $("monthly-peak-target").value = config.installation?.monthly_peak_target_kw ?? "";
-    $("monthly-peak-entity").value = config.installation?.monthly_peak_entity ?? "";
+    loadMonthlyPeakSensor(catalogue);
     updateInverterPhaseOptions();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000

@@ -43,6 +43,21 @@ def _defer_history_request(document, live, usable):
     return document
 
 
+def monthly_peak_offer(installation, live, now, ha_requests):
+    """Offer optional grid history only between planning rounds."""
+    if not ha_requests:
+        return {}
+    if (
+        not (live and live.report and live.report.location)
+        or live.background_work.planning.is_set()
+    ):
+        return {"monthly_peak_history_pending": False}
+    offer = installation.monthly_peak.recorded.request(
+        installation.current, now, live.report.location.timezone
+    )
+    return {"monthly_peak_request": offer, "monthly_peak_history_pending": bool(offer)}
+
+
 def device_catalogue(installation, solar, setup, installation_basis, synthetic_batteries, live):
     """Resolve configuration, Energy membership and synthetic capabilities consistently."""
     devices = installation_catalogue(installation, solar, live.current_snapshot if live else None)
@@ -247,6 +262,7 @@ def create_snapshot_handler(
                 "release": RELEASE,
                 **({"background_paused": True} if background_paused else {}),
                 "settlement_request": settlement_offer,
+                **monthly_peak_offer(installation, live, now, ha_requests),
                 "settlement_history_pending": settlement_pending,
                 "savings_status": {
                     "issue": savings_runtime.issue,

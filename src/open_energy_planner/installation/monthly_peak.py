@@ -9,7 +9,11 @@ from zoneinfo import ZoneInfo
 
 _LOGGER = logging.getLogger(__name__)
 
-QUARTER_SECONDS = 900
+from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_HOUR, SECONDS_PER_MINUTE
+from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
+
+QUARTER_SECONDS = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
+QUARTER_HOURS = FINE_INTERVAL_MINUTES / MINUTES_PER_HOUR
 PEAK_TOLERANCE_KW = 0.001
 
 
@@ -59,7 +63,7 @@ def quarters(intervals, timezone):
         start = int(stamp // QUARTER_SECONDS) * QUARTER_SECONDS
         hours = interval.duration_h
         # A quarter boundary is always present in the planning grid.
-        if stamp + hours * 3600 > start + QUARTER_SECONDS + 0.00001:
+        if stamp + hours * SECONDS_PER_HOUR > start + QUARTER_SECONDS + 0.00001:
             raise ValueError("A monthly peak requires quarter-aligned planning")
         buckets[start].append((index, hours))
     for start, fragments in buckets.items():
@@ -75,22 +79,27 @@ def peak_summary(policy, intervals, flows):
         selected = [flows[index] for index, _ in fragments]
         planned = sum(flow.grid_import for flow in selected) / hours
         previous = peaks.get(month)
+        limit = policy.effective_target(month)
+        at = instant.isoformat()
+        changes = [[at, limit]] if previous is None else previous["limit_changes"]
+        if planned > changes[-1][1] + PEAK_TOLERANCE_KW:
+            changes.append([at, planned])
         if previous is not None and previous["planned_kw"] >= planned:
             continue
         ev_sessions = sorted(
             {ev.session_id for flow in selected for ev in flow.ev if ev.ac_kwh > 0}
         )
-        limit = policy.effective_target(month)
         peaks[month] = {
             "month": month,
             "target_kw": policy.target_kw,
             "measured_kw": policy.measurement(month),
             "effective_kw": limit,
             "planned_kw": planned,
-            "planned_at": instant.isoformat(),
+            "planned_at": at,
             "exceeds_target": planned > limit + PEAK_TOLERANCE_KW,
             "ev_sessions": ev_sessions,
-            "partial_quarter": hours < 0.25 - 1e-8,
+            "partial_quarter": hours < QUARTER_HOURS - 1e-8,
+            "limit_changes": changes,
         }
     return list(peaks.values())
 
@@ -102,7 +111,10 @@ class MonthlyPeakEvidence:
 
     def __init__(self, documents):
         """Read optional previous evidence without assuming any missing value is zero."""
+        from .monthly_peak_history import RecordedMonthlyPeak
+
         self.documents = documents
+        self.recorded = RecordedMonthlyPeak(documents)
         self.saved = {}
         try:
             if documents.exists(self._DOCUMENT):
@@ -170,4 +182,6 @@ class MonthlyPeakEvidence:
             ),
             default=None,
         )
+        if settings.monthly_peak_entity is None:
+            measured = self.recorded.measured(now, timezone)
         return MonthlyPeak(settings.monthly_peak_target_kw, timezone, now, measured)

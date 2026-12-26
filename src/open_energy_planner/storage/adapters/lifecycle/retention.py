@@ -152,11 +152,11 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
     """Evaluate one chronological page against the plans that survive each decision."""
     if not rows:
         return []
-    active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
+    active, warning = _protected_plan_references(connection)
     candidates = [
         (_bucket_stamps(row["generated_at"], now, timezone), row)
         for row in rows
-        if row["plan_id"] not in active
+        if row["plan_id"] != active and row["external_id"] != warning
     ]
     identities = [row["plan_id"] for _, row in candidates]
     unmapped_by_plan = _unmapped_historical_activations(connection, identities)
@@ -179,6 +179,16 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
             survivors.append(generated)
     _verify_historical_contexts(connection, examined)
     return deleted
+
+
+def _protected_plan_references(connection):
+    """Keep the original plan of an unacknowledged peak warning available."""
+    row = connection.execute(select(STATE.c.plan_id, STATE.c.encoding, STATE.c.payload)).first()
+    if row is None:
+        return None, None
+    state = json.loads(unpack_binary_payload(row.encoding, row.payload))
+    warning = state.get("monthly_peak_notice") or {}
+    return row.plan_id, warning.get("plan_id")
 
 
 def _bucket_stamps(generated_at, now, timezone):

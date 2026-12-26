@@ -439,6 +439,7 @@ readers and populated on a subsequent explicit save.
 | Active and versioned EV charge point settings | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. Omission leaves the charge under the aggregate limit alone. On a one-phase connection known chargers are modelled on L1. |
 | `installation/grid-phase-settings-seen.json` | JSON scalar | `false` keeps a legacy installation's notice pending after a settings save. `true` acknowledges it across browsers and restarts. An unreadable marker keeps the notice pending without blocking installation startup. Acknowledgement does not change the active installation revision. |
 | `installation/measured-monthly-peak.json` | JSON object | Latest verified maximum import in kW, tied to the sensor identifier, installation timezone and local calendar month. Replaced only when a new month, sensor, timezone or higher reading is observed. |
+| `installation/recorded-monthly-peak.json` | JSON object | Latest validated Recorder quarter import maximum in kW, exact Energy grid import membership, installation timezone, billing month and scanned UTC cursor. No raw slices are retained. Empty quarters are missing evidence. |
 | Original plan input snapshot | `problem.connection_phases` and device `phase` | Immutable phase assumptions used by the published calculation. Older snapshots omit these fields. |
 
 The version 1 baseline stores numeric archive references. The version 2 converter

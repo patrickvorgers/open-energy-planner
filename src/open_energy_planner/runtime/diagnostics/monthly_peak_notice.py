@@ -7,6 +7,7 @@ from aiohttp import web
 from open_energy_planner.notifications.model import NoticeText, Notification
 
 MAX_SEEN_PEAKS = 8
+PEAK_WARNING_REPEAT_INCREMENT_KW = 0.1
 
 
 def next_peak_notice(pending, seen, plan):
@@ -27,7 +28,7 @@ def _already_seen(previous, row):
     """Suppress minor replans of the same billing month and target."""
     return (previous["month"], previous["target_kw"]) == (row["month"], row["target_kw"]) and row[
         "planned_kw"
-    ] < previous["planned_kw"] + 0.1
+    ] < previous["planned_kw"] + PEAK_WARNING_REPEAT_INCREMENT_KW
 
 
 def remember_seen(seen, row):

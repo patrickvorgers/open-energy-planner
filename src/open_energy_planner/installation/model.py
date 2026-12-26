@@ -257,7 +257,7 @@ class Installation:
     def _validate_monthly_peak_settings(self):
         """Validate the optional tariff goal and its live meter binding."""
         if self.monthly_peak_target_kw is not None:
-            number(self.monthly_peak_target_kw, 2.5, MAX_DEVICE_POWER_W / 1000)
+            number(self.monthly_peak_target_kw, 0.001, MAX_DEVICE_POWER_W / 1000)
             object.__setattr__(self, "monthly_peak_target_kw", float(self.monthly_peak_target_kw))
         if self.monthly_peak_entity is not None and not _is_sensor_entity(self.monthly_peak_entity):
             raise ValueError("Monthly peak requires a power sensor")
