@@ -9,6 +9,7 @@ set -euo pipefail
 REPO="patrickvorgers/open-energy-planner"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export GITHUB_TOKEN
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTAINER_PATH="/app"
 CONTAINER="${CONTAINER:-}"
 INTEGRATION_DIR="/config/custom_components/open_energy_planner"
@@ -27,8 +28,9 @@ BUNDLE="$TMP_DIR/ha-app-repository.tar.gz"
 INTEGRATION_ZIP="$TMP_DIR/open_energy_planner.zip"
 STAGING="$TMP_DIR/staging"
 ART_JSON="$TMP_DIR/artifacts.json"
-RUNS_JSON="$TMP_DIR/runs.json"
 CHECKSUMS="$TMP_DIR/SHA256SUMS"
+ART_ID=""
+BUNDLE_BUILD=""
 
 # Always get the latest release tag for the version number.
 # This is an operator requirement: a dev build must show the latest release version.
@@ -42,76 +44,43 @@ if [ -n "$GITHUB_TOKEN" ]; then
   API="https://api.github.com/repos/${REPO}"
   AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
   if [ -z "${RUN_ID:-}" ]; then
-    echo "Looking up latest successful Checks run with installation-bundle-amd64..."
-    RUN_ID=$(python3 - "$RUNS_JSON" <<'PY'
-import json, os, sys, urllib.request
-
-TOKEN = os.environ.get("GITHUB_TOKEN", "")
-REPO = "patrickvorgers/open-energy-planner"
-HEADERS = {"Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json"}
-
-
-def get(url):
-    request = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(request) as response:
-        return json.load(response)
-
-
-page = 1
-while True:
-    runs = get(
-        f"https://api.github.com/repos/{REPO}/actions/workflows/checks.yaml/runs"
-        f"?branch=main&status=success&per_page=30&page={page}"
-    )
-    rows = runs.get("workflow_runs", [])
-    for run in rows:
-        run_id = run["id"]
-        try:
-            artifacts = get(
-                f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/artifacts"
-                "?per_page=100"
-            )
-        except Exception:
-            continue
-        if any(
-            artifact.get("name") == "installation-bundle-amd64"
-            for artifact in artifacts.get("artifacts", [])
-        ):
-            print(run_id)
-            sys.exit(0)
-    if len(rows) < 30:
-        break
-    page += 1
-PY
-) || true
-    if [ -z "$RUN_ID" ]; then
-      echo "No successful run with installation-bundle-amd64 found."
+    echo "Looking up latest tested Checks bundle for the current main tree..."
+    if ! SELECTION=$(python3 "$TOOLS_DIR/select_deploy_bundle.py"); then
+      exit 1
+    fi
+    read -r RUN_ID ART_ID BUNDLE_BUILD <<<"$SELECTION"
+    if [[ ! "$RUN_ID" =~ ^[1-9][0-9]*$ ||
+          ! "$ART_ID" =~ ^[1-9][0-9]*$ ||
+          ! "$BUNDLE_BUILD" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ]]; then
+      echo "Checks bundle selection returned incomplete evidence."
       exit 1
     fi
   fi
   echo "Dev mode: run $RUN_ID"
 
-  curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
-       "${API}/actions/runs/${RUN_ID}/artifacts?per_page=100" -o "$ART_JSON"
+  if [ -z "${ART_ID:-}" ]; then
+    curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
+         "${API}/actions/runs/${RUN_ID}/artifacts?per_page=100" -o "$ART_JSON"
 
-  ART_ID=$(python3 - "$ART_JSON" <<'PY'
+    ART_ID=$(python3 - "$ART_JSON" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 for artifact in data.get("artifacts", []):
-    if artifact.get("name") == "installation-bundle-amd64":
+    if artifact.get("name") == "installation-bundle-amd64" and artifact.get("expired") is False:
         print(artifact["id"])
         break
 PY
 )
-  if [ -z "$ART_ID" ]; then
-    echo "Artifact installation-bundle-amd64 not found. Available artifacts:"
-    python3 - "$ART_JSON" <<'PY' || true
+    if [ -z "$ART_ID" ]; then
+      echo "Unexpired artifact installation-bundle-amd64 not found. Available artifacts:"
+      python3 - "$ART_JSON" <<'PY' || true
 import json, sys
 data = json.load(open(sys.argv[1]))
 for artifact in data.get("artifacts", []):
     print(" -", artifact.get("name"))
 PY
-    exit 1
+      exit 1
+    fi
   fi
   echo "Artifact id: $ART_ID"
 
@@ -174,6 +143,10 @@ set_version "$SRC_DIR"
 
 NEW_BUILD=$(grep -rho '"build"[[:space:]]*:[[:space:]]*"[^"]*"' "$SRC_DIR" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
 echo "New build: ${NEW_BUILD:-unknown}"
+if [ -n "$BUNDLE_BUILD" ] && [ "$NEW_BUILD" != "$BUNDLE_BUILD" ]; then
+  echo "Verification failed: bundle build '${NEW_BUILD:-unknown}' does not match selected Checks build '$BUNDLE_BUILD'."
+  exit 1
+fi
 
 # Prepare the integration in the private temp directory before touching the host.
 # open_energy_planner.zip holds manifest.json, build-info.json and the component files at its root.

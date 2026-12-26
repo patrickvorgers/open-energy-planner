@@ -18,6 +18,9 @@
 !custom_components/**
 !tests/
 !tests/**
+!tools/
+tools/*
+!tools/select_deploy_bundle.py
 !test_environment/
 !test_environment/**
 !script/
