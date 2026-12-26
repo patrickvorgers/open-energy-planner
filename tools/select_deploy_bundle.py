@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import urllib.request
+from collections import defaultdict
 from datetime import UTC, datetime
 
 REPOSITORY = "patrickvorgers/open-energy-planner"
@@ -15,6 +16,7 @@ BUNDLE_STEPS = (
     "Build matched private installation bundle",
     "Preserve matched installation artifacts",
 )
+SUCCESSFUL_STEP = ("completed", "success")
 TREE_STEP_PREFIXES = ("Full CI source tree: ", "Selected CI source tree: ")
 TREE_STEP_PATTERN = re.compile(r"^(?:Full|Selected) CI source tree: ([0-9a-f]{40})(?: \([^)]+\))?$")
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -137,31 +139,31 @@ def _quality_job(get, run_id, attempt, head_sha):
     return job
 
 
-def _tested_tree(quality_job, run_id):
-    """Return the tested tree recorded by the successful quality job."""
+def _step_outcomes(quality_job, run_id):
+    """Group each named quality step by its recorded status and conclusion."""
     steps = quality_job.get("steps")
     if not isinstance(steps, list):
         raise BundleSelectionError(f"Run {run_id} has no quality step evidence.")
-    for name in BUNDLE_STEPS:
-        matches = [step for step in steps if isinstance(step, dict) and step.get("name") == name]
-        if (
-            len(matches) != 1
-            or matches[0].get("status") != "completed"
-            or matches[0].get("conclusion") != "success"
-        ):
-            raise BundleSelectionError(f"Run {run_id} did not complete installation packaging.")
+    outcomes = defaultdict(list)
+    for step in steps:
+        if isinstance(step, dict) and isinstance(step.get("name"), str):
+            outcomes[step["name"]].append((step.get("status"), step.get("conclusion")))
+    return outcomes
+
+
+def _tested_tree(quality_job, run_id):
+    """Return the one successful tested-tree marker after verifying packaging."""
+    outcomes = _step_outcomes(quality_job, run_id)
+    if any(outcomes.get(name) != [SUCCESSFUL_STEP] for name in BUNDLE_STEPS):
+        raise BundleSelectionError(f"Run {run_id} did not complete installation packaging.")
     tree_steps = [
-        step
-        for step in steps
-        if isinstance(step, dict)
-        and isinstance(step.get("name"), str)
-        and step["name"].startswith(TREE_STEP_PREFIXES)
-        and step.get("status") == "completed"
-        and step.get("conclusion") == "success"
+        name
+        for name, statuses in outcomes.items()
+        if name.startswith(TREE_STEP_PREFIXES) and SUCCESSFUL_STEP in statuses
     ]
-    if len(tree_steps) != 1:
+    if len(tree_steps) != 1 or outcomes[tree_steps[0]].count(SUCCESSFUL_STEP) != 1:
         raise BundleSelectionError(f"Run {run_id} has missing or ambiguous tested tree evidence.")
-    match = TREE_STEP_PATTERN.fullmatch(tree_steps[0]["name"])
+    match = TREE_STEP_PATTERN.fullmatch(tree_steps[0])
     if match is None:
         raise BundleSelectionError(f"Run {run_id} has invalid tested tree evidence.")
     return match.group(1)
@@ -179,21 +181,22 @@ def _bundle_artifacts(document):
     ]
 
 
+def _artifact_run(artifact):
+    """Extract the run identity that GitHub attached to the artifact."""
+    workflow_run = artifact.get("workflow_run")
+    if not isinstance(workflow_run, dict):
+        raise BundleSelectionError("Bundle artifact is missing its Checks run identity.")
+    return workflow_run.get("id"), workflow_run.get("head_sha")
+
+
 def _artifact_for_job(bundle_artifacts, run_id, head_sha, quality_job):
     """Return the unique bundle artifact created by this successful quality job attempt."""
-    if not bundle_artifacts:
-        return None
     job_started = _timestamp(quality_job.get("started_at"), "quality job start")
     job_completed = _timestamp(quality_job.get("completed_at"), "quality job completion")
     matched = []
     for artifact in bundle_artifacts:
         artifact_id = _positive_int(artifact.get("id"), "bundle artifact id")
-        workflow_run = artifact.get("workflow_run")
-        if (
-            not isinstance(workflow_run, dict)
-            or workflow_run.get("id") != run_id
-            or workflow_run.get("head_sha") != head_sha
-        ):
+        if _artifact_run(artifact) != (run_id, head_sha):
             raise BundleSelectionError("Bundle artifact is not bound to the selected Checks run.")
         created = _timestamp(artifact.get("created_at"), "bundle artifact creation")
         if job_started <= created <= job_completed:
