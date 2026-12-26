@@ -26,7 +26,7 @@ from .schema import (
     STATE,
     VALUES,
 )
-from .sqlalchemy import MAX_RECORD_DEPTH, digest
+from .sqlalchemy import MAX_RECORD_DEPTH, STATE_KEY, digest
 
 ALL_PLANS_HOURS = 24
 QUARTER_PLANS_DAYS = 3
@@ -183,7 +183,9 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
 
 def _protected_plan_references(connection):
     """Keep the original plan of an unacknowledged peak warning available."""
-    row = connection.execute(select(STATE.c.plan_id, STATE.c.encoding, STATE.c.payload)).first()
+    row = connection.execute(
+        select(STATE.c.plan_id, STATE.c.encoding, STATE.c.payload).where(STATE.c.id == STATE_KEY)
+    ).first()
     if row is None:
         return None, None
     state = json.loads(unpack_binary_payload(row.encoding, row.payload))
