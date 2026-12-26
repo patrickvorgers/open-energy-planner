@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -67,6 +68,7 @@ HOP_HEADERS = frozenset(
         "upgrade",
     }
 )
+SESSION_REVOCATIONS_FILE = "browser-session-revocations.json"
 ACTIVE_PHASES = frozenset(
     {
         MigrationPhase.PREPARING,
@@ -76,6 +78,26 @@ ACTIVE_PHASES = frozenset(
         MigrationPhase.RESTARTING,
     }
 )
+
+
+def _load_session_revocations(root):
+    """Load only future signed-session revocations from the private app state file."""
+    now = int(time.time())
+    try:
+        document = read_private(root, SESSION_REVOCATIONS_FILE)
+    except (OSError, ValueError, TypeError):
+        return {}
+    entries = document.get("revocations") if isinstance(document, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        session_id: expiry
+        for session_id, expiry in entries.items()
+        if isinstance(session_id, str)
+        and len(session_id) == 32
+        and type(expiry) is int
+        and expiry > now
+    }
 
 
 def _log_migration_phase(phase):
@@ -137,7 +159,20 @@ class MaintenanceHost:
         self.schema_progress = None
         self.boot_task = None
         self.schema_started = asyncio.Event()
-        self.session_revocations = {}
+        self.session_revocations = _load_session_revocations(self.root)
+
+    def save_session_revocations(self):
+        """Persist active trusted-session revocations atomically before sign-out completes."""
+        now = int(time.time())
+        for session_id in [
+            session_id for session_id, expiry in self.session_revocations.items() if expiry <= now
+        ]:
+            del self.session_revocations[session_id]
+        write_private(
+            self.root,
+            SESSION_REVOCATIONS_FILE,
+            {"revocations": self.session_revocations},
+        )
 
     def record(self, **changes):
         """Replace private recovery evidence before crossing any externally meaningful boundary."""
@@ -665,9 +700,8 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     """Compose stable maintenance routing around the existing app without another service dependency."""
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
         raise ValueError("A local API token of at least 24 characters is required")
-    revoked = {}
     host = MaintenanceHost(directory, token, factory, options)
-    host.session_revocations = revoked
+    revoked = host.session_revocations
 
     def maintenance_authorized(request):
         """Accept HA ingress, the administration token or a same-origin browser session."""
@@ -784,7 +818,13 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def sign_out(request):
         """Clear a browser session without depending on the paused runtime."""
-        return sign_out_response(request, expected_host=request.host, token=token, revoked=revoked)
+        return sign_out_response(
+            request,
+            expected_host=request.host,
+            token=token,
+            revoked=revoked,
+            save_revocations=host.save_session_revocations,
+        )
 
     app.router.add_post("/setup/sign-out", sign_out)
 

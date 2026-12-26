@@ -219,7 +219,9 @@ def clear_session_cookie(response, request):
     )
 
 
-def sign_out_response(request, *, expected_host=None, token=None, revoked=None):
+def sign_out_response(
+    request, *, expected_host=None, token=None, revoked=None, save_revocations=None
+):
     """Clear the browser cookie after a same-origin POST and return to standalone access."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
@@ -230,6 +232,8 @@ def sign_out_response(request, *, expected_host=None, token=None, revoked=None):
         )
         if identity is not None:
             revoked[identity[0]] = identity[1]
+            if save_revocations is not None:
+                save_revocations()
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)
@@ -238,7 +242,6 @@ def sign_out_response(request, *, expected_host=None, token=None, revoked=None):
 
 def register(app, catalogue, token):
     """Register public session metadata and standalone browser sign-out."""
-    revoked = app.get("session_revocations")
 
     async def session(request):
         """Return unauthenticated GET setup metadata without returning a token.
@@ -256,6 +259,7 @@ def register(app, catalogue, token):
         """
         from open_energy_planner.ingress import prefix
 
+        revoked = request.app["session_revocations"]
         build_status = request.app[BUILD_STATUS]()
         build_status = {
             field: build_status[field]
@@ -277,7 +281,7 @@ def register(app, catalogue, token):
 
     async def sign_out(request):
         """Clear a standalone browser session through a same-origin POST."""
-        return sign_out_response(request, token=token, revoked=revoked)
+        return sign_out_response(request, token=token, revoked=request.app["session_revocations"])
 
     app.router.add_get("/setup/session", session)
     app.router.add_post("/setup/sign-out", sign_out)

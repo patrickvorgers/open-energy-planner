@@ -135,7 +135,11 @@ export class SaveBar {
             if (!accepted) return;
             if (this.busy || JSON.stringify(this.read()) !== draft) { this.update(message("Settings changed while confirmation was open. Review your changes before leaving.")); return; }
             this.allowUnload = true;
-            try { if (navigate() === false) this.allowUnload = false; }
+            try {
+                const result = navigate();
+                if (result === false) this.allowUnload = false;
+                else if (result && typeof result.then === "function") await result;
+            }
             catch (error) { this.allowUnload = false; throw error; }
             finally { setTimeout(() => { this.allowUnload = false; }, 0); }
         } finally { this.navigationPending = false; }

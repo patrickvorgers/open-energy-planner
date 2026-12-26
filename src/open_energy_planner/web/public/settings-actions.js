@@ -3,6 +3,10 @@ import {guardNavigation} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
+const BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS = 250;
+const SESSION_REFRESH_DELAY_MILLISECONDS = 400;
+const SESSION_REFRESH_RETRY_MILLISECONDS = 1600;
+const VERSION_REFRESH_INTERVAL_MILLISECONDS = 15000;
 const BROWSER_SESSION_HEADER = "X-OEP-Browser-Session";
 const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
 const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
@@ -22,7 +26,7 @@ function browserAllowsTrust() {
 /** Bind the next same-origin Bearer login request to its browser-session and trust decision. */
 function requestBrowserSession(trusted) {
     pendingBrowserLogin = {trusted};
-    setTimeout(() => { pendingBrowserLogin = undefined; }, 250);
+    setTimeout(() => { pendingBrowserLogin = undefined; }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
 }
 
 /** Add browser-session and trust headers only to the token form's initial Bearer request. */
@@ -261,16 +265,15 @@ export function bindSettingsActions() {
     document.addEventListener("submit", captureConnection, true);
     const versionStatus = document.getElementById("integration-version-status");
     const integrationDetail = document.getElementById("integration-version-detail");
-    const versionRefreshMilliseconds = 15000;
     let versionRefreshTimer;
     let versionRefreshRunning = false;
     /** Refresh session state promptly after a token form starts a standalone connection. */
     function scheduleSessionRefresh() {
         clearTimeout(versionRefreshTimer);
-        versionRefreshTimer = setTimeout(refreshVersion, 400);
+        versionRefreshTimer = setTimeout(refreshVersion, SESSION_REFRESH_DELAY_MILLISECONDS);
         setTimeout(() => {
             if (document.getElementById("session-sign-out")?.hidden) refreshVersion();
-        }, 1600);
+        }, SESSION_REFRESH_RETRY_MILLISECONDS);
     }
     /** Show only a current version/build mismatch, clearing stale warnings after a failed read. */
     async function refreshVersion() {
@@ -291,7 +294,7 @@ export function bindSettingsActions() {
             hideIntegrationVersion(versionStatus, integrationDetail);
         } finally {
             versionRefreshRunning = false;
-            versionRefreshTimer = setTimeout(refreshVersion, versionRefreshMilliseconds);
+            versionRefreshTimer = setTimeout(refreshVersion, VERSION_REFRESH_INTERVAL_MILLISECONDS);
         }
     }
     refreshVersion();

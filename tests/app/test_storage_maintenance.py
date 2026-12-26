@@ -198,6 +198,24 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False
             assert (await client.get("/v1/storage/migration")).status == 401
 
+            app[MAINTENANCE].accepting = True
+            runtime_session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await runtime_session.json())["authenticated"] is False
+
+        restarted = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(restarted)) as client:
+            session = await client.get(
+                "/setup/session", headers={"Cookie": f"oep_session={cookie.value}"}
+            )
+            assert (await session.json())["authenticated"] is False
+            assert (
+                await client.get(
+                    "/v1/storage/migration", headers={"Cookie": f"oep_session={cookie.value}"}
+                )
+            ).status == 401
+
         async with TestClient(
             TestServer(
                 create_managed_app(
@@ -219,6 +237,82 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             insecure = response.cookies["oep_session"]
             assert "." not in insecure.value
             assert not insecure.get("max-age")
+
+    asyncio.run(scenario())
+
+
+def test_in_flight_migration_check_cannot_restore_signed_out_browser(tmp_path, monkeypatch):
+    """A held maintenance response cannot renew a trusted cookie after the same browser signs out."""
+    from open_energy_planner.runtime import maintenance
+
+    async def scenario():
+        """Hold the migration probe, sign out, then release the late response."""
+        started, release = asyncio.Event(), asyncio.Event()
+        normal_complete_write = maintenance.complete_write
+
+        async def held_complete_write(save, *args):
+            """Pause the probe at the shared write boundary until sign-out has completed."""
+            started.set()
+            await release.wait()
+            await asyncio.to_thread(save, *args)
+
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            login = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert login.status == 200
+            trusted = login.cookies["oep_session"].value
+            origin = str(client.make_url("/")).rstrip("/")
+            monkeypatch.setattr(maintenance, "complete_write", held_complete_write)
+            monkeypatch.setattr(
+                maintenance,
+                "check_destination",
+                lambda *_args: {"source": "SQLite", "destination": "PostgreSQL"},
+            )
+            pending = asyncio.create_task(
+                client.post(
+                    "/v1/storage/migration/check",
+                    headers={"Origin": origin},
+                    json={"url": SECRET_URL},
+                )
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                monkeypatch.setattr(maintenance, "complete_write", normal_complete_write)
+                signed_out = await asyncio.wait_for(
+                    client.post(
+                        "/setup/sign-out",
+                        headers={"Origin": origin},
+                        allow_redirects=False,
+                    ),
+                    10,
+                )
+                assert signed_out.status == 303
+                release.set()
+                late = await asyncio.wait_for(pending, 10)
+                assert late.status == 200
+                assert "oep_session" not in late.cookies
+                replay = await client.get(
+                    "/setup/session", headers={"Cookie": f"oep_session={trusted}"}
+                )
+                assert (await replay.json())["authenticated"] is False
+                assert (
+                    await client.get(
+                        "/v1/storage/migration", headers={"Cookie": f"oep_session={trusted}"}
+                    )
+                ).status == 401
+            finally:
+                release.set()
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
 
     asyncio.run(scenario())
 
