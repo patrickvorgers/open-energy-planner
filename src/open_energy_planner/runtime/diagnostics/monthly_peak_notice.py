@@ -12,15 +12,17 @@ def next_peak_notice(previous, rows):
     for row in rows:
         if not row["exceeds_target"]:
             continue
-        if (
-            previous
-            and previous["month"] == row["month"]
-            and previous["target_kw"] == row["target_kw"]
-            and row["planned_kw"] < previous["planned_kw"] + 0.1
-        ):
+        if previous and _already_seen(previous, row):
             continue
         return {**row, "seen": False}
     return previous
+
+
+def _already_seen(previous, row):
+    """Suppress minor replans of the same billing month and target."""
+    return (previous["month"], previous["target_kw"]) == (row["month"], row["target_kw"]) and row[
+        "planned_kw"
+    ] < previous["planned_kw"] + 0.1
 
 
 def notice_key(row):

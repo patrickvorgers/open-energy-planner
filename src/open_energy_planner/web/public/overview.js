@@ -2117,23 +2117,23 @@ function renderMonthlyPeaks(rows) {
             [message("Planned peak"), kw(row.planned_kw)],
         ].map(([label, value]) => label + ": " + value).join(" | ");
         section.append(summary);
-        if (row.effective_kw > row.target_kw) {
-            const explanation = document.createElement("p");
-            explanation.textContent = message("This month already has a higher measured peak. Planning can use that headroom.");
-            section.append(explanation);
-        }
-        if (row.partial_quarter) {
-            const explanation = document.createElement("p");
-            explanation.textContent = message("The planned peak for the current quarter uses its remaining time.");
-            section.append(explanation);
-        }
-        if (row.exceeds_target) {
-            const explanation = document.createElement("p");
-            explanation.textContent = message(row.ev_sessions.length
-                ? "The planned peak exceeds the limit while EV charging is scheduled. Review the departure time and charge target."
-                : "The planned peak exceeds the limit after meeting device needs and connection limits.");
-            section.append(explanation);
-        }
+        appendMonthlyPeakExplanation(section, row);
+    }
+}
+
+/** Show only the implications relevant to the selected billing month. */
+function appendMonthlyPeakExplanation(section, row) {
+    const explanations = [
+        [row.effective_kw > row.target_kw, "This month already has a higher measured peak. Planning can use that headroom."],
+        [row.partial_quarter, "The planned peak for the current quarter uses its remaining time."],
+        [row.exceeds_target && row.ev_sessions.length, "The planned peak exceeds the limit while EV charging is scheduled. Review the departure time and charge target."],
+        [row.exceeds_target && !row.ev_sessions.length, "The planned peak exceeds the limit after meeting device needs and connection limits."],
+    ];
+    for (const [visible, text] of explanations) {
+        if (!visible) continue;
+        const explanation = document.createElement("p");
+        explanation.textContent = message(text);
+        section.append(explanation);
     }
 }
 

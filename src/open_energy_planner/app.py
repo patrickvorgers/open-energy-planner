@@ -486,6 +486,7 @@ def _restore_live_configuration(live, installation, repository):
 
 def _register_archive_lifecycle(app, repository, lock, save_state):
     """Register the durability worker before any task that uses the archive."""
+    register_peak_notice(app, app[NOTIFICATIONS], repository, lock, save_state)
 
     async def archive_lifecycle(_app):
         """Flush background revocations and close last, after planning/source writers have drained."""
@@ -1611,7 +1612,6 @@ def create_app(
     app = _create_http_application(token, repository, lock, save_state)
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
-    register_peak_notice(app, notification_center, repository, lock, save_state)
     _register_ingress(app, ingress_peer, solve_capture)
 
     _register_archive_lifecycle(app, repository, lock, save_state)

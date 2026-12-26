@@ -1,10 +1,13 @@
 """Track the measured baseline and forecast quarter peaks in the installation calendar."""
 
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
 from zoneinfo import ZoneInfo
+
+_LOGGER = logging.getLogger(__name__)
 
 QUARTER_SECONDS = 900
 PEAK_TOLERANCE_KW = 0.001
@@ -107,7 +110,7 @@ class MonthlyPeakEvidence:
                 if isinstance(saved, dict):
                     self.saved = saved
         except (ValueError, KeyError, TypeError, OSError):
-            pass
+            _LOGGER.warning("Saved monthly peak evidence is unavailable. Waiting for the meter.")
 
     @staticmethod
     def _identity(settings, instant, timezone):

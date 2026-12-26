@@ -111,6 +111,20 @@ def document(settings):
     return {**settings.record(), "version": settings.version} if settings else None
 
 
+def _monthly_peak_sources(settings):
+    """Register one optional power source for the enabled monthly goal."""
+    if settings.monthly_peak_target_kw is None or not settings.monthly_peak_entity:
+        return ()
+    return (
+        {
+            "key": "grid.monthly_peak",
+            "entity_id": settings.monthly_peak_entity,
+            "quantity": "power",
+            "required": False,
+        },
+    )
+
+
 def sources(settings):
     """Derive the required sensor roles once from physical configuration. Absent batteries require no SoC."""
     bindings = [
@@ -151,15 +165,7 @@ def sources(settings):
                 "multiplier": -1 if settings.island_mode_inverted else 1,
             }
         )
-    if settings.monthly_peak_target_kw is not None and settings.monthly_peak_entity:
-        bindings.append(
-            {
-                "key": "grid.monthly_peak",
-                "entity_id": settings.monthly_peak_entity,
-                "quantity": "power",
-                "required": False,
-            }
-        )
+    bindings.extend(_monthly_peak_sources(settings))
     for battery in settings.batteries:
         bindings.extend(
             [

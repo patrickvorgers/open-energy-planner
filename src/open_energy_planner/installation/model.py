@@ -242,11 +242,7 @@ class Installation:
             raise ValueError("Grid power sensor required")
         self._validate_island_settings()
         self._validate_phase_settings()
-        if self.monthly_peak_target_kw is not None:
-            number(self.monthly_peak_target_kw, 2.5, MAX_DEVICE_POWER_W / 1000)
-            object.__setattr__(self, "monthly_peak_target_kw", float(self.monthly_peak_target_kw))
-        if self.monthly_peak_entity is not None and not _is_sensor_entity(self.monthly_peak_entity):
-            raise ValueError("Monthly peak requires a power sensor")
+        self._validate_monthly_peak_settings()
         if type(self.grid_power_inverted) is not bool:
             raise TypeError("Grid inversion must be boolean")
         if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
@@ -257,6 +253,14 @@ class Installation:
         ) != len(self.batteries):
             raise ValueError("Duplicate installation identity")
         self._validate_measurement_roles(inverter_ids)
+
+    def _validate_monthly_peak_settings(self):
+        """Validate the optional tariff goal and its live meter binding."""
+        if self.monthly_peak_target_kw is not None:
+            number(self.monthly_peak_target_kw, 2.5, MAX_DEVICE_POWER_W / 1000)
+            object.__setattr__(self, "monthly_peak_target_kw", float(self.monthly_peak_target_kw))
+        if self.monthly_peak_entity is not None and not _is_sensor_entity(self.monthly_peak_entity):
+            raise ValueError("Monthly peak requires a power sensor")
 
     @property
     def effective_connection_phases(self):
