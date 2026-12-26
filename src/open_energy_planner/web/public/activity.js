@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only activity history with installation-local dates and cursor-based live updates. */
@@ -10,6 +11,7 @@ const find = id => document.getElementById(id);
 const activityDay = createPeriodSelector(find("activity-period"), {dayOnly: true, label: "Activity day", onChange: resetHistory});
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 let token = "", rows = new Map(), running = [], scheduled = [], health = [], next, generation = 0, loading = false;
+onBrowserSignOut(() => { token = ""; });
 const pageSize = 25;
 const historyFailure = message("Activity history could not be loaded. Check the connection and try Refresh.");
 let historyProblem = "", loadProblem = "", liveProblem = "", pageIndex = 0, requestedPage = 0, pageCursors = [undefined], pendingUpdates = new Map();

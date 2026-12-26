@@ -74,7 +74,9 @@ token without encryption.
    and enter it privately in your client's credential settings.
 
 For a standalone installation, sign in with the **Installation API token** to
-see the MCP address and manage the separate read token. For example, configure
+see the MCP address and manage the separate read token. Select **Trust this
+browser** only on a personal device. Use the **Sign out** exit icon in the
+sidebar to clear the browser cookie. For example, configure
 Codex Desktop with an environment variable that the app can read:
 
 ```toml

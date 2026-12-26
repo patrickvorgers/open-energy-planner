@@ -1,4 +1,5 @@
 /** Present read-only storage evidence using the shared authenticated app shell. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {bindStorageMigration} from "./storage-migration.js";
@@ -8,6 +9,7 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
 const READ_TIMEOUT_MILLISECONDS = 35000;
 let token = "", busy = false;
+onBrowserSignOut(() => { token = ""; });
 const refreshMigration = bindStorageMigration(() => token, load);
 const refreshHistory = bindStorageHistory(() => token, bytes, showDatabase);
 

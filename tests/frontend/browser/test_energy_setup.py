@@ -14,6 +14,7 @@ from tests.frontend.browser.helpers import (
     finish,
     grid,
     installation_area,
+    open_primary_navigation,
     read_settings,
     sign_in,
     wait_for_product_reads,
@@ -382,6 +383,71 @@ def test_energy_setup_shows_refresh_failure_and_allows_retry(app_page):
     discover(page, url, devices=True)
     expect(panel).to_be_hidden()
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)
+
+
+def test_late_energy_refresh_cannot_hide_sign_in_after_other_tab_logs_out(app_page):
+    """A read already in flight cannot apply a catalogue after the login view was cleared."""
+    page, url = app_page
+    _publish_incomplete_energy(page, url)
+    sign_in(page)
+    refresh = page.get_by_role("button", name="Refresh Home Assistant data")
+    expect(refresh).to_be_visible()
+
+    signer = page.context.new_page()
+    signer.goto(url + "/quality")
+    open_primary_navigation(signer)
+    sign_out = signer.get_by_role("button", name="Sign out", exact=True)
+    expect(sign_out).to_be_visible()
+
+    held = []
+    refresh_url = url + "/v1/setup?refresh=1"
+    page.route(refresh_url, lambda route: held.append(route))
+    page.evaluate("""() => {
+        addEventListener('beforeunload', event => event.preventDefault());
+    }""")
+    with page.expect_request(refresh_url):
+        refresh.click()
+    discover(page, url, devices=True)
+    latest = page.request.get(url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert latest.ok
+
+    with page.expect_event("dialog") as canceled_reload:
+        sign_out.click()
+    assert canceled_reload.value.type == "beforeunload"
+    canceled_reload.value.dismiss()
+    expect(page.locator("#connect")).to_be_visible()
+    with page.expect_response(refresh_url):
+        held[0].fulfill(response=latest)
+    expect(refresh).to_be_enabled()
+    expect(page.locator("#connect")).to_be_visible()
+
+
+def test_reconnect_resumes_pending_catalogue_and_keeps_strategy_draft(app_page):
+    """Reconnect checks for Home Assistant again while preserving an unsaved goal."""
+    page, url = app_page
+    sign_in(page)
+    expect(page.locator("#status")).to_contain_text("Waiting for Home Assistant")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    expect(goal).to_have_value("minimize cost")
+    goal.select_option("minimize consumption")
+
+    signer = page.context.new_page()
+    signer.goto(url + "/quality")
+    open_primary_navigation(signer)
+    sign_out = signer.get_by_role("button", name="Sign out", exact=True)
+    with page.expect_event("dialog") as canceled_reload:
+        sign_out.click()
+    assert canceled_reload.value.type == "beforeunload"
+    canceled_reload.value.dismiss()
+    expect(page.locator("#connect")).to_be_visible()
+
+    discover(page, url, devices=True)
+    with page.expect_response(url + "/v1/setup", timeout=5000) as checked:
+        sign_in(page)
+    assert checked.value.ok
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(goal).to_have_value("minimize consumption")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

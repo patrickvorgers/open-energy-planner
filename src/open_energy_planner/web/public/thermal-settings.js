@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
@@ -16,6 +17,7 @@ import {bufferDefaults, renderBuffer} from "./thermal-buffer-settings.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
 let token = "", current = null, energySources, draft = {stores: []}, savedVersion = null;
+onBrowserSignOut(() => { token = ""; });
 const api = applianceSettingsApi(base, () => token);
 let selectedId = null, editOriginId = null, editing = false, conflict = false, requestGeneration = 0;
 bindSettingsActions();

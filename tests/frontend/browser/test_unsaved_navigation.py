@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     edit_price_rule,
     open_primary_navigation,
     show_installation_sources,
+    sign_in,
 )
 from tests.frontend.browser.sensor_picker import pick_sensor
 
@@ -206,6 +207,125 @@ def test_navigation_rechecks_draft_after_consent_and_restores_unload_guard(app_p
         page.evaluate("setTimeout(() => location.reload(), 0)")
     assert native.value.type == "beforeunload"
     native.value.dismiss()
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_sign_out_confirms_draft_and_keeps_unload_guard_for_delayed_post(app_page, workspace):
+    """A confirmed sign-out with a draft waits for the POST without a native unload prompt."""
+    page, url = app_page
+    discover(page, url)
+    sign_in(page)
+    expect(page.locator("#installation-shell")).to_be_visible()
+    page.goto(
+        url
+        + ("/workspace?page=%2Fappliance-settings%2Fev" if workspace else "/appliance-settings/ev")
+    )
+    content = page.frame_locator("#workspace-content") if workspace else page
+    expect(content.locator("#settings")).to_be_visible()
+    capacity = add_vehicle_draft(content)
+    held, native_dialogs = [], []
+    page.on("dialog", lambda dialog: (native_dialogs.append(dialog.type), dialog.dismiss()))
+    page.route(url + "/setup/sign-out", lambda route: held.append(route))
+
+    def sign_out_button():
+        """Reveal and return the standalone sign-out button for the current viewport."""
+        button = page.get_by_role("button", name="Sign out", exact=True)
+        if not button.is_visible():
+            page.get_by_role("button", name="Menu", exact=True).click()
+        return button
+
+    sign_out_button().click()
+    confirmation = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
+    expect(confirmation).to_be_visible()
+    confirmation.get_by_role("button", name="Cancel", exact=True).click()
+    expect(capacity).to_have_value("74")
+    assert not held
+
+    sign_out_button().click()
+    confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(20)
+    assert held
+    expect(capacity).to_be_disabled()
+    assert any(cookie["name"] == "oep_session" for cookie in page.context.cookies(url))
+    page.evaluate("setTimeout(() => location.reload(), 0)")
+    for _ in range(100):
+        if native_dialogs:
+            break
+        page.wait_for_timeout(20)
+    assert native_dialogs == ["beforeunload"]
+    held[0].continue_()
+    expect(content.locator("#connect")).to_be_visible()
+    assert native_dialogs == ["beforeunload"]
+
+
+def test_sign_out_timeout_releases_draft_lock_and_preserves_session(app_site, browser):
+    """A stalled sign-out times out without discarding the draft or clearing the browser cookie."""
+    with browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US") as context:
+        page = context.new_page()
+        page.goto(app_site + "/setup")
+        discover(page, app_site)
+        sign_in(page)
+        expect(page.locator("#installation-shell")).to_be_visible()
+        page.goto(app_site + "/appliance-settings/ev")
+        expect(page.locator("#settings")).to_be_visible()
+        capacity = add_vehicle_draft(page)
+        page.route(app_site + "/setup/sign-out", lambda _route: None)
+        sign_out = page.get_by_role("button", name="Sign out", exact=True)
+        sign_out.scroll_into_view_if_needed()
+        sign_out.click()
+        page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
+            "button", name="Discard and leave", exact=True
+        ).click()
+        expect(capacity).to_be_disabled()
+        expect(sign_out).to_be_disabled()
+        expect(sign_out).to_be_enabled(timeout=8000)
+        expect(capacity).to_be_enabled()
+        expect(capacity).to_have_value("74")
+        assert any(cookie["name"] == "oep_session" for cookie in context.cookies(app_site))
+
+
+@pytest.mark.parametrize("editor", ["ev", "installation"])
+def test_draft_survives_other_tab_sign_out_and_reauthentication(app_page, editor):
+    """Reconnect an editor without losing the draft or its live pairing status."""
+    page, url = app_page
+    discover(page, url)
+    draft = page.context.new_page()
+    if editor == "ev":
+        draft.goto(url + "/appliance-settings/ev")
+        sign_in(draft)
+        expect(draft.locator("#settings")).to_be_visible()
+        with complete_source_refresh((draft, url), "ev"):
+            field = add_vehicle_draft(draft)
+        value = "74"
+    else:
+        draft.goto(url + "/setup")
+        with draft.expect_response("**/v1/pairing"):
+            connect(draft)
+        field = draft.get_by_label("Maximum grid import (kW)", exact=True)
+        value = "6.3"
+        field.fill(value)
+    draft.on("dialog", lambda dialog: dialog.dismiss())
+
+    page.goto(url + "/quality")
+    open_primary_navigation(page)
+    sign_out = page.get_by_role("button", name="Sign out", exact=True)
+    sign_out.scroll_into_view_if_needed()
+    with page.expect_response(lambda response: response.url.endswith("/setup/sign-out")) as done:
+        sign_out.click()
+    assert done.value.status == 303
+
+    expect(draft.locator("#connect")).to_be_visible()
+    if editor == "installation":
+        with draft.expect_response("**/v1/pairing") as pairing:
+            sign_in(draft)
+        assert pairing.value.ok
+    else:
+        sign_in(draft)
+    expect(draft.locator("#connect")).to_be_hidden()
+    expect(field).to_have_value(value)
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

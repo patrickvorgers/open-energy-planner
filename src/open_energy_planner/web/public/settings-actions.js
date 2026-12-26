@@ -1,8 +1,215 @@
 import {bindLanguageControl, localizePage, message} from "./app-language.js";
-import {guardNavigation} from "./save-bar.js";
+import {BROWSER_SIGN_IN_EVENT, BROWSER_SIGN_OUT_EVENT} from "./browser-session-events.js";
+import {
+    allowUnloadAfterConsent,
+    guardNavigation,
+    lockSignOutNavigation,
+    releaseSignOutLock,
+} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
+const SIGN_OUT_TIMEOUT_MILLISECONDS = 5000;
+const SESSION_REFRESH_DELAY_MILLISECONDS = 400;
+const SESSION_REFRESH_RETRY_MILLISECONDS = 1600;
+const VERSION_REFRESH_INTERVAL_MILLISECONDS = 15000;
+const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
+const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
+const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
+let lastSessionState = "";
+let browserSessionExchange, browserLoginController, nativeFetch, signOutChannel;
+let pendingToken = "";
+let signedOut = false;
+let browserSessionGeneration = 0;
+let browserSessionRequestsBound = false;
+let signOutBroadcastBound = false;
+
+/** Return whether this browser can safely keep a trusted cookie across restarts. */
+function browserAllowsTrust() {
+    if (location.protocol === "https:") return true;
+    const hostname = location.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname === "::1" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
+/** Release retained credentials in this view even when a dirty draft cancels its reload. */
+function clearRetainedCredentials() {
+    signedOut = true;
+    ++browserSessionGeneration;
+    pendingToken = "";
+    browserSessionExchange = undefined;
+    browserLoginController?.abort();
+    for (const id of TOKEN_FORM_IDS) {
+        const form = document.getElementById(id);
+        const token = form?.querySelector('input[type="password"]');
+        if (!token) continue;
+        token.value = "";
+        const trust = form.querySelector('input[name="trust_browser"]');
+        if (trust) trust.checked = false;
+        form.hidden = false;
+    }
+    window.dispatchEvent(new Event(BROWSER_SIGN_OUT_EVENT));
+}
+
+/** Combine request headers so the wrapper can inspect Request objects and init overrides alike. */
+function browserRequestHeaders(input, init) {
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+    return headers;
+}
+
+/** Start one cookie exchange for this token submission, independently of page reads. */
+function openBrowserSession(authorization, trusted) {
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const headers = {Authorization: authorization};
+    if (trusted) headers[TRUST_BROWSER_HEADER] = "1";
+    browserLoginController?.abort();
+    const controller = new AbortController();
+    browserLoginController = controller;
+    ++browserSessionGeneration;
+    browserSessionExchange = nativeFetch(new URL("setup/sign-in", base), {
+        method: "POST", headers, cache: "no-store", mode: "same-origin", redirect: "error",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)]),
+    }).finally(() => {
+        if (browserLoginController === controller) {
+            browserLoginController = undefined;
+            browserSessionExchange = undefined;
+        }
+    });
+    return browserSessionExchange;
+}
+
+/** Make a same-origin app read with its cookie and recover if the server revoked it. */
+async function fetchWithBrowserCookie(input, init, {protectedRoute, foreground, bearer}) {
+    const exchange = browserSessionExchange;
+    const generation = browserSessionGeneration;
+    if (exchange) {
+        const accepted = protectedRoute ? await exchange : await exchange.catch(() => null);
+        if (protectedRoute && !accepted.ok) return accepted.clone();
+    }
+    const response = await nativeFetch(input, init);
+    if (response.status === 401 && foreground && bearer
+        && generation === browserSessionGeneration && !browserLoginController) {
+        clearRetainedCredentials();
+    }
+    return response;
+}
+
+/** Use the installation token only for the sign-in exchange, never for app data. */
+function bindBrowserSessionRequests() {
+    if (browserSessionRequestsBound) return;
+    browserSessionRequestsBound = true;
+    nativeFetch = window.fetch.bind(window);
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const apiPrefix = new URL("v1/", base).pathname, setupPrefix = new URL("setup/", base).pathname;
+    window.fetch = (input, init) => {
+        const target = new URL(input instanceof Request ? input.url : input, location.href);
+        const protectedRoute = target.pathname.startsWith(apiPrefix);
+        if (target.origin !== location.origin || (!protectedRoute && !target.pathname.startsWith(setupPrefix))) {
+            return nativeFetch(input, init);
+        }
+        const headers = browserRequestHeaders(input, init);
+        const bearer = headers.get("Authorization")?.startsWith("Bearer ") === true;
+        headers.delete("Authorization");
+        const cookieRequest = {...init, headers};
+        if (target.pathname === setupPrefix + "sign-out") return nativeFetch(input, cookieRequest);
+        if (signedOut && bearer && !browserLoginController) {
+            return Promise.reject(new DOMException(message("The installation token was rejected."), "AbortError"));
+        }
+        const foreground = protectedRoute && !target.pathname.endsWith("/v1/notifications")
+            && !target.pathname.endsWith("/v1/events");
+        return fetchWithBrowserCookie(input, cookieRequest, {protectedRoute, foreground, bearer});
+    };
+}
+
+/** Keep an embedded view from launching a second reload while its workspace shell does so. */
+function embeddedWorkspaceContent() {
+    try {
+        const frame = parent.document.getElementById("workspace-content");
+        return parent !== window && frame?.contentWindow === window;
+    } catch {
+        return false;
+    }
+}
+
+/** Reload same-origin views that still hold an in-memory token after another view signs out. */
+function bindSignOutBroadcast() {
+    if (signOutBroadcastBound) return;
+    signOutBroadcastBound = true;
+    const received = () => {
+        if (signedOut && !browserLoginController) return;
+        clearRetainedCredentials();
+        if (!embeddedWorkspaceContent()) location.reload();
+    };
+    window.addEventListener("storage", event => {
+        if (event.key === SIGN_OUT_EVENT_KEY) received();
+    });
+    try {
+        signOutChannel = new BroadcastChannel(SIGN_OUT_EVENT_KEY);
+        signOutChannel.onmessage = received;
+    } catch { /* Older or isolated browsers may only support storage events. */ }
+}
+
+/** Fall back to the same-origin channel when storage writes are unavailable. */
+function broadcastSignOut() {
+    try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
+    catch {
+        try { signOutChannel?.postMessage(null); }
+        catch { /* The local sign-out and reload still apply. */ }
+    }
+}
+
+/** Reauthenticate an open editor without running the page's ordinary reload handler. */
+async function reconnectBrowser(form, trusted, onConnected) {
+    const input = form.querySelector('input[type="password"]');
+    const button = form.querySelector("button");
+    const status = form.querySelector('[role="status"]') ?? form.appendChild(document.createElement("small"));
+    status.setAttribute("role", "status");
+    status.textContent = "";
+    const authorization = `Bearer ${input.value}`;
+    input.value = "";
+    button.disabled = true;
+    try {
+        const response = await openBrowserSession(authorization, trusted);
+        if (response.status === 401) {
+            status.textContent = message("The installation token was rejected.");
+            return;
+        }
+        if (!response.ok) throw new Error();
+        signedOut = false;
+        form.hidden = true;
+        onConnected();
+        window.dispatchEvent(new Event(BROWSER_SIGN_IN_EVENT));
+    } catch {
+        status.textContent = message("Sign-in could not be completed. Try again.");
+    } finally {
+        button.disabled = false;
+    }
+}
+
+/** Choose the document whose SaveBar draft guard must approve the sign-out navigation. */
+function navigationContentDocument() {
+    const frame = document.getElementById("workspace-content");
+    return document.body.classList.contains("workspace-shell") && frame?.contentDocument
+        ? frame.contentDocument
+        : document;
+}
+
+/** Reflect browser session availability in trust controls and the standalone sign-out action. */
+function updateSessionChrome(session) {
+    const allowTrust = browserAllowsTrust() && !session?.ingress;
+    for (const option of document.querySelectorAll("[data-trust-browser]")) option.hidden = !allowTrust;
+    if (!session) return;
+    const state = {ingress: Boolean(session.ingress), authenticated: Boolean(session.authenticated)};
+    const signOut = document.getElementById("session-sign-out");
+    if (signOut) signOut.hidden = state.ingress || !state.authenticated;
+    const serialized = JSON.stringify(state);
+    if (serialized === lastSessionState) return;
+    lastSessionState = serialized;
+    if (parent !== window) {
+        try { parent.document.dispatchEvent(new CustomEvent("oep-session-state", {detail: state})); }
+        catch { /* A cross-origin host keeps its own session presentation. */ }
+    }
+}
 
 /** Join concurrent public metadata reads within one same-origin workspace. */
 export async function sessionResponse(base, signal) {
@@ -174,33 +381,102 @@ function hideIntegrationVersion(status, detail) {
  */
 export function bindSettingsActions() {
     localizePage();
+    updateSessionChrome();
+    bindBrowserSessionRequests();
+    bindSignOutBroadcast();
     let lastSession;
-    let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
     const captureConnection = event => {
-        if (["connect", "overview-connect", "contract-connect"].includes(event.target.id)) pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
+        if (!signedOut && TOKEN_FORM_IDS.has(event.target.id)) {
+            pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
+        }
     };
     document.addEventListener("submit", captureConnection, true);
     const versionStatus = document.getElementById("integration-version-status");
     const integrationDetail = document.getElementById("integration-version-detail");
-    const versionRefreshMilliseconds = 15000;
+    let versionRefreshTimer;
+    let versionRefreshRunning = false;
+    /** Refresh session state promptly after a token form starts a standalone connection. */
+    function scheduleSessionRefresh() {
+        clearTimeout(versionRefreshTimer);
+        versionRefreshTimer = setTimeout(refreshVersion, SESSION_REFRESH_DELAY_MILLISECONDS);
+        setTimeout(() => {
+            if (document.getElementById("session-sign-out")?.hidden) refreshVersion();
+        }, SESSION_REFRESH_RETRY_MILLISECONDS);
+    }
     /** Show only a current version/build mismatch, clearing stale warnings after a failed read. */
     async function refreshVersion() {
-        if (!versionStatus) return;
+        if (!versionStatus || versionRefreshRunning) return;
+        versionRefreshRunning = true;
+        clearTimeout(versionRefreshTimer);
         try {
             const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
             const response = await sessionResponse(base);
             if (!response.ok) throw new Error("Version status unavailable");
             const session = await response.json();
             lastSession = session;
+            updateSessionChrome(session);
             await notifications?.refreshNotifications(session);
             renderIntegrationVersion(versionStatus, integrationDetail, session.build_info);
         } catch {
             await notifications?.refreshNotifications();
             hideIntegrationVersion(versionStatus, integrationDetail);
-        } finally { setTimeout(refreshVersion, versionRefreshMilliseconds); }
+        } finally {
+            versionRefreshRunning = false;
+            versionRefreshTimer = setTimeout(refreshVersion, VERSION_REFRESH_INTERVAL_MILLISECONDS);
+        }
     }
     refreshVersion();
+    document.addEventListener("oep-session-state", event => updateSessionChrome(event.detail));
+    document.addEventListener("submit", event => {
+        if (!TOKEN_FORM_IDS.has(event.target.id)) return;
+        const trustOption = event.target.querySelector('input[name="trust_browser"]');
+        const trusted = Boolean(trustOption?.checked && !trustOption.disabled);
+        if (signedOut) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void reconnectBrowser(event.target, trusted, scheduleSessionRefresh);
+            return;
+        }
+        const token = event.target.querySelector('input[type="password"]').value;
+        void openBrowserSession(`Bearer ${token}`, trusted).catch(() => {});
+        scheduleSessionRefresh();
+    }, true);
+    const signOut = document.getElementById("session-sign-out");
+    signOut?.addEventListener("submit", async event => {
+        event.preventDefault();
+        closeSettingsNavigation();
+        const submitSignOut = async () => {
+            const button = signOut.querySelector("button");
+            const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+            button.disabled = true;
+            const contentDocument = navigationContentDocument();
+            const lockedEditor = lockSignOutNavigation(contentDocument);
+            try {
+                const response = await fetch(new URL("setup/sign-out", base), {
+                    method: "POST",
+                    mode: "same-origin",
+                    credentials: "same-origin",
+                    cache: "no-store",
+                    redirect: "manual",
+                    signal: AbortSignal.timeout(SIGN_OUT_TIMEOUT_MILLISECONDS),
+                });
+                if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
+                    if (lockedEditor) releaseSignOutLock(contentDocument);
+                    button.disabled = false;
+                    return;
+                }
+                clearRetainedCredentials();
+                broadcastSignOut();
+                allowUnloadAfterConsent(contentDocument);
+                location.reload();
+            } catch {
+                if (lockedEditor) releaseSignOutLock(contentDocument);
+                button.disabled = false;
+            }
+        };
+        if (!guardNavigation(submitSignOut, navigationContentDocument(), "sign-out")) submitSignOut();
+    });
     const controls = createMobileMenu();
     bindLanguageControl(guardNavigation, closeSettingsNavigation);
     import("./notifications.js").then(module => {

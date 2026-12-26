@@ -1583,20 +1583,24 @@ def test_activity_keeps_the_typed_day_while_first_history_completes(app_page):
         page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
 
     def hold_first_history(route):
-        if held or not route.request.headers.get("authorization"):
+        if held:
             route.fallback()
         else:
             held.append(route)
             page.locator("body").evaluate("body => body.dataset.heldActivityHistory = 'true'")
 
     page.route("**/setup/session", hold_startup)
-    page.route("**/v1/activities?**", hold_first_history)
     page.goto(url + "/activity", wait_until="domcontentloaded")
     expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
-    page.get_by_role("button", name="Refresh", exact=True).click()
+    with page.expect_response("**/v1/activities?**") as unauthorized:
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    assert unauthorized.value.status == 401
     expect(page.locator("#connect")).to_be_visible()
+    page.route("**/v1/activities?**", hold_first_history)
     page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    with page.expect_response("**/setup/sign-in") as signed_in:
+        page.get_by_role("button", name="Connect", exact=True).click()
+    assert signed_in.value.status == 204
     expect(page.locator("body")).to_have_attribute("data-held-activity-history", "true")
 
     day_trigger(page).click()
@@ -1604,6 +1608,7 @@ def test_activity_keeps_the_typed_day_while_first_history_completes(app_page):
     day = dialog.get_by_label("Day", exact=True)
     day.fill("2026-11-05")
     [original] = held
+    assert "authorization" not in original.request.all_headers()
     with page.expect_response(original.request.url) as received:
         original.fallback()
     assert received.value.json()["day"] == "2026-11-06"

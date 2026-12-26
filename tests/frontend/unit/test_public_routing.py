@@ -84,12 +84,18 @@ def test_standalone_session_cookie_remembers_browser_without_exposing_token(tmp_
             assert "oep_session" not in api_only.cookies
             response = await client.get(
                 "/v1/notifications",
-                headers={"Authorization": "Bearer " + token, "Sec-Fetch-Mode": "cors"},
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "X-OEP-Browser-Session": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
             )
             assert response.status == 200
             cookie = response.cookies["oep_session"]
             assert cookie["httponly"] is True
             assert cookie["samesite"] == "Strict"
+            assert not cookie.get("max-age")
+            assert not cookie.get("expires")
             assert token not in cookie.value
             assert (await (await client.get("/setup/session")).json())["authenticated"] is True
             assert (await client.get("/v1/notifications")).status == 200

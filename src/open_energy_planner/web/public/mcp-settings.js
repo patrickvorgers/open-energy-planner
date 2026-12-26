@@ -1,4 +1,5 @@
 /** Present MCP connection options through the authenticated Access page. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {bindCopy} from "./mcp-copy.js";
 import {bindOAuth} from "./mcp-oauth.js";
@@ -11,6 +12,7 @@ const accessStatus = document.getElementById("access-status");
 const languageWaitNotice = document.getElementById("access-language-wait");
 const READ_TIMEOUT_MS = 10000;
 let installationToken = "";
+onBrowserSignOut(() => { installationToken = ""; });
 let installationTimezone = null;
 let pendingAccessWrites = 0;
 

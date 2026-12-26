@@ -1,4 +1,5 @@
 /** Share active notices with navigation and show their full explanation on the recovery page. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message as translate} from "./app-language.js";
 import {when} from "./display.js";
 import {connectEvents, observeEvents} from "./events.js";
@@ -10,6 +11,14 @@ const PHASE_ACKNOWLEDGEMENT_EVENT = "oep-phase-settings-seen";
 let banner, metadata = {}, controller, generation = 0, focusedReadGeneration = 0, lastDocument, lastSignature, token = "";
 let center, popup, notificationButton, notificationCount, centerItems, centerWarning, centerSignature, hostFrame;
 let detailFocusRequested = location.hash === "#planning-notifications";
+onBrowserSignOut(() => {
+    token = "";
+    metadata = {};
+    generation += 1;
+    focusedReadGeneration = 0;
+    controller?.abort();
+    if (banner) clearUnauthenticatedNotices();
+});
 
 /** Bind the shell's center or the authenticated content document without sharing credentials. */
 export function bindNotifications(connectionToken = "") {

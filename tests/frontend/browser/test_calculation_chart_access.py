@@ -674,6 +674,12 @@ def test_calculation_authentication_failure_keeps_connect_advice(daily_history, 
     if target != "detail":
         expect(page.get_by_label("Installation API token")).to_be_visible()
     expect(page.locator("body")).not_to_contain_text("synthetic-private-body")
+    if target == "history":
+        page.unroute(pattern)
+        page.get_by_label("Installation API token").fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+        expect(status).to_have_text("")
+        expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "95")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
