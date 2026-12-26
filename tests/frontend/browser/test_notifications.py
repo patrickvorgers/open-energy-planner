@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -782,7 +783,11 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
     def respond(route):
         """Check the real request authority while returning controlled changing server status."""
         if standalone:
-            assert route.request.headers.get("authorization") == "Bearer " + TOKEN
+            headers = route.request.all_headers()
+            assert "authorization" not in headers
+            if "oep_session=" not in headers.get("cookie", ""):
+                route.fulfill(status=401)
+                return
         requests.append(route.request.url)
         route.fulfill(json=result)
 
@@ -1299,7 +1304,7 @@ def test_workspace_navigation_does_not_turn_notification_loading_into_a_warning(
 
     def notifications(route):
         """Hold the next document's real read independently of its load event."""
-        if reading_next_page:
+        if reading_next_page and urlsplit(route.request.frame.url).path.endswith("/contract"):
             held_reads.append(route)
             page.evaluate("window.notificationReadPending = true")
         else:
@@ -1381,7 +1386,7 @@ def test_workspace_notification_read_deadline_replaces_loading_with_private_safe
 
     def notifications(route):
         """Hold only the new document's actual read, preserving the supplied native deadline."""
-        if reading_next_page:
+        if reading_next_page and urlsplit(route.request.frame.url).path.endswith("/contract"):
             held_reads.append(route)
             page.evaluate("window.notificationReadPending = true")
         else:

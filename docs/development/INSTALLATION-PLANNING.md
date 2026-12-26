@@ -251,55 +251,43 @@ the changes before it encountered the error.
 
 The app serves static HTML/CSS/JavaScript without another frontend service. The
 shell contains no installation data. Direct standalone access authenticates data
-and discovery APIs with the app administration token sent from page memory. A
-successful browser request exchanges the token for an HttpOnly,
-SameSite=Strict cookie with Path=/ and Secure when the request uses HTTPS or a
-trusted HTTPS forwarding proxy. The token itself is never written to links or
-browser storage.
+and discovery APIs. The same-origin `POST /setup/sign-in` exchanges the
+installation token for a protected browser cookie before page data loads. Only
+the exchange sends the Bearer token. Subsequent browser API requests use the
+cookie, including when another tab cannot receive a sign-out notification.
+Home Assistant ingress and external Bearer clients keep their own credentials.
 
-Without **Trust this browser**, `oep_session` is a browser-session cookie with
-no Max-Age or Expires and a 64-character HMAC derived from the administration
-token. With the explicit opt-in on HTTPS or a loopback host, the app encrypts a
-random session identity and Unix expiry with Fernet using a dedicated key
-derived from the administration token. The cookie has Max-Age 400 days and is
-renewed on authenticated use. Trusted sign-in with a valid installation token
-preserves the identity of a recognized, unrevoked trusted cookie. This lets
-sign-out revoke the identity even when a replacement cookie is in transit.
-Without such a cookie, trusted sign-in creates a new server-generated identity.
-Invalid, tampered, expired or signed-out cookies cannot authenticate requests. Replacing the
-administration token invalidates every trusted cookie because the encryption
-key depends on the current token. The token form binds its browser-session and
-optional trust decision to a same-origin `POST /setup/sign-in` before the page
-data is loaded. It sends the Bearer token and adds `X-OEP-Trust-Browser: 1` only
-when selected. The page leaves the token form open when the exchange fails.
-Background notification and event reads stay outside that exchange. Other
-Bearer requests renew an existing trusted cookie but never establish a new
-browser session.
+Both temporary and trusted cookies carry an encrypted browser identity,
+credential identity, scope and expiry. OEP uses Fernet with a dedicated key
+derived from the installation token. The cookies are HttpOnly and SameSite
+Strict, have Path=/, and are Secure for HTTPS or trusted HTTPS forwarding. A
+temporary cookie has no browser Max-Age or Expires. **Trust this browser** is
+available on HTTPS or loopback and sets a 400-day Max-Age with renewal on
+authenticated use. All cookies expire on the server and changing the
+installation token invalidates them. Upgrading from a build with the previous
+session cookie requires one new sign-in.
 
-Standalone cookie-authenticated writes keep the existing same-origin Origin
-check. `POST /setup/sign-out` requires the same Origin and clears the cookie
-before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
-session identity so an overlapping response cannot restore a renewed cookie.
-The private revocation list is persisted in app state across restarts. A
-point-in-time restore can roll that list back. Follow the
+The protected API keeps the same-origin check for cookie-authenticated writes.
+`POST /setup/sign-out` clears the cookie, invalidates the browser identity and
+redirects to the fixed app root. Both cookie scopes share the browser identity.
+Changing scope revokes the old credential while preserving the browser
+identity. A sign-out carrying the earlier credential therefore also revokes a
+replacement cookie already in transit. An anonymous sign-out does not cancel
+other browsers' sign-in requests. Same-origin views use storage events or the
+broadcast channel to clear sign-in state and prompt for reauthentication while
+preserving drafts. The server enforces revocation regardless of whether the
+notification arrives.
+
+The private revocation ledger persists across restarts. An unreadable ledger
+blocks new browser sessions until app storage is repaired. A point-in-time
+restore can roll the ledger or token back. Follow the
 [standalone restore procedure](../users/install.md#restoring-standalone-app-data)
-to preserve revocations that happened after the backup.
-Same-origin views clear their in-memory installation token before attempting a
-reload, using a broadcast channel if writing to browser storage fails. An
-editor kept open with an unsaved draft can sign in again without reloading it.
-Signing out with an authenticated cookie or a recognizable signed trusted cookie
-blocks pending explicit logins from re-establishing trust. A cookie-less sign-out
-clears the browser cookie without interrupting other logins. Replacing persistent
-trust with a session-only cookie also blocks pending explicit logins, and
-revocation prevents late background responses from renewing the previous identity.
+to preserve the current token and revocations.
 The canonical
 [standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
 requires the TLS-terminating proxy to preserve the public `Host`, forward
 `X-Forwarded-Proto: https`, and overwrite client-supplied forwarding headers.
-If existing revocation state is unreadable, persistent trust is disabled until
-that state can be read.
-Other same-origin views are told to reload and drop any in-memory token. MCP and
-other Bearer API clients never accept `oep_session` as a Bearer replacement.
+MCP and other Bearer API clients never accept `oep_session` as a Bearer replacement.
 HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.
 

@@ -10,7 +10,6 @@ import {
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
 const SIGN_OUT_TIMEOUT_MILLISECONDS = 5000;
-const BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS = 250;
 const SESSION_REFRESH_DELAY_MILLISECONDS = 400;
 const SESSION_REFRESH_RETRY_MILLISECONDS = 1600;
 const VERSION_REFRESH_INTERVAL_MILLISECONDS = 15000;
@@ -18,9 +17,10 @@ const TRUST_BROWSER_HEADER = "X-OEP-Trust-Browser";
 const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
 let lastSessionState = "";
-let pendingBrowserLogin, browserLoginController, nativeFetch, signOutChannel;
+let browserSessionExchange, browserLoginController, nativeFetch, signOutChannel;
 let pendingToken = "";
 let signedOut = false;
+let browserSessionGeneration = 0;
 let browserSessionRequestsBound = false;
 let signOutBroadcastBound = false;
 
@@ -31,20 +31,12 @@ function browserAllowsTrust() {
     return hostname === "localhost" || hostname === "::1" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
 }
 
-/** Bind the next same-origin Bearer login request to its browser-session and trust decision. */
-function requestBrowserSession(trusted) {
-    const login = {trusted};
-    pendingBrowserLogin = login;
-    setTimeout(() => {
-        if (pendingBrowserLogin === login) pendingBrowserLogin = undefined;
-    }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
-}
-
 /** Release retained credentials in this view even when a dirty draft cancels its reload. */
 function clearRetainedCredentials() {
     signedOut = true;
+    ++browserSessionGeneration;
     pendingToken = "";
-    pendingBrowserLogin = undefined;
+    browserSessionExchange = undefined;
     browserLoginController?.abort();
     for (const id of TOKEN_FORM_IDS) {
         const form = document.getElementById(id);
@@ -65,55 +57,64 @@ function browserRequestHeaders(input, init) {
     return headers;
 }
 
-/** Establish the cookie through a session exchange before loading page data. */
-function openBrowserSession(authorization, trusted, originalSignal) {
+/** Start one cookie exchange for this token submission, independently of page reads. */
+function openBrowserSession(authorization, trusted) {
     const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
     const headers = {Authorization: authorization};
     if (trusted) headers[TRUST_BROWSER_HEADER] = "1";
     browserLoginController?.abort();
     const controller = new AbortController();
     browserLoginController = controller;
-    const signals = [controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)];
-    if (originalSignal) signals.push(originalSignal);
-    return nativeFetch(new URL("setup/sign-in", base), {
+    ++browserSessionGeneration;
+    browserSessionExchange = nativeFetch(new URL("setup/sign-in", base), {
         method: "POST", headers, cache: "no-store", mode: "same-origin", redirect: "error",
-        signal: AbortSignal.any(signals),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)]),
     }).finally(() => {
         if (browserLoginController === controller) browserLoginController = undefined;
     });
+    return browserSessionExchange;
 }
 
-/** Leave background notification and event reads outside the one-shot login exchange. */
-function isBackgroundSessionRequest(target) {
-    return target.pathname.endsWith("/v1/notifications")
-        || target.pathname.endsWith("/v1/events");
+/** Make a same-origin app read with its cookie and recover if the server revoked it. */
+async function fetchWithBrowserCookie(input, init, {protectedRoute, foreground, bearer}) {
+    const exchange = browserSessionExchange;
+    const generation = browserSessionGeneration;
+    if (exchange) {
+        const accepted = protectedRoute ? await exchange : await exchange.catch(() => null);
+        if (protectedRoute && !accepted.ok) return accepted.clone();
+    }
+    const response = await nativeFetch(input, init);
+    if (response.status === 401 && foreground && bearer
+        && generation === browserSessionGeneration && !browserLoginController) {
+        clearRetainedCredentials();
+    }
+    return response;
 }
 
-/** Bind login headers to the explicit page read after a token submit and block retained tokens after sign-out. */
+/** Use the installation token only for the sign-in exchange, never for app data. */
 function bindBrowserSessionRequests() {
     if (browserSessionRequestsBound) return;
     browserSessionRequestsBound = true;
     nativeFetch = window.fetch.bind(window);
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const apiPrefix = new URL("v1/", base).pathname, setupPrefix = new URL("setup/", base).pathname;
     window.fetch = (input, init) => {
         const target = new URL(input instanceof Request ? input.url : input, location.href);
-        if (target.origin !== location.origin || (!signedOut && !pendingBrowserLogin)) {
+        const protectedRoute = target.pathname.startsWith(apiPrefix);
+        if (target.origin !== location.origin || (!protectedRoute && !target.pathname.startsWith(setupPrefix))) {
             return nativeFetch(input, init);
         }
         const headers = browserRequestHeaders(input, init);
         const bearer = headers.get("Authorization")?.startsWith("Bearer ") === true;
-        if (signedOut && bearer) {
+        headers.delete("Authorization");
+        const cookieRequest = {...init, headers};
+        if (target.pathname === setupPrefix + "sign-out") return nativeFetch(input, cookieRequest);
+        if (signedOut && bearer && !browserLoginController) {
             return Promise.reject(new DOMException(message("The installation token was rejected."), "AbortError"));
         }
-        if (!pendingBrowserLogin || !bearer || isBackgroundSessionRequest(target)) {
-            return nativeFetch(input, init);
-        }
-        const login = pendingBrowserLogin;
-        pendingBrowserLogin = undefined;
-        const originalSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
-        return openBrowserSession(headers.get("Authorization"), login.trusted, originalSignal)
-            .then(response => {
-                return response.ok ? nativeFetch(input, init) : response;
-            });
+        const foreground = protectedRoute && !target.pathname.endsWith("/v1/notifications")
+            && !target.pathname.endsWith("/v1/events");
+        return fetchWithBrowserCookie(input, cookieRequest, {protectedRoute, foreground, bearer});
     };
 }
 
@@ -434,7 +435,8 @@ export function bindSettingsActions() {
             void reconnectBrowser(event.target, trusted, scheduleSessionRefresh);
             return;
         }
-        requestBrowserSession(trusted);
+        const token = event.target.querySelector('input[type="password"]').value;
+        void openBrowserSession(`Bearer ${token}`, trusted).catch(() => {});
         scheduleSessionRefresh();
     }, true);
     const signOut = document.getElementById("session-sign-out");

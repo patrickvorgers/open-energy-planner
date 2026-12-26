@@ -7,7 +7,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from open_energy_planner.frontend.session import trusted_session_identity
+from open_energy_planner.frontend.session import _decode_session
 from open_energy_planner.runtime.maintenance import (
     MAINTENANCE,
     SESSION_REVOCATIONS_FILE,
@@ -157,7 +157,7 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             )
             assert response.status == 204
             cookie = response.cookies["oep_session"]
-            session_id, _ = trusted_session_identity(cookie.value, TOKEN)
+            session_id = _decode_session(cookie.value, TOKEN).browser_id
             assert len(session_id) == 32
             assert cookie["max-age"] == "34560000"
 
@@ -169,7 +169,7 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 "build_info": {"status": "unavailable"},
             }
             renewed = response.cookies["oep_session"]
-            renewed_id, _ = trusted_session_identity(renewed.value, TOKEN)
+            renewed_id = _decode_session(renewed.value, TOKEN).browser_id
             assert renewed_id == session_id
             assert renewed["max-age"] == "34560000"
 
@@ -240,7 +240,7 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
             )
             assert response.status == 200
             insecure = response.cookies["oep_session"]
-            assert "." not in insecure.value
+            assert not _decode_session(insecure.value, TOKEN).trusted
             assert not insecure.get("max-age")
 
     asyncio.run(scenario())
@@ -267,7 +267,8 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
                 },
             )
             assert login.status == 200
-            session_id, _ = trusted_session_identity(login.cookies["oep_session"].value, TOKEN)
+            session = _decode_session(login.cookies["oep_session"].value, TOKEN)
+            session_id = session.browser_id if sign_out else session.credential_id
             origin = str(client.make_url("/")).rstrip("/")
             original_save = host.save_session_revocations
 
@@ -376,12 +377,13 @@ def test_in_flight_migration_check_cannot_restore_signed_out_browser(tmp_path, m
     asyncio.run(scenario())
 
 
-def test_unreadable_revocation_state_disables_persistent_trust(tmp_path):
-    """Malformed persisted revocations fail closed to a session-only browser cookie."""
+@pytest.mark.parametrize("file_contents", ["{", '["malformed"]', '{"revocations":{"bad":1}}'])
+def test_unreadable_revocation_state_disables_browser_sessions(tmp_path, file_contents):
+    """Malformed persisted revocations fail closed before issuing any browser cookie."""
 
     async def scenario():
         """Start with unreadable revocation state and request persistent browser trust."""
-        write_private(tmp_path, SESSION_REVOCATIONS_FILE, ["malformed"])
+        (tmp_path / SESSION_REVOCATIONS_FILE).write_text(file_contents, encoding="utf-8")
         app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
         async with TestClient(TestServer(app)) as client:
             response = await client.get(
@@ -393,10 +395,10 @@ def test_unreadable_revocation_state_disables_persistent_trust(tmp_path):
                     "Sec-Fetch-Mode": "cors",
                 },
             )
-            assert response.status == 200
-            cookie = response.cookies["oep_session"]
-            assert "." not in cookie.value
-            assert not cookie.get("max-age")
+            assert response.status == 503
+            assert "oep_session" not in response.cookies
+            assert "revocations could not be loaded" in await response.text()
+            assert (await client.get("/v1/readiness", headers=HEADERS)).status == 200
 
     asyncio.run(scenario())
 

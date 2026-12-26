@@ -279,18 +279,27 @@ describes the local discovery and pairing flow for standalone containers.
 
 ### Restoring standalone app data
 
-If you use **Trust this browser**, stop OEP before restoring an older app-data
-backup. Preserve the latest `browser-session-revocations.json` from the same
-installation and place it in the restored app data directory before restarting.
-A backup predating a sign-out may otherwise make the old cookie valid again.
+Stop OEP before restoring an older app-data backup. Carry forward both the
+latest `browser-session-revocations.json` and the current installation token
+from the same installation. Keep these files private and restore them before
+starting OEP. If you supply the token through `OEP_API_TOKEN`, keep its current
+value in the container environment. Restoring an older ledger can undo a
+sign-out. Restoring an older token can undo a token rotation.
 
-If the latest revocations are unavailable, replace the installation token
-while OEP is stopped. If you have set `OEP_API_TOKEN`, replace that value with
-a fresh secret. Otherwise, move the restored `administration-token` out of the
-app data directory. Keep that file private. OEP generates a fresh token at
-startup, which you can retrieve as in step 4. In both cases the new token
-invalidates all prior browser sessions. Update the **Local API token** in your
-Home Assistant integration and sign in again.
+If either item is unavailable, replace the installation token while OEP is
+stopped. Set a fresh `OEP_API_TOKEN` if you use that variable. Otherwise, move
+the restored `administration-token` out of the app data directory. OEP then
+generates a fresh token on startup, which you can retrieve as in step 4. The
+Compose health check uses the environment token when set and otherwise reads
+the token file. A fresh token invalidates all prior browser sessions. If the
+revocation file is damaged, replace it with a known good copy. If you have no
+such copy, move the damaged file aside while OEP is stopped and rotate the
+installation token before startup.
+
+In Home Assistant, open **Settings > Devices & services > Add integration**,
+choose **Open Energy Planner**, and enter the existing app URL and the new
+**Local API token** in the manual connection form. This updates the existing
+connection. Then sign in to the app with the new token.
 
 ## Configure your first plan
 

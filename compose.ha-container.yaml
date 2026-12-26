@@ -32,9 +32,13 @@ services:
         - python
         - -c
         - |
+          import os
           import urllib.request
 
-          token = open("/data/administration-token", encoding="utf-8").read().strip()
+          token = os.environ.get("OEP_API_TOKEN")
+          if not token:
+              with open("/data/administration-token", encoding="utf-8") as token_file:
+                  token = token_file.read().strip()
           request = urllib.request.Request(
               "http://127.0.0.1:8099/v1/planning-readiness",
               headers={"Authorization": "Bearer " + token},

@@ -1,6 +1,5 @@
 """Expose bounded public setup metadata and browser-session credentials."""
 
-import hashlib
 import hmac
 import ipaddress
 import logging
@@ -23,9 +22,8 @@ SESSION_COOKIE = "oep_session"
 BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
 TRUST_REQUEST_HEADER = "X-OEP-Trust-Browser"
 SESSION_REVOCATION_BLOCK_ALL = "*"
-TRUSTED_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
-_SESSION_CONTEXT = b"open-energy-planner-browser-session"
-_TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted-fernet"
+BROWSER_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
+_SESSION_CONTEXT = b"open-energy-planner-browser-session-fernet"
 
 
 @dataclass(slots=True)
@@ -51,9 +49,14 @@ def _constant_time_text_equal(actual, expected):
     )
 
 
-def session_cookie_value(token):
-    """Derive a browser-session cookie from the administration token without exposing it."""
-    return hmac.new(token.encode("utf-8"), _SESSION_CONTEXT, hashlib.sha256).hexdigest()
+@dataclass(frozen=True, slots=True)
+class BrowserSession:
+    """An authenticated cookie's revocation identity, credential, and expiry."""
+
+    browser_id: str
+    credential_id: str
+    expires: int
+    trusted: bool
 
 
 def _valid_session_id(session_id):
@@ -68,58 +71,47 @@ def _valid_expiry_text(expires_text):
     return expires_text.isascii() and expires_text.isdigit() and len(expires_text) <= 16
 
 
-def _trusted_cookie_cipher(token):
+def _session_cookie_cipher(token):
     """Derive a dedicated cookie encryption key from the installation token."""
-    key = hmac.digest(token.encode("utf-8"), _TRUSTED_SESSION_CONTEXT, "sha256")
+    key = hmac.digest(token.encode("utf-8"), _SESSION_CONTEXT, "sha256")
     return Fernet(urlsafe_b64encode(key))
 
 
-def _session_revoked(session_id, revoked):
-    """Return whether this session or all persistent sessions are revoked."""
-    return revoked is not None and (
-        SESSION_REVOCATION_BLOCK_ALL in revoked or session_id in revoked
-    )
-
-
-def trusted_session_identity(value, token, now=None, revoked=None, *, allow_expired=False):
-    """Return the authenticated identity and expiry, including expired cookies for sign-out."""
+def _decode_session(value, token):
+    """Authenticate and decode the two server-generated identities and their scope."""
     if not token or not value:
         return None
     try:
-        payload = _trusted_cookie_cipher(token).decrypt(value.encode("ascii"))
-        session_id, _, expires_text = payload.decode("ascii").partition(".")
-    except (InvalidToken, UnicodeError):
+        payload = _session_cookie_cipher(token).decrypt(value.encode("ascii"))
+        browser_id, credential_id, expiry, mode = payload.decode("ascii").split(".")
+    except (InvalidToken, ValueError):
         return None
-    if not _valid_session_id(session_id) or not _valid_expiry_text(expires_text):
+    if not _valid_session_id(browser_id) or not _valid_session_id(credential_id):
         return None
-    expires = int(expires_text)
-    if (not allow_expired and expires <= _timestamp(now)) or _session_revoked(session_id, revoked):
+    if not _valid_expiry_text(expiry) or mode not in {"0", "1"}:
         return None
-    return f"{int(session_id, 16):032x}", expires
-
-
-def trusted_session_expiry(value, token, now=None, revoked=None):
-    """Return the signed expiry when valid, otherwise reject malformed or expired cookies."""
-    identity = trusted_session_identity(value, token, now, revoked)
-    return identity[1] if identity is not None else None
-
-
-def has_trusted_session_cookie(request, token, now=None, revoked=None):
-    """Report whether the request carries a valid encrypted persistent browser cookie."""
-    return (
-        trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, now, revoked)
-        is not None
+    return BrowserSession(
+        f"{int(browser_id, 16):032x}", f"{int(credential_id, 16):032x}", int(expiry), mode == "1"
     )
 
 
+def _active_session(request, token, now, revoked):
+    """Apply expiry and both revocation checks to a decoded cookie."""
+    session = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
+    if session is None or session.expires <= _timestamp(now):
+        return None
+    if revoked and {
+        SESSION_REVOCATION_BLOCK_ALL,
+        session.browser_id,
+        session.credential_id,
+    }.intersection(revoked):
+        return None
+    return session
+
+
 def has_session_cookie(request, token, now=None, revoked=None):
-    """Accept only a cookie derived from the current administration token."""
-    value = request.cookies.get(SESSION_COOKIE, "")
-    if not token or not value:
-        return False
-    if _constant_time_text_equal(value, session_cookie_value(token)):
-        return True
-    return trusted_session_identity(value, token, now, revoked) is not None
+    """Accept an authenticated, unexpired browser cookie with no revocation."""
+    return _active_session(request, token, now, revoked) is not None
 
 
 def same_origin_write(request, expected_host):
@@ -174,65 +166,67 @@ def browser_session_requested(request):
     return request.headers.get(BROWSER_SESSION_HEADER) == "1"
 
 
-def _write_session_cookie(response, request, token, *, trusted, session_id=None, now=None):
-    """Apply unchanged browser-session attributes and optional persistent trust."""
-    secure = _secure_transport(request)
-    if trusted:
-        expires = _timestamp(now) + TRUSTED_SESSION_MAX_AGE_SECONDS
-        session_id = session_id or secrets.token_hex(16)
-        payload = f"{session_id}.{expires}".encode("ascii")
-        response.set_cookie(
-            SESSION_COOKIE,
-            _trusted_cookie_cipher(token).encrypt(payload).decode("ascii"),
-            max_age=TRUSTED_SESSION_MAX_AGE_SECONDS,
-            expires=formatdate(expires, usegmt=True),
-            httponly=True,
-            samesite="Strict",
-            secure=secure,
-            path="/",
-        )
-    else:
-        response.set_cookie(
-            SESSION_COOKIE,
-            session_cookie_value(token),
-            httponly=True,
-            samesite="Strict",
-            secure=secure,
-            path="/",
-        )
+def _write_session_cookie(response, request, token, session):
+    """Write an encrypted credential with browser persistence only when opted in."""
+    payload = (
+        f"{session.browser_id}.{session.credential_id}.{session.expires}.{int(session.trusted)}"
+    ).encode("ascii")
+    persistence = {}
+    if session.trusted:
+        persistence = {
+            "max_age": BROWSER_SESSION_MAX_AGE_SECONDS,
+            "expires": formatdate(session.expires, usegmt=True),
+        }
+    response.set_cookie(
+        SESSION_COOKIE,
+        _session_cookie_cipher(token).encrypt(payload).decode("ascii"),
+        httponly=True,
+        samesite="Strict",
+        secure=_secure_transport(request),
+        path="/",
+        **persistence,
+    )
+
+
+def _sign_in_session(request, token, revoked, changes):
+    """Keep overlap revocation on the browser while changing its credential scope."""
+    existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
+    trusted = _trust_requested(request) and trust_allowed(request)
+    expiry = _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS
+    if existing is None or existing.browser_id in revoked:
+        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
+    if existing.trusted == trusted and existing.credential_id not in revoked:
+        return BrowserSession(existing.browser_id, existing.credential_id, expiry, trusted)
+    _revoke_session(existing.credential_id, existing.expires, revoked, changes.save_revocations)
+    changes.generation += 1
+    return BrowserSession(existing.browser_id, secrets.token_hex(16), expiry, trusted)
 
 
 def set_session_cookie(response, request, token, *, revoked, changes):
-    """Remember the browser without script access, persistent only when opted in."""
+    """Issue a revocable browser cookie, persistent only when opted in."""
     if response.prepared:
         return
-    trusted = (
-        _trust_requested(request)
-        and trust_allowed(request)
-        and SESSION_REVOCATION_BLOCK_ALL not in revoked
-    )
-    if trusted:
-        # Keep logout authoritative even when a trusted sign-in response is still in transit.
-        identity = trusted_session_identity(
-            request.cookies.get(SESSION_COOKIE, ""), token, revoked=revoked, allow_expired=True
+    if SESSION_REVOCATION_BLOCK_ALL in revoked:
+        raise web.HTTPServiceUnavailable(
+            text="Browser session revocations could not be loaded. Check application storage.",
+            headers={"Cache-Control": "no-store"},
         )
-        _write_session_cookie(
-            response, request, token, trusted=True, session_id=identity[0] if identity else None
-        )
-        return
-    if _revoke_trusted_cookie(request, token, revoked, changes.save_revocations):
-        changes.generation += 1
-    _write_session_cookie(response, request, token, trusted=False)
+    session = _sign_in_session(request, token, revoked, changes)
+    _write_session_cookie(response, request, token, session)
 
 
 def renew_session_cookie(response, request, token, *, now=None, revoked=None):
-    """Extend a valid trusted browser cookie on authenticated use."""
-    identity = trusted_session_identity(
-        request.cookies.get(SESSION_COOKIE, ""), token, now, revoked
-    )
-    if response.prepared or identity is None:
+    """Extend a valid persistent cookie without changing either revocation identity."""
+    session = _active_session(request, token, now, revoked)
+    if response.prepared or session is None or not session.trusted:
         return False
-    _write_session_cookie(response, request, token, trusted=True, session_id=identity[0], now=now)
+    renewed = BrowserSession(
+        session.browser_id,
+        session.credential_id,
+        _timestamp(now) + BROWSER_SESSION_MAX_AGE_SECONDS,
+        True,
+    )
+    _write_session_cookie(response, request, token, renewed)
     return True
 
 
@@ -247,19 +241,13 @@ def clear_session_cookie(response, request):
     )
 
 
-def _revoke_trusted_cookie(request, token, revoked, save_revocations):
-    """Invalidate the authenticated identity for the longest outstanding renewal."""
-    identity = trusted_session_identity(
-        request.cookies.get(SESSION_COOKIE, ""), token, allow_expired=True
-    )
-    if identity is None:
-        return False
-    session_id, expiry = identity
+def _revoke_session(session_id, expiry, revoked, save_revocations):
+    """Invalidate a browser or its old credential for the longest outstanding expiry."""
     revoked[session_id] = max(
-        expiry, _timestamp() + TRUSTED_SESSION_MAX_AGE_SECONDS, revoked.get(session_id, 0)
+        expiry, _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS, revoked.get(session_id, 0)
     )
     if save_revocations is None:
-        return True
+        return
     try:
         save_revocations()
     except OSError:
@@ -270,7 +258,6 @@ def _revoke_trusted_cookie(request, token, revoked, save_revocations):
             text="Browser session revocation could not be saved. Check application storage and retry.",
             headers={"Cache-Control": "no-store"},
         ) from None
-    return True
 
 
 def sign_in_response(request, *, token, revoked, changes, expected_host=None):
@@ -290,9 +277,9 @@ def sign_out_response(request, *, token, revoked, changes, expected_host=None):
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
-    authenticated = has_session_cookie(request, token, revoked=revoked)
-    recognized = _revoke_trusted_cookie(request, token, revoked, changes.save_revocations)
-    if authenticated or recognized:
+    session = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
+    if session is not None:
+        _revoke_session(session.browser_id, session.expires, revoked, changes.save_revocations)
         changes.generation += 1
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"

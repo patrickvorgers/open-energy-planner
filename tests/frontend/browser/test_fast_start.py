@@ -51,7 +51,9 @@ def test_home_assistant_frame_loads_before_notices_and_simulations(app_page):
     with page.expect_request("**/v1/notifications") as notification_read:
         for route in notices:
             route.fulfill(response=route.fetch())
-    assert notification_read.value.headers.get("authorization") == "Bearer " + TOKEN
+    headers = notification_read.value.all_headers()
+    assert "authorization" not in headers
+    assert "oep_session=" in headers["cookie"]
     page.screenshot(
         path=str(captures / f"planning-{page.viewport_size['width']}.png"), full_page=True
     )
@@ -179,7 +181,7 @@ def test_late_shell_notifications_recover_the_content_result(app_page):
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
 def test_early_connection_loads_notices_after_the_initial_session_read_fails(app_page):
-    """A buffered standalone token immediately reads real authenticated notices after module binding."""
+    """A successful early sign-in lets the late module read notices using its cookie."""
     page, url = app_page
     beginning = datetime.now(UTC)
     page.clock.install(time=beginning)
@@ -203,12 +205,12 @@ def test_early_connection_loads_notices_after_the_initial_session_read_fails(app
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#plan-chart-legend")).to_contain_text("Grid import")
     assert len(held) == 1
-    page.context.clear_cookies(name="oep_session")
-    assert page.request.get(url + "/v1/notifications").status == 401
     with page.expect_response("**/v1/notifications", timeout=5000) as notification:
         held[0].fulfill(response=held[0].fetch())
     assert notification.value.status == 200
-    assert notification.value.request.headers.get("authorization") == "Bearer " + TOKEN
+    headers = notification.value.request.all_headers()
+    assert "authorization" not in headers
+    assert "oep_session=" in headers["cookie"]
     notices = notification.value.json()["notifications"]
     assert notices
     expect(

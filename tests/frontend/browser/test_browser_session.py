@@ -197,14 +197,14 @@ def test_sign_out_reloads_another_standalone_view_with_a_retained_token(app_page
     assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
 
 
-@pytest.mark.parametrize("storage_available", [True, False], ids=["storage", "channel"])
-def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(
-    app_page, storage_available
-):
+@pytest.mark.parametrize("notification", ["storage", "channel", "unavailable"])
+def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_page, notification):
     """Keep the draft, clear its token and reauthenticate even without storage events."""
     page, url = app_page
     discover(page, url)
     contract = page.context.new_page()
+    if notification == "unavailable":
+        contract.add_init_script("window.BroadcastChannel = undefined;")
     contract.goto(url + "/contract")
     expect(contract.locator("#contract-connect")).to_be_visible()
     contract.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -227,7 +227,7 @@ def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(
         dialog.dismiss()
 
     contract.on("dialog", dismiss_reload)
-    if not storage_available:
+    if notification != "storage":
         page.evaluate("""() => {
             const setItem = Storage.prototype.setItem;
             Storage.prototype.setItem = function (key, value) {
@@ -240,11 +240,15 @@ def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(
         "button", name="Discard and leave", exact=True
     ).click()
     expect(page.locator("#connect")).to_be_visible()
-    for _ in range(100):
-        if dialogs:
-            break
-        page.wait_for_timeout(20)
-    assert dialogs == ["beforeunload"]
+    if notification != "unavailable":
+        for _ in range(100):
+            if dialogs:
+                break
+            page.wait_for_timeout(20)
+        assert dialogs == ["beforeunload"]
+    else:
+        assert not dialogs
+        expect(contract.locator("#contract-connect")).to_be_hidden()
     expect(formula).to_have_value("market + 0.12")
 
     with contract.expect_response(

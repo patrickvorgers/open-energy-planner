@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import time
 from base64 import urlsafe_b64encode
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import DummyCookieJar, web
@@ -14,8 +15,8 @@ from open_energy_planner.app import create_app
 from open_energy_planner.frontend.session import (
     BROWSER_SESSION_CHANGES,
     SESSION_REVOCATION_BLOCK_ALL,
-    trusted_session_expiry,
-    trusted_session_identity,
+    _decode_session,
+    has_session_cookie,
 )
 
 TEST_TOKEN = "browser-session-test-0123456789abcdef"
@@ -28,15 +29,22 @@ SESSION_ID = "a" * 32
 
 def _cookie_cipher(token):
     """Implement the documented key derivation independently of the session module."""
-    key = hmac.digest(
-        token.encode(), b"open-energy-planner-browser-session-trusted-fernet", "sha256"
-    )
+    key = hmac.digest(token.encode(), b"open-energy-planner-browser-session-fernet", "sha256")
     return Fernet(urlsafe_b64encode(key))
 
 
 def _trusted_cookie_fixture(token, session_id, expires):
     """Create an independent trusted cookie covering expiry and restart cases."""
-    return _cookie_cipher(token).encrypt(f"{session_id}.{int(expires)}".encode()).decode()
+    payload = f"{session_id}.{'b' * 32}.{int(expires)}.1".encode()
+    return _cookie_cipher(token).encrypt(payload).decode()
+
+
+def trusted_session_expiry(value, token, now, revoked=None):
+    """Test expiry through the same admission check as an HTTP cookie request."""
+    request = SimpleNamespace(cookies={SESSION_COOKIE: value})
+    if has_session_cookie(request, token, now, revoked):
+        return _decode_session(value, token).expires
+    return None
 
 
 MAX_AGE_SECONDS = 34560000
@@ -58,8 +66,8 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             default_cookie = response.cookies[SESSION_COOKIE]
-            assert "." not in default_cookie.value
-            assert len(default_cookie.value) == 64 and TEST_TOKEN not in default_cookie.value
+            assert not _decode_session(default_cookie.value, TEST_TOKEN).trusted
+            assert TEST_TOKEN not in default_cookie.value
             assert not default_cookie.get("max-age")
             assert not default_cookie.get("expires")
 
@@ -78,7 +86,7 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             insecure_cookie = response.cookies[SESSION_COOKIE]
-            assert "." not in insecure_cookie.value
+            assert not _decode_session(insecure_cookie.value, TEST_TOKEN).trusted
             assert not insecure_cookie.get("max-age")
             assert not insecure_cookie["secure"]
 
@@ -99,7 +107,8 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             assert response.status == 200
             trusted_cookie = response.cookies[SESSION_COOKIE]
             plaintext = _cookie_cipher(TEST_TOKEN).decrypt(trusted_cookie.value.encode()).decode()
-            identity, expiry = plaintext.split(".")
+            identity, credential, expiry, mode = plaintext.split(".")
+            assert len(credential) == 32 and mode == "1"
             assert len(identity) == 32
             assert int(expiry) > time.time()
             assert identity not in trusted_cookie.value
@@ -122,7 +131,7 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             loopback_cookie = response.cookies[SESSION_COOKIE]
-            assert trusted_session_identity(loopback_cookie.value, TEST_TOKEN) is not None
+            assert _decode_session(loopback_cookie.value, TEST_TOKEN).trusted
             assert loopback_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert not loopback_cookie["secure"]
 
@@ -148,7 +157,7 @@ def test_trusted_cookie_validates_authenticity_expiry_and_token_rotation(tmp_pat
     value = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now + 60)
     assert TEST_TOKEN not in value and SESSION_ID not in value
     payload = _cookie_cipher(TEST_TOKEN).decrypt(value.encode())
-    assert payload == f"{SESSION_ID}.{now + 60}".encode()
+    assert payload == f"{SESSION_ID}.{'b' * 32}.{now + 60}.1".encode()
     assert trusted_session_expiry(value, TEST_TOKEN, now) == now + 60
     tampered_cookie = "A" + value[1:]
     assert tampered_cookie != value
@@ -196,10 +205,9 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
             )
             assert response.status == 200
             renewed = response.cookies[SESSION_COOKIE]
-            renewed_identity, renewed_expiry = trusted_session_identity(
-                renewed.value, TEST_TOKEN, now
-            )
-            assert renewed_identity == session_id
+            identity = _decode_session(renewed.value, TEST_TOKEN)
+            renewed_expiry = identity.expires
+            assert identity.browser_id == session_id
             assert renewed["max-age"] == str(MAX_AGE_SECONDS)
             assert renewed_expiry >= now + MAX_AGE_SECONDS - 5
             assert renewed_expiry > now + 30
@@ -208,7 +216,8 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     asyncio.run(scenario())
 
 
-def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path):
+@pytest.mark.parametrize("trust", [False, True])
+def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path, trust):
     """Sign-out with the earlier cookie revokes a replacement already issued by the server."""
 
     async def scenario():
@@ -236,7 +245,7 @@ def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path):
                         headers={
                             **old_headers,
                             "Authorization": f"Bearer {TEST_TOKEN}",
-                            TRUST_REQUEST_HEADER: "1",
+                            TRUST_REQUEST_HEADER: "1" if trust else "0",
                         },
                     )
                 )
@@ -252,7 +261,7 @@ def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path):
             assert late_response.status == 204
             replacement = late_response.cookies[SESSION_COOKIE]
             assert replacement.value != old_cookie
-            assert replacement["max-age"] == str(MAX_AGE_SECONDS)
+            assert replacement["max-age"] == (str(MAX_AGE_SECONDS) if trust else "")
             for value in (old_cookie, replacement.value):
                 cookie_headers = {"Cookie": f"{SESSION_COOKIE}={value}"}
                 assert (await client.get("/v1/readiness", headers=cookie_headers)).status == 401
@@ -265,10 +274,10 @@ def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path):
                 },
             )
             assert fresh.status == 204
-            fresh_identity, _ = trusted_session_identity(
-                fresh.cookies[SESSION_COOKIE].value, TEST_TOKEN
+            assert (
+                _decode_session(fresh.cookies[SESSION_COOKIE].value, TEST_TOKEN).browser_id
+                != SESSION_ID
             )
-            assert fresh_identity != SESSION_ID
 
     asyncio.run(scenario())
 
@@ -289,10 +298,7 @@ def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
                 },
             )
             assert trusted.status == 200
-            assert (
-                trusted_session_identity(trusted.cookies[SESSION_COOKIE].value, TEST_TOKEN)
-                is not None
-            )
+            assert _decode_session(trusted.cookies[SESSION_COOKIE].value, TEST_TOKEN).trusted
 
             untrusted = await client.get(
                 "/v1/notifications",
@@ -304,14 +310,15 @@ def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
             )
             assert untrusted.status == 200
             cookie = untrusted.cookies[SESSION_COOKIE]
-            assert "." not in cookie.value
+            assert not _decode_session(cookie.value, TEST_TOKEN).trusted
             assert not cookie.get("max-age")
             assert not cookie.get("expires")
 
     asyncio.run(scenario())
 
 
-def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_path):
+@pytest.mark.parametrize("trust", [False, True])
+def test_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_path, trust):
     """Cookie auth keeps same-origin writes, rejects MCP, and clears only after same-origin logout."""
 
     async def scenario():
@@ -322,13 +329,13 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
                 headers={
                     "Authorization": f"Bearer {TEST_TOKEN}",
                     BROWSER_SESSION_HEADER: "1",
-                    TRUST_REQUEST_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1" if trust else "0",
                     "Sec-Fetch-Mode": "cors",
                 },
             )
             assert response.status == 200
-            trusted_value = response.cookies[SESSION_COOKIE].value
-            session_id, _ = trusted_session_identity(trusted_value, TEST_TOKEN)
+            cookie_value = response.cookies[SESSION_COOKIE].value
+            session_id = _decode_session(cookie_value, TEST_TOKEN).browser_id
             assert len(session_id) == 32
             origin = str(client.make_url("/")).rstrip("/")
 
@@ -365,7 +372,7 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             assert signed_out.cookies[SESSION_COOKIE].value == ""
             assert signed_out.cookies[SESSION_COOKIE]["max-age"] == "0"
             for revoked_value in (
-                trusted_value,
+                cookie_value,
                 _trusted_cookie_fixture(TEST_TOKEN, session_id, int(time.time()) + MAX_AGE_SECONDS),
             ):
                 assert (
@@ -523,6 +530,6 @@ def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pendi
             fresh = await client.get("/v1/readiness", headers=wants_trust)
             assert fresh.status == 200
             assert fresh.cookies[SESSION_COOKIE]["max-age"] == str(MAX_AGE_SECONDS)
-            assert not fresh.cookies[SESSION_COOKIE].value.startswith(f"{SESSION_ID}.")
+            assert _decode_session(fresh.cookies[SESSION_COOKIE].value, TEST_TOKEN).trusted
 
     asyncio.run(scenario())
