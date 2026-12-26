@@ -7,6 +7,7 @@ from math import ceil
 from uuid import uuid4
 
 from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
+from open_energy_planner.installation.monthly_peak import peak_summary
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
@@ -514,6 +515,11 @@ def plan_document(snapshot, result, costs, now):
         "ev_context": _ev_context(snapshot),
         "independent_costs": asdict(costs),
         "expected_flows": expected_flows,
+        **(
+            {"monthly_peaks": peak_summary(problem.monthly_peak, problem.intervals, plan.flows)}
+            if problem.monthly_peak is not None
+            else {}
+        ),
         "expected_bonuses": [asdict(bonus_result) for bonus_result in plan.export_bonus_results],
         "steps": steps,
         **({"battery_calibration": calibration} if calibration else {}),

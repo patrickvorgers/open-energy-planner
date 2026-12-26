@@ -809,6 +809,7 @@ def test_settlement_bridge_reads_native_recorder_and_labels_hourly_reconstructio
     [
         ("settlement_request", "settlement_bridge"),
         ("forecast_quality_request", "forecast_history_bridge"),
+        ("monthly_peak_request", "monthly_peak_bridge"),
     ],
 )
 @pytest.mark.parametrize("failure", [ValueError, TimeoutError])

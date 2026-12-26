@@ -18,6 +18,7 @@ from open_energy_planner.home_assistant.observation_wire import (
     configuration_document,
     observation_status,
 )
+from open_energy_planner.home_assistant.routes import authorized_recorder_peer
 from open_energy_planner.home_assistant.source_choices import configured_sources
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings as installation_warnings
@@ -41,6 +42,22 @@ def _defer_history_request(document, live, usable):
     if live and usable and live.background_work.planning.is_set():
         return {**document, "request": None}
     return document
+
+
+def monthly_peak_offer(installation, live, now, paired_peer):
+    """Offer optional grid history only between planning rounds."""
+    if not paired_peer:
+        return {}
+    settings = installation.current
+    if settings is None or settings.monthly_peak_target_kw is None or settings.monthly_peak_entity:
+        return {"monthly_peak_history_pending": False}
+    if (
+        not (live and live.report and live.report.location)
+        or live.background_work.planning.is_set()
+    ):
+        return {}
+    offer = installation.monthly_peak.recorded.request(settings, now, live.report.location.timezone)
+    return {"monthly_peak_request": offer, "monthly_peak_history_pending": bool(offer)}
 
 
 def device_catalogue(installation, solar, setup, installation_basis, synthetic_batteries, live):
@@ -247,6 +264,9 @@ def create_snapshot_handler(
                 "release": RELEASE,
                 **({"background_paused": True} if background_paused else {}),
                 "settlement_request": settlement_offer,
+                **monthly_peak_offer(
+                    installation, live, now, ha_requests and authorized_recorder_peer(request)
+                ),
                 "settlement_history_pending": settlement_pending,
                 "savings_status": {
                     "issue": savings_runtime.issue,

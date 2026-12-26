@@ -244,6 +244,12 @@ class InstallationBasisSource:
             raise InputsUnavailable("solar_forecast_unavailable")
         return solar.configuration, pv
 
+    def _peak_policy(self, settings, report, now, island_mode):
+        """Use the billing peak only for an opted-in, grid-connected installation."""
+        if island_mode or settings.monthly_peak_target_kw is None:
+            return None
+        return self.store.monthly_peak.policy(settings, report, now)
+
     def current(self, configuration, now, *, report=None, island_mode=False):
         """Reject missing core inputs and compile every converter only at its own AC/DC boundary."""
         settings = self.store.current
@@ -269,6 +275,7 @@ class InstallationBasisSource:
             settings.import_limit_w,
             settings.export_limit_w,
             connection_phases=settings.effective_connection_phases,
+            monthly_peak=self._peak_policy(settings, report, now, island_mode),
         )
         solar_evidence = (
             (

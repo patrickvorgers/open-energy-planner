@@ -37,6 +37,7 @@ from .command_projection import command_event, guard_local_commands
 from .const import DOMAIN, RELEASE, projection_id
 from .history import HistoryBridge
 from .market_prices import MarketPriceBridge
+from .monthly_peak import MonthlyPeakBridge
 from .observation_bridge import ObservationBridge
 from .observation_push import ObservationPush
 from .plan_status_watch import watch_plan_status
@@ -196,6 +197,7 @@ class PlanCoordinator:
         self.solar_forecast_generation = None
         self.history_bridge = HistoryBridge(hass)
         self.settlement_bridge = SettlementBridge(hass)
+        self.monthly_peak_bridge = MonthlyPeakBridge(hass)
         self.demand_history_bridge = HistoryBridge(hass)
         self.forecast_history_bridge = HistoryBridge(hass)
         self.solar_history_bridge = HistoryBridge(hass)
@@ -970,12 +972,19 @@ class PlanCoordinator:
                 "/v1/settlement",
                 "Settlement",
             ),
+            (
+                "monthly_peak_request",
+                "monthly_peak_history_pending",
+                self.monthly_peak_bridge,
+                "/v1/ha/monthly-peak",
+                "Monthly peak",
+            ),
         ):
             pending_history = data.get(request_key)
             if not pending_history:
                 if data.get(pending_key) is False:
                     self.history_failures.pop(endpoint, None)
-                else:
+                elif request_key != "monthly_peak_request" or data.get(pending_key):
                     self._record_history_failure(endpoint, label)
                 continue
             if request_key == "settlement_request":

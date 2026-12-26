@@ -160,6 +160,8 @@ class _SnapshotRecordMixin:
         record = asdict(self)
         record.pop("future_expiry_source")
         _omit_unassigned_phase_evidence(record["problem"])
+        if self.problem.monthly_peak is None:
+            record["problem"].pop("monthly_peak")
         for field, absent in (
             ("solver_budget_s", None),
             ("financial_tolerance", None),
