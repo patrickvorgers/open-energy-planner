@@ -292,6 +292,10 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
             assert (await client.get("/v1/storage/migration")).status == 401
 
             monkeypatch.setattr(host, "save_session_revocations", original_save)
+            if not sign_out:
+                conflict = await remove_trust()
+                assert conflict.status == 409
+                assert "oep_session" not in conflict.cookies
             retried = await remove_trust()
             assert retried.status == (303 if sign_out else 204)
             assert retried.cookies["oep_session"]["max-age"] == ("0" if sign_out else "")

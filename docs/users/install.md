@@ -289,12 +289,14 @@ sign-out. Restoring an older token can undo a token rotation.
 If either item is unavailable, replace the installation token while OEP is
 stopped. Set a fresh `OEP_API_TOKEN` if you use that variable. Otherwise, move
 the restored `administration-token` out of the app data directory. OEP then
-generates a fresh token on startup, which you can retrieve as in step 4. The
-Compose health check uses the environment token when set and otherwise reads
-the token file. A fresh token invalidates all prior browser sessions. If the
-revocation file is damaged, replace it with a known good copy. If you have no
-such copy, move the damaged file aside while OEP is stopped and rotate the
-installation token before startup.
+generates a fresh token on startup, which you can retrieve as in step 4. If you
+changed `OEP_API_TOKEN`, recreate the container with
+`docker compose -f compose.ha-container.yaml up -d --force-recreate` so it receives
+the new value. Sign in with the new token and verify in a separate private
+browser window that OEP rejects the previous token. A fresh token invalidates
+all prior browser sessions. If the revocation file is damaged, replace it with
+a known good copy. If you have no such copy, move the damaged file aside while
+OEP is stopped and rotate the installation token before startup.
 
 In Home Assistant, open **Settings > Devices & services > Add integration**,
 choose **Open Energy Planner**, and enter the existing app URL and the new

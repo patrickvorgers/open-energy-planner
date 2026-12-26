@@ -282,6 +282,50 @@ def test_sign_out_revokes_trusted_sign_in_response_in_transit(tmp_path, trust):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("second_trust", ["0", "1"])
+def test_stale_sign_in_cannot_leave_trusted_successor_active(tmp_path, second_trust):
+    """Competing sign-ins using one predecessor cannot leave a trusted cookie active."""
+
+    async def scenario():
+        """Submit overlapping scope choices and retry with temporary access."""
+        app = create_app(tmp_path, TEST_TOKEN)
+        async with TestClient(TestServer(app), cookie_jar=DummyCookieJar()) as client:
+            login_headers = {
+                "Origin": str(client.make_url("/").origin()),
+                "Authorization": f"Bearer {TEST_TOKEN}",
+            }
+            original = await client.post("/setup/sign-in", headers=login_headers)
+            assert original.status == 204
+            same_browser = {
+                **login_headers,
+                "Cookie": f"{SESSION_COOKIE}={original.cookies[SESSION_COOKIE].value}",
+            }
+            trusted = await client.post(
+                "/setup/sign-in", headers={**same_browser, TRUST_REQUEST_HEADER: "1"}
+            )
+            assert trusted.status == 204
+            assert trusted.cookies[SESSION_COOKIE]["max-age"] == str(MAX_AGE_SECONDS)
+            trusted_cookie = {"Cookie": f"{SESSION_COOKIE}={trusted.cookies[SESSION_COOKIE].value}"}
+            assert (await client.get("/v1/readiness", headers=trusted_cookie)).status == 200
+
+            repeated = await client.post(
+                "/setup/sign-in", headers={**same_browser, TRUST_REQUEST_HEADER: second_trust}
+            )
+            assert repeated.status == 409
+            assert SESSION_COOKIE not in repeated.cookies
+            assert (await client.get("/v1/readiness", headers=trusted_cookie)).status == 401
+
+            retried = await client.post("/setup/sign-in", headers=same_browser)
+            assert retried.status == 204
+            temporary = retried.cookies[SESSION_COOKIE]
+            assert not temporary["max-age"]
+            temporary_cookie = {"Cookie": f"{SESSION_COOKIE}={temporary.value}"}
+            assert (await client.get("/v1/readiness", headers=temporary_cookie)).status == 200
+            assert (await client.get("/v1/readiness", headers=trusted_cookie)).status == 401
+
+    asyncio.run(scenario())
+
+
 def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
     """An explicit unchecked login returns the browser to a session-only cookie."""
 

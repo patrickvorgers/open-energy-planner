@@ -193,9 +193,20 @@ def _sign_in_session(request, token, revoked, changes):
     existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
     trusted = _trust_requested(request) and trust_allowed(request)
     expiry = _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS
-    if existing is None or existing.browser_id in revoked:
+    if existing is None:
         return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
-    if existing.trusted == trusted and existing.credential_id not in revoked:
+    if existing.browser_id in revoked:
+        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
+        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
+    if existing.credential_id in revoked:
+        # A replacement may still be in transit, so invalidate the shared browser identity.
+        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
+        changes.generation += 1
+        raise web.HTTPConflict(
+            text="The browser session changed while signing in. Sign in again.",
+            headers={"Cache-Control": "no-store"},
+        )
+    if existing.trusted == trusted:
         return BrowserSession(existing.browser_id, existing.credential_id, expiry, trusted)
     _revoke_session(existing.credential_id, existing.expires, revoked, changes.save_revocations)
     changes.generation += 1

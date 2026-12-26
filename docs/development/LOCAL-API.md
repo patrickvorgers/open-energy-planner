@@ -12,6 +12,10 @@ HA OS exposes administration through authenticated HA ingress and pairs automati
 
 Standalone browser login issues an encrypted, server-revocable `oep_session` cookie. It is session-only unless the user selects **Trust this browser** on HTTPS or loopback. The browser sends the Bearer token only to its sign-in exchange and sends `X-OEP-Trust-Browser: 1` when selected. Both scopes are invalidated by browser sign-out. Cookie-authenticated writes require an `Origin` matching the public host. The MCP endpoint never accepts this cookie in place of its Bearer or OAuth credentials.
 
+If a sign-in presents a cookie already replaced by a scope change, OEP invalidates
+that browser's outstanding cookies and returns HTTP 409. Submit the installation
+token again to start a fresh session with the selected scope.
+
 - `GET /v1/readiness`: app-owned health probe with source mode, planning status and whether a committed plan exists. Compose treats a reachable HA-mode app awaiting configuration as healthy. Synthetic mode waits for a first validated plan. The probe leaves planning and history work to their runtime owners.
 - `GET /v1/ha/plan-status`: small status containing the installation ID, configuration revision, committed enable intent, planning status, active plan ID, and acknowledged plan ID. A pending pause with a retained plan returns `command_suspended: true` and no active plan ID. Home Assistant withdraws commands during the write and saves the pause only after it commits. If the write fails, the same plan can recover within its validity. The status performs no plan projection, historical read, or planning refresh.
 - `GET /v1/ha/plan-status/watch?cursor=...`: authenticated advisory wake signal for plan reconciliation. See [plan status subscription](#plan-status-subscription).
