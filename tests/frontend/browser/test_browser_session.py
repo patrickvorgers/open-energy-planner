@@ -5,7 +5,7 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import TOKEN, discover
 
 
 def _session_cookie(page, url):
@@ -113,6 +113,30 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
     assert session["authenticated"] is False
 
 
+def test_trusted_sign_in_survives_aborted_notification_read(app_page):
+    """Background notification reads cannot consume the token form's browser-session exchange."""
+    page, url = app_page
+    expect(page.locator(".notification-center")).to_be_attached()
+    aborted = []
+
+    def abort_notifications(route):
+        """Fail the notification read started by the shared submit listener."""
+        aborted.append(route.request.url)
+        route.abort()
+
+    page.route("**/v1/notifications", abort_notifications)
+    trust = page.get_by_role("checkbox", name="Trust this browser", exact=True)
+    trust.check()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#installation-shell")).to_be_visible()
+
+    cookie = _session_cookie(page, url)
+    assert len(cookie["value"].split(".")) == 3
+    assert cookie["expires"] > time.time() + 399 * 86400
+    assert aborted
+
+
 def test_embedded_workspace_exposes_shell_sign_out_after_trusted_login(app_page):
     """A trusted login inside the workspace frame updates the shell sign-out and clears the cookie."""
     page, url = app_page
@@ -143,6 +167,61 @@ def test_sign_out_reloads_another_standalone_view_with_a_retained_token(app_page
     expect(page.locator("#connect")).to_be_visible()
     expect(other.locator("#connect")).to_be_visible()
     assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
+
+
+def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_page):
+    """Cancelling a reload preserves the draft and leaves no usable in-memory Bearer credential."""
+    page, url = app_page
+    discover(page, url)
+    contract = page.context.new_page()
+    contract.goto(url + "/contract")
+    expect(contract.locator("#contract-connect")).to_be_visible()
+    contract.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    contract.get_by_role("button", name="Connect", exact=True).click()
+    expect(contract.locator("#contract-editor")).to_be_visible()
+    formula = contract.get_by_label("Import formula", exact=True).first
+    formula.fill("market + 0.12")
+    expect(contract.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
+
+    page.get_by_role("checkbox", name="Trust this browser", exact=True).check()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#installation-shell")).to_be_visible()
+
+    dialogs = []
+
+    def dismiss_reload(dialog):
+        """Keep the dirty contract open by declining its native unload prompt."""
+        dialogs.append(dialog.type)
+        dialog.dismiss()
+
+    contract.on("dialog", dismiss_reload)
+    _open_sign_out(page).click()
+    page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
+        "button", name="Discard and leave", exact=True
+    ).click()
+    expect(page.locator("#connect")).to_be_visible()
+    for _ in range(100):
+        if dialogs:
+            break
+        page.wait_for_timeout(20)
+    assert dialogs == ["beforeunload"]
+    expect(formula).to_have_value("market + 0.12")
+
+    preview_requests = []
+    contract.on(
+        "request",
+        lambda request: (
+            preview_requests.append(request.url)
+            if request.url.endswith("/v1/contracts/preview")
+            else None
+        ),
+    )
+    formula.fill("market + 0.13")
+    expect(contract.locator("#contract-save-state")).to_contain_text(
+        "The installation token was rejected.", timeout=3000
+    )
+    assert preview_requests == []
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

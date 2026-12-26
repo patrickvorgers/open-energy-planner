@@ -250,7 +250,11 @@ select **Cancel** if that form appears and return to step 3.
    never crosses the LAN over plain HTTP. To use the browser interface from
    another device, connect Home Assistant from another Docker network, or connect
    Home Assistant on another host, put an HTTPS reverse proxy with a trusted
-   certificate in front of `127.0.0.1:8099` and use its `https://` address. Do
+   certificate in front of `127.0.0.1:8099` and use its `https://` address.
+   Configure the proxy to preserve the public `Host`, forward
+   `X-Forwarded-Proto: https`, and overwrite any client-supplied `Host` or
+   `X-Forwarded-Proto` headers instead of passing them through. Without that
+   protocol forwarding, persistent browser trust is unavailable over HTTPS. Do
    not publish port `8099` directly on a LAN interface or share its plain HTTP
    port across Docker networks. If your Docker setup needs another host address
    or port, change the host side of `"127.0.0.1:8099:8099"` in

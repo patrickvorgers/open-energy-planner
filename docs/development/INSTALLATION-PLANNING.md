@@ -266,16 +266,21 @@ renewed on authenticated use while preserving its session identity. Invalid,
 tampered, expired or signed-out session identities are rejected. Replacing the
 administration token invalidates every trusted cookie because the signature
 depends on the current token. The token form binds its browser-session and
-optional trust decision to the initial Bearer request with per-request
-`X-OEP-Browser-Session` and `X-OEP-Trust-Browser` headers. Background Bearer
-requests renew an existing trusted cookie but never establish a new browser
-session.
+optional trust decision to the explicit page read after token submission with
+per-request `X-OEP-Browser-Session` and `X-OEP-Trust-Browser` headers.
+Background notification and event reads stay outside that exchange. Other
+Bearer requests renew an existing trusted cookie but never establish a new
+browser session.
 
 Standalone cookie-authenticated writes keep the existing same-origin Origin
 check. `POST /setup/sign-out` requires the same Origin and clears the cookie
 before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
 session identity so an overlapping response cannot restore a renewed cookie.
 The private revocation list is persisted in app state across restarts.
+The canonical
+[standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
+requires the TLS-terminating proxy to preserve the public `Host`, forward
+`X-Forwarded-Proto: https`, and overwrite client-supplied forwarding headers.
 If existing revocation state is unreadable, persistent trust is disabled until
 that state can be read.
 Other same-origin views are told to reload and drop any in-memory token. MCP and

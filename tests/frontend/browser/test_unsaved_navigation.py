@@ -261,6 +261,32 @@ def test_sign_out_confirms_draft_and_keeps_unload_guard_for_delayed_post(app_pag
     assert native_dialogs == ["beforeunload"]
 
 
+def test_sign_out_timeout_releases_draft_lock_and_preserves_session(app_site, browser):
+    """A stalled sign-out times out without discarding the draft or clearing the browser cookie."""
+    with browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US") as context:
+        page = context.new_page()
+        page.goto(app_site + "/setup")
+        discover(page, app_site)
+        sign_in(page)
+        expect(page.locator("#installation-shell")).to_be_visible()
+        page.goto(app_site + "/appliance-settings/ev")
+        expect(page.locator("#settings")).to_be_visible()
+        capacity = add_vehicle_draft(page)
+        page.route(app_site + "/setup/sign-out", lambda _route: None)
+        sign_out = page.get_by_role("button", name="Sign out", exact=True)
+        sign_out.scroll_into_view_if_needed()
+        sign_out.click()
+        page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
+            "button", name="Discard and leave", exact=True
+        ).click()
+        expect(capacity).to_be_disabled()
+        expect(sign_out).to_be_disabled()
+        expect(sign_out).to_be_enabled(timeout=8000)
+        expect(capacity).to_be_enabled()
+        expect(capacity).to_have_value("74")
+        assert any(cookie["name"] == "oep_session" for cookie in context.cookies(app_site))
+
+
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_navigation_waits_for_save_and_preserves_failed_write_edits(app_page):
     """A held real save blocks navigation, and a failed save leaves the edited vehicle available."""

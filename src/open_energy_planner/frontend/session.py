@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import ipaddress
+import logging
 import secrets
 import string
 import time
@@ -79,8 +80,8 @@ def _session_revoked(session_id, revoked):
     )
 
 
-def trusted_session_identity(value, token, now=None, revoked=None):
-    """Return the signed session identity and expiry, rejecting invalid or revoked cookies."""
+def trusted_session_identity(value, token, now=None, revoked=None, *, allow_expired=False):
+    """Return the signed identity and expiry, allowing an expired cookie only for sign-out."""
     if not token or not value:
         return None
     parts = value.split(".")
@@ -94,7 +95,7 @@ def trusted_session_identity(value, token, now=None, revoked=None):
     ):
         return None
     expires = int(expires_text)
-    if expires <= _timestamp(now) or _session_revoked(session_id, revoked):
+    if (not allow_expired and expires <= _timestamp(now)) or _session_revoked(session_id, revoked):
         return None
     return session_id, expires
 
@@ -205,11 +206,14 @@ def set_session_cookie(response, request, token, *, now=None, revoked=None):
     """Remember the browser without script access, persistent only when opted in."""
     if response.prepared:
         return
-    existing = trusted_session_identity(
-        request.cookies.get(SESSION_COOKIE, ""), token, now, revoked
+    requested = _trust_requested(request)
+    existing = (
+        trusted_session_identity(request.cookies.get(SESSION_COOKIE, ""), token, now, revoked)
+        if requested
+        else None
     )
-    trusted = existing is not None or (
-        _trust_requested(request)
+    trusted = (
+        requested
         and trust_allowed(request)
         and (revoked is None or SESSION_REVOCATION_BLOCK_ALL not in revoked)
     )
@@ -254,7 +258,7 @@ def sign_out_response(
         raise web.HTTPForbidden(text="Cross-site request rejected.")
     if token and revoked is not None:
         identity = trusted_session_identity(
-            request.cookies.get(SESSION_COOKIE, ""), token, revoked=None
+            request.cookies.get(SESSION_COOKIE, ""), token, revoked=None, allow_expired=True
         )
         if identity is not None:
             retained = max(
@@ -264,7 +268,16 @@ def sign_out_response(
             )
             revoked[identity[0]] = retained
             if save_revocations is not None:
-                save_revocations()
+                try:
+                    save_revocations()
+                except OSError:
+                    logging.getLogger(__name__).error(
+                        "Could not persist browser sign-out. Retry after checking application storage."
+                    )
+                    raise web.HTTPServiceUnavailable(
+                        text="Sign-out could not be saved. Check application storage and retry.",
+                        headers={"Cache-Control": "no-store"},
+                    ) from None
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)

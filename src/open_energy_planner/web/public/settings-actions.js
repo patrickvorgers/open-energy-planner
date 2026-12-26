@@ -8,6 +8,7 @@ import {
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
+const SIGN_OUT_TIMEOUT_MILLISECONDS = 5000;
 const BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS = 250;
 const SESSION_REFRESH_DELAY_MILLISECONDS = 400;
 const SESSION_REFRESH_RETRY_MILLISECONDS = 1600;
@@ -18,6 +19,7 @@ const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
 let lastSessionState = "";
 let pendingBrowserLogin;
+let signedOut = false;
 let browserSessionRequestsBound = false;
 let signOutBroadcastBound = false;
 
@@ -34,16 +36,35 @@ function requestBrowserSession(trusted) {
     setTimeout(() => { pendingBrowserLogin = undefined; }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
 }
 
-/** Add browser-session and trust headers only to the token form's initial Bearer request. */
+/** Combine request headers so the wrapper can inspect Request objects and init overrides alike. */
+function browserRequestHeaders(input, init) {
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+    return headers;
+}
+
+/** Leave background notification and event reads outside the one-shot login exchange. */
+function isBackgroundSessionRequest(target) {
+    return target.pathname.endsWith("/v1/notifications")
+        || target.pathname.endsWith("/v1/events");
+}
+
+/** Bind login headers to the explicit page read after a token submit and block retained tokens after sign-out. */
 function bindBrowserSessionRequests() {
     if (browserSessionRequestsBound) return;
     browserSessionRequestsBound = true;
     const nativeFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
-        if (!pendingBrowserLogin || input instanceof Request) return nativeFetch(input, init);
-        const headers = new Headers(init?.headers || {});
-        const target = new URL(input, location.href);
-        if (target.origin !== location.origin || !headers.get("Authorization")?.startsWith("Bearer ")) {
+        const target = new URL(input instanceof Request ? input.url : input, location.href);
+        if (target.origin !== location.origin || (!signedOut && !pendingBrowserLogin)) {
+            return nativeFetch(input, init);
+        }
+        const headers = browserRequestHeaders(input, init);
+        const bearer = headers.get("Authorization")?.startsWith("Bearer ") === true;
+        if (signedOut && bearer) {
+            return Promise.reject(new DOMException(message("The installation token was rejected."), "AbortError"));
+        }
+        if (!pendingBrowserLogin || !bearer || isBackgroundSessionRequest(target)) {
             return nativeFetch(input, init);
         }
         const login = pendingBrowserLogin;
@@ -54,12 +75,24 @@ function bindBrowserSessionRequests() {
     };
 }
 
+/** Keep an embedded view from launching a second reload while its workspace shell does so. */
+function embeddedWorkspaceContent() {
+    try {
+        const frame = parent.document.getElementById("workspace-content");
+        return parent !== window && frame?.contentWindow === window;
+    } catch {
+        return false;
+    }
+}
+
 /** Reload same-origin views that still hold an in-memory token after another view signs out. */
 function bindSignOutBroadcast() {
     if (signOutBroadcastBound) return;
     signOutBroadcastBound = true;
     window.addEventListener("storage", event => {
-        if (event.key === SIGN_OUT_EVENT_KEY) location.reload();
+        if (event.key !== SIGN_OUT_EVENT_KEY) return;
+        signedOut = true;
+        if (!embeddedWorkspaceContent()) location.reload();
     });
 }
 
@@ -313,6 +346,7 @@ export function bindSettingsActions() {
     const signOut = document.getElementById("session-sign-out");
     signOut?.addEventListener("submit", async event => {
         event.preventDefault();
+        closeSettingsNavigation();
         const submitSignOut = async () => {
             const button = signOut.querySelector("button");
             const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
@@ -326,12 +360,14 @@ export function bindSettingsActions() {
                     credentials: "same-origin",
                     cache: "no-store",
                     redirect: "manual",
+                    signal: AbortSignal.timeout(SIGN_OUT_TIMEOUT_MILLISECONDS),
                 });
                 if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
                     if (lockedEditor) releaseSignOutLock(contentDocument);
                     button.disabled = false;
                     return;
                 }
+                signedOut = true;
                 try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
                 catch { /* Storage can be unavailable in private or embedded contexts. */ }
                 allowUnloadAfterConsent(contentDocument);

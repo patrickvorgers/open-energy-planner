@@ -245,6 +245,54 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
     asyncio.run(scenario())
 
 
+def test_sign_out_persistence_failure_keeps_revocation_and_allows_retry(tmp_path, monkeypatch):
+    """A failed revocation write reports retryable failure and never claims sign-out succeeded."""
+
+    async def scenario():
+        """Fail durable sign-out, retain the in-memory revocation, then retry successfully."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        host = app[MAINTENANCE]
+        async with TestClient(TestServer(app)) as client:
+            login = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "X-OEP-Browser-Session": "1",
+                    "X-OEP-Trust-Browser": "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert login.status == 200
+            session_id = login.cookies["oep_session"].value.split(".")[0]
+            origin = str(client.make_url("/")).rstrip("/")
+            original_save = host.save_session_revocations
+
+            def fail_save():
+                """Simulate a full or read-only application data volume."""
+                raise OSError("private persistence failure")
+
+            monkeypatch.setattr(host, "save_session_revocations", fail_save)
+            failed = await client.post(
+                "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
+            )
+            assert failed.status == 503
+            assert "oep_session" not in failed.cookies
+            assert session_id in host.session_revocations
+            assert not (tmp_path / SESSION_REVOCATIONS_FILE).exists()
+            assert (await client.get("/v1/storage/migration")).status == 401
+
+            monkeypatch.setattr(host, "save_session_revocations", original_save)
+            retried = await client.post(
+                "/setup/sign-out", headers={"Origin": origin}, allow_redirects=False
+            )
+            assert retried.status == 303
+            assert retried.cookies["oep_session"]["max-age"] == "0"
+            persisted = read_private(tmp_path, SESSION_REVOCATIONS_FILE)["revocations"]
+            assert session_id in persisted
+
+    asyncio.run(scenario())
+
+
 def test_in_flight_migration_check_cannot_restore_signed_out_browser(tmp_path, monkeypatch):
     """A held maintenance response cannot renew a trusted cookie after the same browser signs out."""
     from open_energy_planner.runtime import maintenance

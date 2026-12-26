@@ -195,6 +195,41 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     asyncio.run(scenario())
 
 
+def test_unchecked_trust_login_replaces_existing_trusted_cookie(tmp_path):
+    """An explicit unchecked login returns the browser to a session-only cookie."""
+
+    async def scenario():
+        """Submit trusted then unchecked token-form requests over the same browser."""
+        async with TestClient(TestServer(create_app(tmp_path, TEST_TOKEN))) as client:
+            trusted = await client.get(
+                "/v1/notifications",
+                headers={
+                    "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    TRUST_REQUEST_HEADER: "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert trusted.status == 200
+            assert len(trusted.cookies[SESSION_COOKIE].value.split(".")) == 3
+
+            untrusted = await client.get(
+                "/v1/notifications",
+                headers={
+                    "Authorization": f"Bearer {TEST_TOKEN}",
+                    BROWSER_SESSION_HEADER: "1",
+                    "Sec-Fetch-Mode": "cors",
+                },
+            )
+            assert untrusted.status == 200
+            cookie = untrusted.cookies[SESSION_COOKIE]
+            assert "." not in cookie.value
+            assert not cookie.get("max-age")
+            assert not cookie.get("expires")
+
+    asyncio.run(scenario())
+
+
 def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_path):
     """Cookie auth keeps same-origin writes, rejects MCP, and clears only after same-origin logout."""
 
@@ -267,6 +302,37 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
                 assert (await session.json())["authenticated"] is False
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False
             assert (await client.get("/v1/notifications")).status == 401
+
+    asyncio.run(scenario())
+
+
+def test_sign_out_revokes_identity_from_expired_signed_cookie(tmp_path):
+    """A delayed sign-out carrying an expired signed cookie still revokes its session identity."""
+    now = int(time.time())
+    expired = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now - 1)
+
+    async def scenario():
+        """Sign out with the expired cookie and reject a freshly signed value for the same session."""
+        app = create_app(tmp_path, TEST_TOKEN)
+        async with TestClient(TestServer(app)) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            signed_out = await client.post(
+                "/setup/sign-out",
+                headers={"Origin": origin, "Cookie": f"{SESSION_COOKIE}={expired}"},
+                allow_redirects=False,
+            )
+            assert signed_out.status == 303
+            assert app["session_revocations"][SESSION_ID] >= now + MAX_AGE_SECONDS - 5
+            renewed = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
+            session = await client.get(
+                "/setup/session", headers={"Cookie": f"{SESSION_COOKIE}={renewed}"}
+            )
+            assert (await session.json())["authenticated"] is False
+            assert (
+                await client.get(
+                    "/v1/notifications", headers={"Cookie": f"{SESSION_COOKIE}={renewed}"}
+                )
+            ).status == 401
 
     asyncio.run(scenario())
 
