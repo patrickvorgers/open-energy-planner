@@ -52,11 +52,8 @@ def _run_matches_main_tree(get, run_id, head_sha, main_tree):
     return commit.get("tree", {}).get("sha") == main_tree
 
 
-def select_latest_bundle_run(get):
-    """Return the newest successful Checks run whose unexpired bundle has main's tree.
-
-    Raises BundleSelectionError naming the current main SHA when no run matches.
-    """
+def _current_main(get):
+    """Return the current main commit SHA and its Git tree SHA."""
     main = get(f"{API_ROOT}/commits/main")
     main_sha = main.get("sha")
     if not isinstance(main_sha, str) or not main_sha:
@@ -65,7 +62,27 @@ def select_latest_bundle_run(get):
     main_tree = main_commit.get("tree", {}).get("sha")
     if not isinstance(main_tree, str) or not main_tree:
         raise BundleSelectionError(f"Could not read the tree for current main commit {main_sha}.")
+    return main_sha, main_tree
 
+
+def _matching_run(get, rows, main_tree):
+    """Return the first run on one page with an unexpired bundle for main's tree."""
+    for run in rows:
+        run_id = run.get("id")
+        head_sha = run.get("head_sha")
+        if type(run_id) is not int or not isinstance(head_sha, str) or not head_sha:
+            continue
+        if _run_matches_main_tree(get, run_id, head_sha, main_tree):
+            return run_id
+    return None
+
+
+def select_latest_bundle_run(get):
+    """Return the newest successful Checks run whose unexpired bundle has main's tree.
+
+    Raises BundleSelectionError naming the current main SHA when no run matches.
+    """
+    main_sha, main_tree = _current_main(get)
     page = 1
     while True:
         runs = get(
@@ -73,13 +90,9 @@ def select_latest_bundle_run(get):
             f"?status=success&per_page={RUNS_PER_PAGE}&page={page}"
         )
         rows = runs.get("workflow_runs", [])
-        for run in rows:
-            run_id = run.get("id")
-            head_sha = run.get("head_sha")
-            if type(run_id) is not int or not isinstance(head_sha, str) or not head_sha:
-                continue
-            if _run_matches_main_tree(get, run_id, head_sha, main_tree):
-                return run_id
+        run_id = _matching_run(get, rows, main_tree)
+        if run_id is not None:
+            return run_id
         if len(rows) < RUNS_PER_PAGE:
             break
         page += 1
