@@ -56,12 +56,6 @@ def session_cookie_value(token):
     return hmac.new(token.encode("utf-8"), _SESSION_CONTEXT, hashlib.sha256).hexdigest()
 
 
-def trusted_session_cookie_value(token, session_id, expires):
-    """Encrypt the persistent cookie identity and expiry for the browser."""
-    payload = f"{session_id}.{int(expires)}".encode("ascii")
-    return _trusted_cookie_cipher(token).encrypt(payload).decode("ascii")
-
-
 def _valid_session_id(session_id):
     """Accept only the canonical lowercase hexadecimal form issued by the server."""
     return len(session_id) == 32 and all(
@@ -185,9 +179,11 @@ def _write_session_cookie(response, request, token, *, trusted, session_id=None,
     secure = _secure_transport(request)
     if trusted:
         expires = _timestamp(now) + TRUSTED_SESSION_MAX_AGE_SECONDS
+        session_id = session_id or secrets.token_hex(16)
+        payload = f"{session_id}.{expires}".encode("ascii")
         response.set_cookie(
             SESSION_COOKIE,
-            trusted_session_cookie_value(token, session_id or secrets.token_hex(16), expires),
+            _trusted_cookie_cipher(token).encrypt(payload).decode("ascii"),
             max_age=TRUSTED_SESSION_MAX_AGE_SECONDS,
             expires=formatdate(expires, usegmt=True),
             httponly=True,

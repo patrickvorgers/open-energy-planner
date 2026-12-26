@@ -14,7 +14,6 @@ from open_energy_planner.app import create_app
 from open_energy_planner.frontend.session import (
     BROWSER_SESSION_CHANGES,
     SESSION_REVOCATION_BLOCK_ALL,
-    trusted_session_cookie_value,
     trusted_session_expiry,
     trusted_session_identity,
 )
@@ -25,6 +24,21 @@ SESSION_COOKIE = "oep_session"
 BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
 TRUST_REQUEST_HEADER = "X-OEP-Trust-Browser"
 SESSION_ID = "a" * 32
+
+
+def _cookie_cipher(token):
+    """Implement the documented key derivation independently of the session module."""
+    key = hmac.digest(
+        token.encode(), b"open-energy-planner-browser-session-trusted-fernet", "sha256"
+    )
+    return Fernet(urlsafe_b64encode(key))
+
+
+def _trusted_cookie_fixture(token, session_id, expires):
+    """Create an independent trusted cookie covering expiry and restart cases."""
+    return _cookie_cipher(token).encrypt(f"{session_id}.{int(expires)}".encode()).decode()
+
+
 MAX_AGE_SECONDS = 34560000
 
 
@@ -84,9 +98,11 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
             )
             assert response.status == 200
             trusted_cookie = response.cookies[SESSION_COOKIE]
-            identity, expiry = trusted_session_identity(trusted_cookie.value, TEST_TOKEN)
+            plaintext = _cookie_cipher(TEST_TOKEN).decrypt(trusted_cookie.value.encode()).decode()
+            identity, expiry = plaintext.split(".")
             assert len(identity) == 32
-            assert expiry > time.time()
+            assert int(expiry) > time.time()
+            assert identity not in trusted_cookie.value
             assert trusted_cookie["max-age"] == str(MAX_AGE_SECONDS)
             assert trusted_cookie.get("expires")
             assert trusted_cookie["secure"] is True
@@ -129,12 +145,9 @@ def test_browser_trust_requires_explicit_opt_in_and_safe_transport(tmp_path):
 def test_trusted_cookie_validates_authenticity_expiry_and_token_rotation(tmp_path):
     """Tampered, expired and rotated-token cookies are rejected without exposing the token."""
     now = 1_800_000_000
-    value = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 60)
+    value = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now + 60)
     assert TEST_TOKEN not in value and SESSION_ID not in value
-    derived_key = hmac.digest(
-        TEST_TOKEN.encode(), b"open-energy-planner-browser-session-trusted-fernet", "sha256"
-    )
-    payload = Fernet(urlsafe_b64encode(derived_key)).decrypt(value.encode())
+    payload = _cookie_cipher(TEST_TOKEN).decrypt(value.encode())
     assert payload == f"{SESSION_ID}.{now + 60}".encode()
     assert trusted_session_expiry(value, TEST_TOKEN, now) == now + 60
     tampered_cookie = "A" + value[1:]
@@ -144,7 +157,7 @@ def test_trusted_cookie_validates_authenticity_expiry_and_token_rotation(tmp_pat
     assert trusted_session_expiry(value, TEST_TOKEN, now + 60) is None
     assert trusted_session_expiry(value, ROTATED_TOKEN, now) is None
     assert trusted_session_expiry("é" + value[1:], TEST_TOKEN, now) is None
-    uppercase_identity = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID.upper(), now + 60)
+    uppercase_identity = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID.upper(), now + 60)
     assert trusted_session_expiry(uppercase_identity, TEST_TOKEN, now) is None
     assert trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_ID: now + 60}) is None
     assert (
@@ -172,7 +185,7 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     """A still-valid trusted cookie receives a fresh 400-day expiry when used."""
     now = int(time.time())
     session_id = "0" + SESSION_ID[1:]
-    expiring = trusted_session_cookie_value(TEST_TOKEN, session_id, now + 30)
+    expiring = _trusted_cookie_fixture(TEST_TOKEN, session_id, now + 30)
 
     async def scenario():
         """Read one protected route with a soon-expiring cookie and inspect its replacement."""
@@ -199,7 +212,7 @@ def test_explicit_browser_sign_in_rotates_existing_trusted_identity(tmp_path):
     """Issue a server-generated identity and retire the earlier signed browser cookie."""
 
     async def scenario():
-        old_cookie = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, time.time() + 60)
+        old_cookie = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, time.time() + 60)
         async with TestClient(
             TestServer(create_app(tmp_path, TEST_TOKEN)), cookie_jar=DummyCookieJar()
         ) as client:
@@ -326,9 +339,7 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
             assert signed_out.cookies[SESSION_COOKIE]["max-age"] == "0"
             for revoked_value in (
                 trusted_value,
-                trusted_session_cookie_value(
-                    TEST_TOKEN, session_id, int(time.time()) + MAX_AGE_SECONDS
-                ),
+                _trusted_cookie_fixture(TEST_TOKEN, session_id, int(time.time()) + MAX_AGE_SECONDS),
             ):
                 assert (
                     await client.get(
@@ -350,7 +361,7 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
 def test_sign_out_revokes_identity_from_expired_signed_cookie(tmp_path):
     """A delayed sign-out carrying an expired signed cookie still revokes its session identity."""
     now = int(time.time())
-    expired = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now - 1)
+    expired = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now - 1)
 
     async def scenario():
         """Sign out with the expired cookie and reject a freshly signed value for the same session."""
@@ -364,7 +375,7 @@ def test_sign_out_revokes_identity_from_expired_signed_cookie(tmp_path):
             )
             assert signed_out.status == 303
             assert app["session_revocations"][SESSION_ID] >= now + MAX_AGE_SECONDS - 5
-            renewed = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
+            renewed = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
             session = await client.get(
                 "/setup/session", headers={"Cookie": f"{SESSION_COOKIE}={renewed}"}
             )
@@ -381,7 +392,7 @@ def test_sign_out_revokes_identity_from_expired_signed_cookie(tmp_path):
 def test_sign_out_revocation_covers_latest_renewal_window(tmp_path):
     """Sign-out retains its session identity through the latest possible renewal expiry."""
     now = int(time.time())
-    short = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 30)
+    short = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now + 30)
 
     async def scenario():
         """Sign out a short-lived trusted cookie and verify the retained invalidation window."""
@@ -396,7 +407,7 @@ def test_sign_out_revocation_covers_latest_renewal_window(tmp_path):
             assert signed_out.status == 303
         retained = app["session_revocations"][SESSION_ID]
         assert retained >= now + MAX_AGE_SECONDS - 5
-        later = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
+        later = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, now + MAX_AGE_SECONDS)
         assert (
             trusted_session_expiry(later, TEST_TOKEN, now + 31, app["session_revocations"]) is None
         )
@@ -429,7 +440,7 @@ def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pendi
         app = create_app(tmp_path, TEST_TOKEN)
         app.router.add_get("/v1/test-pending-session", hold)
         expiry = time.time() + (-60 if operation == "expired-sign-out" else 60)
-        value = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, expiry)
+        value = _trusted_cookie_fixture(TEST_TOKEN, SESSION_ID, expiry)
         headers = {"Cookie": f"{SESSION_COOKIE}={value}"}
         login_headers = {
             "Authorization": f"Bearer {TEST_TOKEN}",
