@@ -55,6 +55,7 @@ def release_cli(tmp_path, monkeypatch):
         "publication_failure": None,
         "events": [],
         "tag": "v1.2.3",
+        "title": "Open Energy Planner v1.2.3",
     }
 
     def output(arguments, **kwargs):
@@ -67,13 +68,14 @@ def release_cli(tmp_path, monkeypatch):
             "view",
             state["tag"],
             "--json",
-            "assets,isDraft,isPrerelease",
+            "assets,isDraft,isPrerelease,name",
         ]
         return json.dumps(
             {
                 "assets": [{"name": name} for name in state["assets"]],
                 "isDraft": state["is_draft"],
                 "isPrerelease": state["is_prerelease"],
+                "name": state["title"],
             }
         )
 
@@ -97,12 +99,21 @@ def release_cli(tmp_path, monkeypatch):
                 if name != state["missing_staged_asset"]:
                     (directory / name).write_bytes(state["assets"][name])
         elif arguments[:3] == ["gh", "release", "edit"]:
-            assert arguments == ["gh", "release", "edit", state["tag"], "--draft=false"]
+            assert arguments == [
+                "gh",
+                "release",
+                "edit",
+                state["tag"],
+                "--title",
+                "Open Energy Planner",
+                "--draft=false",
+            ]
             state["events"].append("publish-release")
             if state["publication_failure"] == "before":
                 raise subprocess.CalledProcessError(1, arguments)
             if state["publication_failure"] != "ignored":
                 state["is_draft"] = False
+                state["title"] = arguments[arguments.index("--title") + 1]
             if state["publication_failure"] == "after":
                 raise subprocess.CalledProcessError(1, arguments)
         else:
@@ -151,6 +162,7 @@ def test_retry_before_any_upload_uses_successful_quality_attempt(release_cli, mo
     }.items():
         monkeypatch.setenv(name, value)
     runpy.run_path(publish_release.__file__, run_name="__main__")
+    assert state["title"] == "Open Energy Planner"
     assert state["downloads"] == ["installation-bundle-amd64-1"]
     assert json.loads(state["assets"]["release-manifest.json"])["build"] == "42.1"
 
