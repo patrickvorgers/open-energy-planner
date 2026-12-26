@@ -1,4 +1,5 @@
 import {bindLanguageControl, localizePage, message} from "./app-language.js";
+import {BROWSER_SIGN_OUT_EVENT} from "./browser-session-events.js";
 import {
     allowUnloadAfterConsent,
     guardNavigation,
@@ -19,6 +20,7 @@ const SIGN_OUT_EVENT_KEY = "oep-session-signed-out";
 const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
 let lastSessionState = "";
 let pendingBrowserLogin;
+let pendingToken = "";
 let signedOut = false;
 let browserSessionRequestsBound = false;
 let signOutBroadcastBound = false;
@@ -34,6 +36,17 @@ function browserAllowsTrust() {
 function requestBrowserSession(trusted) {
     pendingBrowserLogin = {trusted};
     setTimeout(() => { pendingBrowserLogin = undefined; }, BROWSER_LOGIN_HEADER_WINDOW_MILLISECONDS);
+}
+
+/** Release retained credentials in this view even when a dirty draft cancels its reload. */
+function clearRetainedCredentials() {
+    signedOut = true;
+    pendingToken = "";
+    pendingBrowserLogin = undefined;
+    for (const input of document.querySelectorAll(
+        '#connect input[type="password"], #overview-connect input[type="password"], #contract-connect input[type="password"]'
+    )) input.value = "";
+    window.dispatchEvent(new Event(BROWSER_SIGN_OUT_EVENT));
 }
 
 /** Combine request headers so the wrapper can inspect Request objects and init overrides alike. */
@@ -91,7 +104,7 @@ function bindSignOutBroadcast() {
     signOutBroadcastBound = true;
     window.addEventListener("storage", event => {
         if (event.key !== SIGN_OUT_EVENT_KEY) return;
-        signedOut = true;
+        clearRetainedCredentials();
         if (!embeddedWorkspaceContent()) location.reload();
     });
 }
@@ -295,7 +308,6 @@ export function bindSettingsActions() {
     bindBrowserSessionRequests();
     bindSignOutBroadcast();
     let lastSession;
-    let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
     const captureConnection = event => {
         if (["connect", "overview-connect", "contract-connect"].includes(event.target.id)) pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
@@ -367,7 +379,7 @@ export function bindSettingsActions() {
                     button.disabled = false;
                     return;
                 }
-                signedOut = true;
+                clearRetainedCredentials();
                 try { localStorage.setItem(SIGN_OUT_EVENT_KEY, String(Date.now())); }
                 catch { /* Storage can be unavailable in private or embedded contexts. */ }
                 allowUnloadAfterConsent(contentDocument);

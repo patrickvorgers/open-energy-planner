@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
@@ -31,6 +32,7 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+onBrowserSignOut(() => { token = ""; });
 const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");

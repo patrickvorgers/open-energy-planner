@@ -208,20 +208,15 @@ def test_sign_out_blocks_retained_token_when_dirty_contract_cancels_reload(app_p
     assert dialogs == ["beforeunload"]
     expect(formula).to_have_value("market + 0.12")
 
-    preview_requests = []
-    contract.on(
-        "request",
-        lambda request: (
-            preview_requests.append(request.url)
-            if request.url.endswith("/v1/contracts/preview")
-            else None
-        ),
-    )
-    formula.fill("market + 0.13")
+    with contract.expect_response(
+        lambda response: response.url.endswith("/v1/contracts/preview"), timeout=3000
+    ) as rejected:
+        formula.fill("market + 0.13")
+    assert rejected.value.status == 401
+    assert "authorization" not in rejected.value.request.all_headers()
     expect(contract.locator("#contract-save-state")).to_contain_text(
-        "The installation token was rejected.", timeout=3000
+        "The installation token was rejected."
     )
-    assert preview_requests == []
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

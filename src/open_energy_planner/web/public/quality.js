@@ -1,4 +1,5 @@
 /** Show each day's frozen forecast evidence separately from current model status. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {createPeriodSelector} from "./period-selector.js";
 import "./chart_theme.js";
 import {qualityChart} from "./quality-chart.js";
@@ -14,6 +15,7 @@ const find = (id) => document.getElementById(id);
 let qualityDays = [];
 const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: message("Forecast day"), onChange: show});
 let token = "", cursor = null, requestVersion = 0, historyVersion = 0, charts = [], displayedDay = null;
+onBrowserSignOut(() => { token = ""; });
 /** Show missing or non-numeric measurements as unavailable instead of zero. */
 const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : message("Unavailable");
 let currentRows = new Map(), indexData = null;

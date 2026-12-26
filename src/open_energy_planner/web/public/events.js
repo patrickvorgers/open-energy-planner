@@ -1,5 +1,11 @@
 /** One authenticated, reconnecting subscription per content document. Tokens stay in memory. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 let current, controller, snapshot, listeners = new Set();
+onBrowserSignOut(() => {
+    if (current) current.token = "";
+    current = snapshot = undefined;
+    controller?.abort();
+});
 
 /** Share the authoritative snapshot with late listeners in the current document. */
 export function observeEvents(listener) {

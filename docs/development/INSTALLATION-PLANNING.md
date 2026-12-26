@@ -277,6 +277,8 @@ check. `POST /setup/sign-out` requires the same Origin and clears the cookie
 before redirecting to the fixed app root `/`. Sign-out also revokes the trusted
 session identity so an overlapping response cannot restore a renewed cookie.
 The private revocation list is persisted in app state across restarts.
+Same-origin views clear their in-memory installation token before attempting a
+reload, including when a user keeps an unsaved draft open.
 The canonical
 [standalone Docker reverse proxy configuration](../users/install.md#home-assistant-container-docker)
 requires the TLS-terminating proxy to preserve the public `Host`, forward

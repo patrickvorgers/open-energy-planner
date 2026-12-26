@@ -1,3 +1,4 @@
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only measured calculation history. Missing progress never becomes a fictional first plan. */
 import "./chart_theme.js";
@@ -40,6 +41,14 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
 let manualDetailId = null, availableCaptureId = null, activeRefresh = null;
+onBrowserSignOut(() => {
+ token = "";
+ for (const read of pendingReads.values()) {
+  read.token = "";
+  read.controller.abort();
+ }
+ pendingReads.clear();
+});
 const solverCapture = bindSolverCapture(base, {
  onChange(identity) {
   availableCaptureId = identity;

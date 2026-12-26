@@ -1,4 +1,5 @@
 /** Complete charging requests share one app-owned lifecycle with native HA controls. */
+import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
 import {when, percentage, percentageInput, inputNumber, localInstant, localDateTime, useHomeAssistantTimezone} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -38,6 +39,7 @@ function requestMessage(error) { return message(error instanceof EVRequestError 
 function abortReads() { for (const controller of activeReads) controller.abort(); }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 let generation = 0, token = "", current = null, busy = false, loading = null;
+onBrowserSignOut(() => { token = ""; });
 /** Admit only the established HTTP diagnostics and consume the response body. */
 async function requestPayload(path, options) {
     const response = await fetch(base + path, {
