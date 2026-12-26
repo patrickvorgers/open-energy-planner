@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from aiohttp import web
 
-from open_energy_planner.home_assistant.routes import MONTHLY_PEAK_PATH
+from open_energy_planner.home_assistant.routes import MONTHLY_PEAK_PATH, authorized_recorder_peer
 from open_energy_planner.storage.writes import complete_write
 
 
@@ -15,14 +15,14 @@ def register_peak_history(request):
 
     async def receive_peak_history(http_request):
         """Reject expired windows and store evidence off loop without holding the HTTP read open."""
-        if not request.authorized_recorder_peer(http_request):
+        if not authorized_recorder_peer(http_request):
             raise web.HTTPForbidden()
         try:
             body = await http_request.json()
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid grid peak history") from None
         async with request.lock:
-            if not request.authorized_recorder_peer(http_request):
+            if not authorized_recorder_peer(http_request):
                 raise web.HTTPForbidden()
             now = datetime.now(UTC)
             live = request.live

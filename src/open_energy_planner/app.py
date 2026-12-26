@@ -1121,15 +1121,7 @@ def _register_configuration_endpoints(
     )
     _register_installation_and_solar(
         InstallationApiRequest(
-            app,
-            installation,
-            solar,
-            live,
-            lock,
-            persist_then_install,
-            snapshot,
-            setup_catalogue,
-            _authorized_recorder_peer,
+            app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
         )
     )
     return setup_catalogue
@@ -1303,8 +1295,10 @@ def _authorized_recorder_peer(request):
 
 def _register_local_pairing(app, *, directory, token, instance_id, discovery_options):
     """Expose local pairing and enable discovery when the caller supplied options."""
+    from .home_assistant.routes import RECORDER_PEER_AUTH
     from .pairing import Pairing, register_pairing
 
+    app[RECORDER_PEER_AUTH] = _authorized_recorder_peer
     pairing = Pairing(directory, instance_id)
     register_pairing(app, pairing)
     if discovery_options is not None:
@@ -1865,7 +1859,6 @@ def create_app(
         setup_catalogue=setup_catalogue,
         synthetic_batteries=synthetic_batteries,
         planner=planner,
-        authorized_recorder_peer=_authorized_recorder_peer,
     )
     register_lifecycle(app, RELEASE, source)
     return app

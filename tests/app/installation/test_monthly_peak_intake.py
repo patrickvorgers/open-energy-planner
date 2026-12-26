@@ -9,7 +9,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import _authorized_recorder_peer
-from open_energy_planner.home_assistant.routes import MONTHLY_PEAK_PATH, PEER_AUTHORIZATION
+from open_energy_planner.home_assistant.routes import (
+    MONTHLY_PEAK_PATH,
+    PEER_AUTHORIZATION,
+    RECORDER_PEER_AUTH,
+)
 from open_energy_planner.installation.api.monthly_peak import register_peak_history
 from open_energy_planner.pairing import PAIRING_KEY, Pairing
 from open_energy_planner.runtime.snapshot import monthly_peak_offer
@@ -24,6 +28,7 @@ def test_recorder_post_requires_confirmed_peer(tmp_path):
         pairing = Pairing(tmp_path, "fixture")
         pairing.peer = {"token": "paired-fixture-only"}
         app[PAIRING_KEY] = pairing
+        app[RECORDER_PEER_AUTH] = _authorized_recorder_peer
         history = Mock()
         lock = asyncio.Lock()
         planning = asyncio.Event()
@@ -37,7 +42,6 @@ def test_recorder_post_requires_confirmed_peer(tmp_path):
                     background_work=SimpleNamespace(planning=planning),
                 ),
                 membership=None,
-                authorized_recorder_peer=_authorized_recorder_peer,
             )
         )
         history.request.return_value = {"start": 900}
