@@ -1228,6 +1228,14 @@ function efficiencyFraction(percent, original) {
     return original != null && percent === efficiencyPercent(original) ? original : percent / 100;
 }
 
+/** Keep a blank target optional and preserve the selected meter as a separate input. */
+function monthlyPeakSettings() {
+    return {
+        monthly_peak_target_kw: $("monthly-peak-target").valueAsNumber,
+        monthly_peak_entity: $("monthly-peak-entity").value.trim() || null,
+    };
+}
+
 function definitions() {
     const inverters = new Map();
     const sources = solarRows.map(row => solarDefinition(row, inverters));
@@ -1253,8 +1261,7 @@ function definitions() {
             island_mode_inverted: $("island-mode-invert").checked,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
-            monthly_peak_target_kw: $("monthly-peak-target").valueAsNumber,
-            monthly_peak_entity: $("monthly-peak-entity").value.trim() || null,
+            ...monthlyPeakSettings(),
             connection_phases: Number($("connection-phases").value),
             fuse_a: Number($("connection-fuse").value) || null,
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,

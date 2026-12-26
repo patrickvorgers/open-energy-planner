@@ -161,7 +161,10 @@ For a Flemish digital meter, optionally set **Monthly peak target (kW)** under
 **Connection and household**. Leave it empty to keep ordinary planning. The
 target applies to average grid import within a meter quarter. Connect the
 meter's current-month maximum import sensor, in W or kW, to give the planner
-the measured peak. The highest accepted reading is retained for that meter and month, including
+the measured peak. Home Assistant exposes that result separately from live
+grid power for meters that support Belgian peak reporting. A monthly maximum
+needs completed quarter-hour import. The ordinary hourly energy total alone
+cannot establish that peak. The highest accepted reading is retained for that meter and month, including
 through restarts and brief sensor outages. If there is no current-month
 reading yet, Planning shows it as unavailable and uses the configured target.
 

@@ -112,3 +112,22 @@ def test_measured_peak_survives_reload_and_ignores_previous_month(tmp_path):
         assert restored.policy(settings, report, after_midnight).measured_kw is None
     finally:
         repository.close()
+
+
+def test_original_snapshot_preserves_optional_peak_policy():
+    """The enabled input survives archive replay and the disabled field is omitted."""
+    from open_energy_planner.planning import InputSnapshot
+    from open_energy_planner.runtime.diagnostics.solver_replay import restore_problem
+
+    physical = problem((), prices=(0.2,), hours=0.25)
+    snapshot = InputSnapshot(
+        "snapshot", "config", START, "measurement", "forecast", "price", physical
+    )
+    assert "monthly_peak" not in snapshot.record()["problem"]
+    enabled = replace(
+        snapshot,
+        problem=replace(physical, monthly_peak=MonthlyPeak(5, "Europe/Brussels", START, 5.8)),
+    )
+    record = enabled.record()["problem"]
+    assert record["monthly_peak"]["measured_kw"] == 5.8
+    assert restore_problem(record) == enabled.problem
