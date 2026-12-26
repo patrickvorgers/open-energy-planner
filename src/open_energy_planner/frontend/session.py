@@ -5,7 +5,6 @@ import hmac
 import ipaddress
 import logging
 import secrets
-import string
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -58,13 +57,15 @@ def session_cookie_value(token):
 def trusted_session_cookie_value(token, session_id, expires):
     """Derive a signed persistent cookie value with a stable session identity and expiry."""
     expires_text = str(int(expires))
-    signature = _trusted_signature(token, session_id, expires_text)
-    return f"{session_id}.{expires_text}.{signature}"
+    mac = _trusted_cookie_mac(token, session_id, expires_text)
+    return f"{session_id}.{expires_text}.{mac}"
 
 
 def _valid_session_id(session_id):
-    """Return whether a session identity is a fixed-length hexadecimal identifier."""
-    return len(session_id) == 32 and all(character in string.hexdigits for character in session_id)
+    """Accept only the canonical lowercase hexadecimal form issued by the server."""
+    return len(session_id) == 32 and all(
+        character in "0123456789abcdef" for character in session_id
+    )
 
 
 def _valid_expiry_text(expires_text):
@@ -72,13 +73,13 @@ def _valid_expiry_text(expires_text):
     return expires_text.isascii() and expires_text.isdigit() and len(expires_text) <= 16
 
 
-def _trusted_signature(token, session_id, expires_text):
-    """Compute the persistent-session signature for one identity and expiry."""
-    return hmac.new(
+def _trusted_cookie_mac(token, session_id, expires_text):
+    """Authenticate public cookie fields without returning the installation token."""
+    return hmac.digest(
         token.encode("utf-8"),
         _TRUSTED_SESSION_CONTEXT + session_id.encode("ascii") + b"." + expires_text.encode("ascii"),
         hashlib.sha256,
-    ).hexdigest()
+    ).hex()
 
 
 def _session_revoked(session_id, revoked):
@@ -99,13 +100,13 @@ def trusted_session_identity(value, token, now=None, revoked=None, *, allow_expi
     if not _valid_session_id(session_id) or not _valid_expiry_text(expires_text):
         return None
     if not _constant_time_text_equal(
-        signature, _trusted_signature(token, session_id, expires_text)
+        signature, _trusted_cookie_mac(token, session_id, expires_text)
     ):
         return None
     expires = int(expires_text)
     if (not allow_expired and expires <= _timestamp(now)) or _session_revoked(session_id, revoked):
         return None
-    return session_id, expires
+    return f"{int(session_id, 16):032x}", expires
 
 
 def trusted_session_expiry(value, token, now=None, revoked=None):

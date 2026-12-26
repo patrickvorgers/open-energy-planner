@@ -150,6 +150,8 @@ def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
     assert (
         trusted_session_expiry("é" * 32 + "." + parts[1] + "." + parts[2], TEST_TOKEN, now) is None
     )
+    uppercase_identity = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID.upper(), now + 60)
+    assert trusted_session_expiry(uppercase_identity, TEST_TOKEN, now) is None
     assert trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_ID: now + 60}) is None
     assert (
         trusted_session_expiry(value, TEST_TOKEN, now, {SESSION_REVOCATION_BLOCK_ALL: 2**63 - 1})
@@ -175,7 +177,8 @@ def test_trusted_cookie_validates_signature_expiry_and_token_rotation(tmp_path):
 def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
     """A still-valid trusted cookie receives a fresh 400-day expiry when used."""
     now = int(time.time())
-    expiring = trusted_session_cookie_value(TEST_TOKEN, SESSION_ID, now + 30)
+    session_id = "0" + SESSION_ID[1:]
+    expiring = trusted_session_cookie_value(TEST_TOKEN, session_id, now + 30)
 
     async def scenario():
         """Read one protected route with a soon-expiring cookie and inspect its replacement."""
@@ -187,7 +190,7 @@ def test_trusted_cookie_renews_expiry_on_authenticated_use(tmp_path):
             assert response.status == 200
             renewed = response.cookies[SESSION_COOKIE]
             renewed_parts = renewed.value.split(".")
-            assert len(renewed_parts) == 3 and renewed_parts[0] == SESSION_ID
+            assert len(renewed_parts) == 3 and renewed_parts[0] == session_id
             assert renewed_parts[1].isdigit()
             assert renewed["max-age"] == str(MAX_AGE_SECONDS)
             renewed_expiry = int(renewed_parts[1])
