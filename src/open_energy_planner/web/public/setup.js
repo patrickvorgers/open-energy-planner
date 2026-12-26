@@ -1927,6 +1927,9 @@ async function refreshPairing() {
 window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
     sessionAuthenticated = true;
     refreshPairing();
+    if (!config || waitingForCatalogue(config.catalogue)) {
+        void load().catch(error => status(error.message));
+    }
 });
 setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */

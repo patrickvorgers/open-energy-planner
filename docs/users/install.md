@@ -284,11 +284,13 @@ backup. Preserve the latest `browser-session-revocations.json` from the same
 installation and place it in the restored app data directory before restarting.
 A backup predating a sign-out may otherwise make the old cookie valid again.
 
-If the latest revocations are unavailable, move the restored
-`administration-token` out of the app data directory while OEP is stopped. Keep
-that file private. At startup OEP generates a fresh token and invalidates all
-prior browser sessions. Retrieve the new token as in step 4, update the
-**Local API token** in your Home Assistant integration, and sign in again.
+If the latest revocations are unavailable, replace the installation token
+while OEP is stopped. If you have set `OEP_API_TOKEN`, replace that value with
+a fresh secret. Otherwise, move the restored `administration-token` out of the
+app data directory. Keep that file private. OEP generates a fresh token at
+startup, which you can retrieve as in step 4. In both cases the new token
+invalidates all prior browser sessions. Update the **Local API token** in your
+Home Assistant integration and sign in again.
 
 ## Configure your first plan
 

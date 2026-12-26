@@ -422,6 +422,34 @@ def test_late_energy_refresh_cannot_hide_sign_in_after_other_tab_logs_out(app_pa
     expect(page.locator("#connect")).to_be_visible()
 
 
+def test_reconnect_resumes_pending_catalogue_and_keeps_strategy_draft(app_page):
+    """Reconnect checks for Home Assistant again while preserving an unsaved goal."""
+    page, url = app_page
+    sign_in(page)
+    expect(page.locator("#status")).to_contain_text("Waiting for Home Assistant")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    expect(goal).to_have_value("minimize cost")
+    goal.select_option("minimize consumption")
+
+    signer = page.context.new_page()
+    signer.goto(url + "/quality")
+    open_primary_navigation(signer)
+    sign_out = signer.get_by_role("button", name="Sign out", exact=True)
+    with page.expect_event("dialog") as canceled_reload:
+        sign_out.click()
+    assert canceled_reload.value.type == "beforeunload"
+    canceled_reload.value.dismiss()
+    expect(page.locator("#connect")).to_be_visible()
+
+    discover(page, url, devices=True)
+    with page.expect_response(url + "/v1/setup", timeout=5000) as checked:
+        sign_in(page)
+    assert checked.value.ok
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(goal).to_have_value("minimize consumption")
+
+
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_energy_setup_cancels_stalled_refresh_and_unlocks_retry(app_page):
     """The recovery request has a deadline and returns control after cancellation."""
