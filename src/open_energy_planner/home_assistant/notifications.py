@@ -158,7 +158,7 @@ def _installation_report_notice(elapsed):
     return NoticeText(
         "Home Assistant has not confirmed the updated measurements",
         "Your installation settings are saved. No measurement report has arrived for those settings. "
-        "Run the Home Assistant connection check. Planning retries automatically.",
-        "Check Home Assistant connection",
+        "Planning retries automatically. If this message persists, the connection check can help.",
+        "Open connection check",
         "/setup#connection-check",
     )

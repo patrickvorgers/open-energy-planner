@@ -260,6 +260,9 @@ def test_installation_report_delay_links_to_connection_check(app_page, workspace
     destination = "/setup?embedded=1" if workspace else "/setup"
     expect(link).to_have_attribute("href", url + destination + "#connection-check")
     expect(popup).to_contain_text("Your installation settings are saved")
+    expect(popup).to_contain_text(
+        "Planning retries automatically. If this message persists, the connection check can help."
+    )
     if not workspace:
         popup.screenshot(
             path=f"results/ci/installation-report-delay-{page.viewport_size['width']}.png"
