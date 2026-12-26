@@ -66,19 +66,20 @@ function browserRequestHeaders(input, init) {
     return headers;
 }
 
-/** Cancel the explicit login if another view signs out before it finishes. */
-function fetchBrowserLogin(input, init, trusted) {
-    const headers = browserRequestHeaders(input, init);
-    headers.set(BROWSER_SESSION_HEADER, "1");
-    if (trusted) headers.set(TRUST_BROWSER_HEADER, "1");
+/** Establish the cookie on a lightweight API before the page reads its own data. */
+function openBrowserSession(authorization, trusted, originalSignal) {
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const headers = {Authorization: authorization, [BROWSER_SESSION_HEADER]: "1"};
+    if (trusted) headers[TRUST_BROWSER_HEADER] = "1";
     browserLoginController?.abort();
     const controller = new AbortController();
     browserLoginController = controller;
-    const originalSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
-    const signal = originalSignal
-        ? AbortSignal.any([originalSignal, controller.signal])
-        : controller.signal;
-    return nativeFetch(input, {...init, headers, signal}).finally(() => {
+    const signals = [controller.signal, AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS)];
+    if (originalSignal) signals.push(originalSignal);
+    return nativeFetch(new URL("v1/readiness", base), {
+        headers, cache: "no-store", mode: "same-origin", redirect: "error",
+        signal: AbortSignal.any(signals),
+    }).finally(() => {
         if (browserLoginController === controller) browserLoginController = undefined;
     });
 }
@@ -109,7 +110,12 @@ function bindBrowserSessionRequests() {
         }
         const login = pendingBrowserLogin;
         pendingBrowserLogin = undefined;
-        return fetchBrowserLogin(input, init, login.trusted);
+        const originalSignal = init?.signal ?? (input instanceof Request ? input.signal : null);
+        return openBrowserSession(headers.get("Authorization"), login.trusted, originalSignal)
+            .then(response => {
+                if ([401, 409].includes(response.status)) return response;
+                return nativeFetch(input, init);
+            });
     };
 }
 
@@ -157,15 +163,11 @@ async function reconnectBrowser(form, trusted, onConnected) {
     const status = form.querySelector('[role="status"]') ?? form.appendChild(document.createElement("small"));
     status.setAttribute("role", "status");
     status.textContent = "";
-    const headers = {Authorization: `Bearer ${input.value}`};
+    const authorization = `Bearer ${input.value}`;
     input.value = "";
     button.disabled = true;
     try {
-        const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-        const response = await fetchBrowserLogin(new URL("v1/readiness", base), {
-            headers, cache: "no-store", mode: "same-origin", redirect: "error",
-            signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS),
-        }, trusted);
+        const response = await openBrowserSession(authorization, trusted);
         if (response.status === 401) {
             status.textContent = message("The installation token was rejected.");
             return;

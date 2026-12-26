@@ -1065,9 +1065,11 @@ def _hold_committed_dishwasher_task(page, state):
 def _assert_visible_dishwasher_cycle_profile(page, url):
     """Verify plotted measurements and read-only cycle evidence independently."""
     page.goto(url + "/appliances")
+    sign_in(page)
     expect(page.get_by_role("heading", name="Wallbox", exact=True)).to_have_count(0)
     expect(page.locator("#appliance-profiles")).to_have_count(0)
     page.get_by_role("link", name="View cycle insights", exact=True).click()
+    sign_in(page)
     expect(page.locator("#profile-device option")).to_have_text(["Dishwasher"])
     expect(page.locator("#profile-evidence")).to_contain_text("0.83 kWh")
     energy = page.locator("#cycle-energy-chart").evaluate(
@@ -1102,6 +1104,7 @@ def _assert_visible_dishwasher_cycle_profile(page, url):
 def _assert_single_dishwasher_submission(page, url, state, task_requests, failed_writes):
     """Keep the readiness draft through polling and allow exactly one held task request."""
     page.get_by_role("link", name="Open appliance planning", exact=True).click()
+    sign_in(page)
     page.get_by_label("Finish before (Home Assistant time)").fill("2026-10-26T18:00")
     with page.expect_response(url + "/v1/appliances"):
         page.clock.fast_forward(10000)
@@ -1156,10 +1159,6 @@ def test_appliance_profile_task_request_and_unknown_execution_are_visible(app_pa
     page.clock.install()
     if not secure_uuid:
         page.add_init_script("Object.defineProperty(crypto, 'randomUUID', {value: undefined})")
-    # The synthetic appliance reads cannot establish a real browser session.
-    page.goto(url + "/setup")
-    sign_in(page)
-    expect(page.locator("#installation-shell")).to_be_visible()
     state = _configure_ready_dishwasher_projection(page)
     task_requests, failed_writes = _hold_committed_dishwasher_task(page, state)
     _assert_visible_dishwasher_cycle_profile(page, url)
