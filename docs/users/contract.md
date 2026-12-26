@@ -21,7 +21,9 @@ Negative prices are valid inputs. An effective export rate can be negative, mean
 5. The app checks rates automatically after a change. Inspect the examples at negative, zero and positive market prices. If the check times out or the service is temporarily unavailable, choose **Retry rate check**.
 6. Save the contract and wait for confirmation.
 
-To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same supplier start, import and export formulas, and optional export bonus settings. The default is 1 January of the year after the latest saved rule starts, even when you copy an older rule. Adjust the date and any changed terms, check the rate examples, then choose **Save contract** to apply them.
+Give a price rule an optional name of up to 80 characters, such as **Winter 2027**. The rule selector shows the name alongside the start date and status. Clear the name to return to the default **Price rule** label. The name is for recognition and has no effect on rates or planning decisions.
+
+To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same optional name, supplier start, import and export formulas, and optional export bonus settings. The default is 1 January of the year after the latest saved rule starts, even when you copy an older rule. Adjust the date and any changed terms, check the rate examples, then choose **Save contract** to apply them.
 
 [![A saved January 2027 bonus rule with separate base export and bonus formulas, monthly hours, annual allowance and battery-export protection.](../assets/contract-rule.png)](../assets/contract-rule.png)
 

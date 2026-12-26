@@ -14,6 +14,7 @@ from .bonus import BonusRule
 MAX_BONUS_FAMILIES = 8
 MAX_CONTRACT_ITEMS = 64
 MAX_CONTRACT_IDENTIFIER_LENGTH = 128
+MAX_PRICE_RULE_NAME_LENGTH = 80
 
 
 def _omit_default_bonus_version_fields(bonus):
@@ -47,9 +48,17 @@ class ContractPeriod:
     import_formula: Formula
     export_formula: Formula
     contract_start: datetime | None = None
+    name: str | None = None
 
     def __post_init__(self):
-        """Canonicalize absolute times and reject empty periods or unvalidated formulas."""
+        """Normalize the name and times and validate the period and formulas."""
+        if self.name is not None:
+            if not isinstance(self.name, str):
+                raise ValueError("Invalid price rule name")
+            name = self.name.strip()
+            if len(name) > MAX_PRICE_RULE_NAME_LENGTH or (name and not name.isprintable()):
+                raise ValueError("Invalid price rule name")
+            object.__setattr__(self, "name", name or None)
         object.__setattr__(self, "effective_from", aware(self.effective_from))
         if self.contract_start is not None:
             object.__setattr__(self, "contract_start", aware(self.contract_start))
@@ -141,8 +150,9 @@ class ContractSchedule:
         """Identify original rules and their recorded/effective instants by content hash."""
         body = asdict(self)
         for period in body["periods"]:
-            if period["contract_start"] is None:
-                period.pop("contract_start")
+            for field in ("contract_start", "name"):
+                if period[field] is None:
+                    period.pop(field)
         for bonus in body["bonuses"]:
             _omit_default_bonus_version_fields(bonus)
         if not self.bonuses:

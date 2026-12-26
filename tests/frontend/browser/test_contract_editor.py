@@ -1002,6 +1002,47 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
     _assert_older_price_rule_edits_stay_unsaved(page, url, headers, older_start)
 
 
+def test_optional_price_rule_name_is_saved_and_cleared(app_page):
+    """A name identifies the saved rule across reloads. Clearing it restores the date label."""
+    page, url = app_page
+    headers, _ = _save_three_price_rule_periods(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    selector = page.locator("#price-rule-select")
+    expect(selector.locator("option:checked")).to_contain_text("Price rule")
+    edit_price_rule(page)
+    name = page.locator("#contract-periods > details:not([hidden])").get_by_label(
+        "Rule name (optional)", exact=True
+    )
+    expect(name).to_have_value("")
+    name.fill("Winter rates")
+    captures = Path("results/ci/contract-rule-name")
+    captures.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    name.locator("..").screenshot(path=str(captures / f"editor-{width}.png"))
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    expect(selector.locator("option:checked")).to_contain_text("Winter rates")
+    summary = page.locator("#contract-summary")
+    expect(summary).to_contain_text("Winter rates")
+    summary.screenshot(path=str(captures / f"saved-{width}.png"))
+    result = page.request.get(url + "/v1/contracts", headers=headers).json()
+    assert result["periods"][1]["name"] == "Winter rates"
+
+    page.reload()
+    expect(selector.locator("option:checked")).to_contain_text("Winter rates")
+    edit_price_rule(page)
+    expect(name).to_have_value("Winter rates")
+    name.fill("")
+    expect(save).to_be_enabled()
+    save.click()
+    expect(selector.locator("option:checked")).to_contain_text("Price rule")
+    result = page.request.get(url + "/v1/contracts", headers=headers).json()
+    assert "name" not in result["periods"][1]
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("missing", [False, True])
 def test_price_chart_shows_total_export_with_bonus_before_exhausted_cap(app_page, missing):

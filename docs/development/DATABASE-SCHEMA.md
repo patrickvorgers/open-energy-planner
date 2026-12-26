@@ -803,7 +803,7 @@ before the worker exits and the database engine is disposed.
 
 | Namespace | Owner / payload contents | Version and pointer use |
 | --- | --- | --- |
-| `contracts` | `ContractStore`: effective-dated purchase/sale formula and bonus rule books. | Immutable `<version>.json`. `current.json` selects a book. |
+| `contracts` | `ContractStore`: effective-dated purchase/sale formula and bonus rule books. | Immutable `<version>.json`. `current.json` selects a book. Price periods may include `name`, an optional display label of up to 80 characters. An absent name is omitted from the document and revision hash to preserve historical references. |
 | `bonus-counters` | `CounterStore`: confirmed historical counter seeds, period context and optional origin evidence. | Immutable `<version>.json` books and `<seed-digest>.origin.json` provenance. `current.json` selects a book. Scenario continuation is in settlement state. |
 | `savings-bonus-counters` | Historical documents from the retired measured Savings bonus worker. Current planning books use `bonus-counters`. | Archived `<version>.json` books, optional `<seed-digest>.origin.json` provenance and `current.json`. |
 | `installation` | `InstallationStore`: Energy-bound virtual devices, limits, relations and settings. `BatteryCalibration`: measured periodic full-charge progress. | Immutable `<version>.json`. `current.json` selects settings. Mutable bounded `battery-calibration.json` stores schema 1 and per-device progress. |

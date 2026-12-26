@@ -299,6 +299,36 @@ def test_archive_corrections_preserve_original_rule_text_and_reference(tmp_path)
     assert corrected.version != old.version
 
 
+def test_optional_rule_name_preserves_tariffs_and_unnamed_archive(tmp_path):
+    """Save both versions and reload them independently with identical rate previews."""
+    store = make_store(tmp_path, ContractStore)
+    original = contract()
+    assert original.version == "b47ff6c25617d36c668b52c79d3bc09eb3e43bc160b6354b4d87f7406d3ea461"
+    store.save(original)
+    body = settings()
+    body["periods"][0]["name"] = "  Winter rates  "
+    named = parse_contract(body, original.recorded_at)
+    store.save(named)
+    assert named.version != original.version
+    assert named.preview() == original.preview()
+    reopened = make_store(tmp_path, ContractStore)
+    assert reopened.current.periods[0].name == "Winter rates"
+    assert reopened.load(original.version) == original
+    document = json.loads(read_document(tmp_path, "contracts", f"{original.version}.json"))
+    assert "name" not in document["periods"][0]
+    body["periods"][0]["name"] = "  "
+    assert parse_contract(body, original.recorded_at).version == original.version
+
+
+@pytest.mark.parametrize("name", [42, "a" * 81, "two\nlines"])
+def test_invalid_rule_name_is_rejected(name):
+    """Reject non-text, overlong and multiline labels at the contract boundary."""
+    body = settings()
+    body["periods"][0]["name"] = name
+    with pytest.raises(ValueError, match="Invalid price rule name"):
+        parse_contract(body, NOW)
+
+
 def test_failed_pointer_save_does_not_publish_new_contract(tmp_path, monkeypatch):
     """Fail the final atomic pointer replacement. Retain the previous current revision in memory and on disk."""
     store = make_store(tmp_path, ContractStore)

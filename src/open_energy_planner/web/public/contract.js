@@ -9,6 +9,7 @@ import {createLocationSelector, locationLabel} from "./location-selector.js";
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
+const MAX_PRICE_RULE_NAME_LENGTH = 80;
 const AUTO_PREVIEW_DELAY_MS = 600;
 const PREVIEW_TIMEOUT_MS = 10000;
 const BONUS_HISTORY_REFRESH_MS = 3000;
@@ -95,7 +96,7 @@ function refreshRows(collection, title, collapse = false) {
     for (const inputs of collection) {
         const details = inputs.effective_from.closest("details"), start = details.dataset.savedStart;
         const status = savedRuleStatus(start, title);
-        details.querySelector("summary").textContent = message("{0}: {1}: {2}{3}", message(title), inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Start date required"), message(status), details.dataset.dirty ? message(": Unsaved changes") : "");
+        details.querySelector("summary").textContent = message("{0}: {1}: {2}{3}", inputs.name.value.trim() || message(title), inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Start date required"), message(status), details.dataset.dirty ? message(": Unsaved changes") : "");
         if (collapse) details.open = status === "Active" || !start;
     }
 }
@@ -172,6 +173,8 @@ for (const list of document.querySelectorAll('.contract-help [role="tablist"]'))
 function addPriceRuleDates(box, inputs, value, previous) {
     const dates = fieldGroup(box, "Effective dates");
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
+    inputs.name = field(dates, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
+    inputs.name.maxLength = MAX_PRICE_RULE_NAME_LENGTH;
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
     inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), message("The whole rule starts at 00:00 in {0}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.", timezone));
@@ -423,7 +426,7 @@ function payload() {
     const bonuses = bonusDrafts();
     return {
         contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
-        periods: periods.map((inputs, index) => ({contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
+        periods: periods.map((inputs, index) => ({name: inputs.name.value.trim(), contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
         bonuses,
     };
 }
@@ -933,6 +936,7 @@ async function duplicatePriceRule() {
 
     addPeriod({
         effective_from: start,
+        name: source.name.value,
         import_formula: source.import_formula.value,
         export_formula: source.export_formula.value,
     }, undefined, source);
@@ -1085,6 +1089,7 @@ function renderContractSummary() {
         ["Export formula", inputs.export_formula.value],
         ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
     ];
+    if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
     for (const [label, value] of facts) contractFact(summary, label, value);
     if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;

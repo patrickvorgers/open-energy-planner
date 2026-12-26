@@ -102,7 +102,7 @@ def _budget_live_sources(api):
 
 
 def _effective_price_fields(period):
-    """Expose the exact scheduled formula and effective limits."""
+    """Expose the selected rule name, formulas and effective limits."""
     if period is None:
         return None
     return {
@@ -110,6 +110,7 @@ def _effective_price_fields(period):
         "effective_until": period.effective_until.isoformat() if period.effective_until else None,
         "import_formula": period.import_formula.text,
         "export_formula": period.export_formula.text,
+        **({"name": period.name} if period.name else {}),
     }
 
 
