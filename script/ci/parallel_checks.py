@@ -102,12 +102,11 @@ def browser_counts(directory, machine, *, preflight=None):
 
 
 def identity(profile):
-    """Bind transferred images and reports to this exact checkout and Actions attempt."""
+    """Bind transferred images and reports to this exact checkout and workflow run."""
     return {
         "profile": profile,
         "source_tree": checkout_tree(),
         "run_id": os.environ["GITHUB_RUN_ID"],
-        "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
         "tested_commit": os.environ["GITHUB_SHA"],
     }
 

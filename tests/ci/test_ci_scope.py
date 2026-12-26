@@ -529,7 +529,7 @@ def _record_orchestrator_calls(monkeypatch, *, focused, fail_build, prebuilt, pe
                 database_access.release()
 
     monkeypatch.setattr(subprocess, "run", run_command)
-    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-12345-1")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-12345")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -557,7 +557,7 @@ def _assert_orchestrator_entry(calls, *, focused, fail_build, prebuilt):
         assert calls[0][0][:3] == ["docker", "image", "inspect"]
         assert calls[0][1] is True
         assert calls[0][0][3:] == [
-            f"oep-check-12345-1-{target}"
+            f"oep-check-12345-{target}"
             for target in (
                 ["native"]
                 if focused
@@ -569,7 +569,7 @@ def _assert_orchestrator_entry(calls, *, focused, fail_build, prebuilt):
     assert compose[:3] == ["docker", "compose", "-p"]
     assert compose[3].startswith("oep-check-")
     if prebuilt:
-        assert compose[3] == "oep-check-12345-1"
+        assert compose[3] == "oep-check-12345"
 
 
 def _orchestrator_operations(calls):
@@ -745,7 +745,7 @@ def test_failed_supervisor_acceptance_fails_full_ci_after_fast_service_cleanup(m
         runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
 
 
-@pytest.mark.parametrize("project", ["", "oep-user-test", "oep-check-../live", "oep-check-12345"])
+@pytest.mark.parametrize("project", ["", "oep-user-test", "oep-check-../live", "oep-check-12345-1"])
 def test_prebuilt_rejects_missing_or_non_actions_project(monkeypatch, project):
     """Invalid prebuilt project names fail before running Docker or cleaning up another environment."""
     calls = []
@@ -767,7 +767,7 @@ def test_prebuilt_missing_image_fails_before_any_suite(monkeypatch):
         if command[:3] == ["docker", "image", "inspect"]:
             raise subprocess.CalledProcessError(1, command)
 
-    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-12345-1")
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "oep-check-12345")
     monkeypatch.setattr(sys, "argv", ["ci.py", "--prebuilt"])
     monkeypatch.setattr(subprocess, "run", missing_image)
     with pytest.raises(subprocess.CalledProcessError):

@@ -87,8 +87,8 @@ timing_report = Path(
 project = f"oep-check-{uuid4().hex[:12]}"
 if arguments.prebuilt:
     project = os.environ.get("COMPOSE_PROJECT_NAME", "")
-    if not re.fullmatch(r"oep-check-[0-9]+-[0-9]+", project):
-        parser.error("--prebuilt requires COMPOSE_PROJECT_NAME=oep-check-<run id>-<attempt>")
+    if not re.fullmatch(r"oep-check-[0-9]+", project):
+        parser.error("--prebuilt requires COMPOSE_PROJECT_NAME=oep-check-<run id>")
 os.chdir(root)
 Path("results/ci").mkdir(parents=True, exist_ok=True)
 if arguments.stage != "preflight":

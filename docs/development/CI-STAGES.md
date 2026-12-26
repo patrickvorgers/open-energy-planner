@@ -1425,7 +1425,7 @@ Ubuntu machines. A machine is omitted when none of its suites is selected.
 Preparation saves each built image once. Native, database and query-performance
 machines share the same exported native image. Each machine downloads only its required images and
 verifies archive checksums, loaded image identities, source tree and workflow
-attempt before executing work. Preparation and image-consuming machines use the
+run before executing work. Preparation and image-consuming machines use the
 same shared Docker containerd image-store setup. The strict image-ID comparison
 remains unchanged. Classic and containerd stores expose different identities for
 the same OCI archive, so their setup must agree before loading prepared images.
@@ -1441,7 +1441,7 @@ Each machine attempts to preserve its available original reports before exiting.
 Cancelled machines can have partial or missing reports. Their workflow logs remain
 available, and cancellation never counts as successful suite completion.
 The final quality job runs only after every selected machine succeeds. It rejects
-missing or extra machines, foreign source/attempt identities, incorrect suite
+missing or extra machines, foreign source or run identities, incorrect suite
 ownership, missing or unexpected reports and inconsistent executed counts.
 Preparation derives the report download path from the selected machine matrix.
 The downloader places one matching artifact directly in that path, so a single
@@ -1532,7 +1532,10 @@ durations and outcomes. Local runs retain `phase-times.json`. Preflight has a
 separate `phase-times-preflight.json` record. `parallel-plan.json` captures machine
 assignments and prepared image identities. Each `lane-completion-<lane>.json`
 binds its completed groups and executed counts to the original profile, source
-tree, tested commit and workflow run/attempt. These records are retained in the
+tree, tested commit and workflow run. A targeted rerun of failed jobs therefore
+reuses the original prepared plan and image tags from the same workflow run. A
+complete workflow rerun prepares fresh images and evidence without changing that
+run identity. These records are retained in the
 canonical `test-reports-amd64` artifact with completion and JUnit evidence.
 Image-transfer artifacts expire after one day. Original reports and the final
 matched installation bundle retain their fourteen-day lifetime. Hosted setup,
