@@ -9,6 +9,7 @@ set -euo pipefail
 REPO="patrickvorgers/open-energy-planner"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export GITHUB_TOKEN
+TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTAINER_PATH="/app"
 CONTAINER="${CONTAINER:-}"
 INTEGRATION_DIR="/config/custom_components/open_energy_planner"
@@ -27,7 +28,6 @@ BUNDLE="$TMP_DIR/ha-app-repository.tar.gz"
 INTEGRATION_ZIP="$TMP_DIR/open_energy_planner.zip"
 STAGING="$TMP_DIR/staging"
 ART_JSON="$TMP_DIR/artifacts.json"
-RUNS_JSON="$TMP_DIR/runs.json"
 CHECKSUMS="$TMP_DIR/SHA256SUMS"
 
 # Always get the latest release tag for the version number.
@@ -42,50 +42,12 @@ if [ -n "$GITHUB_TOKEN" ]; then
   API="https://api.github.com/repos/${REPO}"
   AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
   if [ -z "${RUN_ID:-}" ]; then
-    echo "Looking up latest successful Checks run with installation-bundle-amd64..."
-    RUN_ID=$(python3 - "$RUNS_JSON" <<'PY'
-import json, os, sys, urllib.request
-
-TOKEN = os.environ.get("GITHUB_TOKEN", "")
-REPO = "patrickvorgers/open-energy-planner"
-HEADERS = {"Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json"}
-
-
-def get(url):
-    request = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(request) as response:
-        return json.load(response)
-
-
-page = 1
-while True:
-    runs = get(
-        f"https://api.github.com/repos/{REPO}/actions/workflows/checks.yaml/runs"
-        f"?branch=main&status=success&per_page=30&page={page}"
-    )
-    rows = runs.get("workflow_runs", [])
-    for run in rows:
-        run_id = run["id"]
-        try:
-            artifacts = get(
-                f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/artifacts"
-                "?per_page=100"
-            )
-        except Exception:
-            continue
-        if any(
-            artifact.get("name") == "installation-bundle-amd64"
-            for artifact in artifacts.get("artifacts", [])
-        ):
-            print(run_id)
-            sys.exit(0)
-    if len(rows) < 30:
-        break
-    page += 1
-PY
-) || true
+    echo "Looking up latest successful Checks run with an unexpired bundle for the current main tree..."
+    if ! RUN_ID=$(python3 "$TOOLS_DIR/select_deploy_bundle.py"); then
+      exit 1
+    fi
     if [ -z "$RUN_ID" ]; then
-      echo "No successful run with installation-bundle-amd64 found."
+      echo "No Checks run was selected for the current main tree."
       exit 1
     fi
   fi
@@ -98,13 +60,13 @@ PY
 import json, sys
 data = json.load(open(sys.argv[1]))
 for artifact in data.get("artifacts", []):
-    if artifact.get("name") == "installation-bundle-amd64":
+    if artifact.get("name") == "installation-bundle-amd64" and artifact.get("expired") is False:
         print(artifact["id"])
         break
 PY
 )
   if [ -z "$ART_ID" ]; then
-    echo "Artifact installation-bundle-amd64 not found. Available artifacts:"
+    echo "Unexpired artifact installation-bundle-amd64 not found. Available artifacts:"
     python3 - "$ART_JSON" <<'PY' || true
 import json, sys
 data = json.load(open(sys.argv[1]))

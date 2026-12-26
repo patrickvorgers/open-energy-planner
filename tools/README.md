@@ -7,8 +7,11 @@ container image. It is not part of the release workflow.
 
 Run on the Home Assistant SSH terminal:
 
-    # Dev build (latest Checks run with installation-bundle-amd64 artifact):
+    # Dev build (newest tested bundle for the current main tree):
     GITHUB_TOKEN=<token> bash tools/deploy_on_ha.sh
+
+    # Dev build from one explicit Checks run:
+    GITHUB_TOKEN=<token> RUN_ID=<run-id> bash tools/deploy_on_ha.sh
 
     # Release build (latest GitHub release):
     bash tools/deploy_on_ha.sh
@@ -22,4 +25,14 @@ replacing them, restarts the container, verifies that the installed package
 imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
 failed deployment the backups stay in the printed temp directory for manual
 restore. It also updates `/config/custom_components/open_energy_planner`.
-Version numbers are set to the latest release tag, including for dev builds.
+
+In dev mode the script searches recent successful `checks.yaml` runs across branches
+for the newest non-expired `installation-bundle-amd64` artifact whose commit tree
+matches the current `main` tree. This also finds PR candidate bundles that `main`
+reused after a merge. If no matching bundle exists, deployment stops with the current
+`main` commit SHA instead of falling back to an older bundle. A manual `RUN_ID`
+overrides the automatic selection.
+
+Dev builds keep the build number `run_number.run_attempt` from the selected Checks
+run. The app version is always set to the latest published release tag, even when no
+new release was published after the selected build.
