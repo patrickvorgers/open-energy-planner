@@ -48,4 +48,6 @@ async def reset_projection(hass, entry):
 async def remove_intent(hass, entry):
     """Remove local OEP intent and its connection notification."""
     await Store(hass, 1, f"{DOMAIN}.{projection_id(entry)}").async_remove()
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.marketplace").async_remove()
+    persistent_notification.async_dismiss(hass, f"{DOMAIN}.{entry.entry_id}.marketplace")
     persistent_notification.async_dismiss(hass, f"{DOMAIN}.{entry.entry_id}")

@@ -34,7 +34,7 @@ from .client import (
     SupersededInstallationExchangeError,
 )
 from .command_projection import command_event, guard_local_commands
-from .const import DOMAIN, RELEASE, projection_id
+from .const import DOMAIN, RELEASE, projection_id, release_number
 from .history import HistoryBridge
 from .market_prices import MarketPriceBridge
 from .monthly_peak import MonthlyPeakBridge
@@ -709,13 +709,24 @@ class PlanCoordinator:
                 "Existing commands have been withdrawn. Verify the current app connection to resume.",
             )
         elif isinstance(error, ReleaseMismatchError):
+            self.revoke_observation_authority()
+            version_advice = (
+                f"Install integration version {error.app_version}. " if error.app_version else ""
+            )
+            if (
+                error.app_version
+                and release_number(RELEASE)
+                and release_number(error.app_version) < release_number(RELEASE)
+            ):
+                version_advice = f"Update the planner app to version {RELEASE}. "
             self.action_required(
                 "release_mismatch",
-                "Update the app and integration together to the same version and build. "
+                version_advice
+                + "Update the app and integration together to the same version and build. "
                 "If Marketplace does not offer the integration update, open Open Energy Planner "
                 "under Settings > Marketplace and choose Refresh information from its menu. "
                 "For an administrator-managed installation, use its original update channel. "
-                "Existing commands remain usable only within their normal validity.",
+                "Commands have been withdrawn until the loaded versions match.",
             )
         elif isinstance(error, AuthenticationError):
             if self.entry.data.get("supervisor"):

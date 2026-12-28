@@ -62,6 +62,9 @@ async def async_setup_entry(hass, entry):
 
     retire_empty_groups(coordinator)
     register_group_recovery(coordinator)
+    from .supervisor.marketplace import start as start_marketplace_updates
+
+    start_marketplace_updates(hass, entry)
     coordinator.start()
     return True
 

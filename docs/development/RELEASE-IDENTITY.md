@@ -326,8 +326,13 @@ request. The app rejects mismatches before executing the request. The integratio
 also rejects missing or different response identity. The pinned TLS peer gateway
 forwards these identity headers in both directions. A mismatch uses the existing
 action-required notification. It accepts no new commands from the mismatched app.
-Previously accepted commands retain only their existing validity, following the
-existing release-mismatch policy. This change adds no compatibility matrix.
+A confirmed release or build mismatch withdraws previously accepted commands.
+For an officially paired app, the integration follows a newly installed Marketplace
+release before Core restarts. It identifies the Marketplace entity by repository
+ID and reads the current offer directly from Supervisor. It records a refresh
+and an update attempt before sending each request so an interrupted Core can
+verify the result without issuing the same request twice. Supervisor installs
+its current offer, so the integration checks both before and after the update.
 
 For a user-managed numbered installation with an existing secure loopback connection, run the checker against the expected bundle manifest:
 
