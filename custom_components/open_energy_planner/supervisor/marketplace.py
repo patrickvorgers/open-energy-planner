@@ -68,6 +68,14 @@ def start(hass, entry):
             hass, message, title="Open Energy Planner update", notification_id=notice_id
         )
 
+    async def record_baseline(version, progress):
+        """Keep the original baseline or close a verified transition once Core loads it."""
+        if progress.get("verified") and RELEASE == version:
+            persistent_notification.async_dismiss(hass, notice_id)
+        elif progress:
+            return
+        await store.async_save({"baseline": version})
+
     async def pending_progress(version):
         """Load a fresh target or resume its durable attempt after Core restarts."""
         progress = await store.async_load() or {}
@@ -80,11 +88,7 @@ def start(hass, entry):
         if candidate < max(baseline, loaded):
             return None
         if candidate == baseline:
-            if progress.get("verified") and RELEASE == version:
-                persistent_notification.async_dismiss(hass, notice_id)
-                await store.async_save({"baseline": version})
-            elif not progress:
-                await store.async_save({"baseline": version})
+            await record_baseline(version, progress)
             return None
         previous_target = release_number(progress.get("target"))
         if previous_target and candidate < previous_target:
@@ -108,17 +112,20 @@ def start(hass, entry):
 
     async def refresh_offer(client, app, progress, current):
         """Try one store reload and read the authoritative app information again."""
+        if not current():
+            return app
         if (
-            app.version_latest != progress["target"]
-            and not progress.get("requested")
-            and not progress.get("refreshed")
-            and current()
+            app.version_latest == progress["target"]
+            or progress.get("requested")
+            or progress.get("refreshed")
         ):
-            progress["refreshed"] = True
-            await store.async_save(progress)
-            if current():
-                await client.store.reload()
-        return await client.addons.addon_info(app_slug)
+            return app
+        progress["refreshed"] = True
+        await store.async_save(progress)
+        if current():
+            await client.store.reload()
+            return await client.addons.addon_info(app_slug)
+        return app
 
     async def send_update(client, installed, progress, current):
         """Mark the request durably, then recheck the offer before sending it."""
@@ -166,14 +173,20 @@ def start(hass, entry):
             return None
         return await send_update(client, installed, progress, current)
 
-    async def follow_release(client, progress, current):
-        """Confirm the official channel, match the offered release and verify the installed result."""
-        version = progress["target"]
+    async def official_app(client):
+        """Resolve the installed app only after confirming the paired repository's source."""
         repository = await client.store.repository_info(repository_slug)
-        if repository.slug != repository_slug or not OFFICIAL_SOURCE.fullmatch(repository.source):
-            return
-        app = await client.addons.addon_info(app_slug)
-        if not current() or not paired_app(app):
+        if repository.slug == repository_slug and OFFICIAL_SOURCE.fullmatch(repository.source):
+            app = await client.addons.addon_info(app_slug)
+            if paired_app(app):
+                return app
+        return None
+
+    async def follow_release(client, progress, current):
+        """Match the current official offer and verify the installed result."""
+        version = progress["target"]
+        app = await official_app(client)
+        if app is None or not current():
             return
         installed = release_number(app.version)
         if not installed or installed not in (

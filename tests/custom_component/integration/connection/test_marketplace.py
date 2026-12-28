@@ -25,10 +25,11 @@ from tests.custom_component.support.chain import running_chain
 APP_STORE = "https://github.com/patrickvorgers/open-energy-planner#ha-app-store"
 
 
-def supervisor_api(repository_slug, source, app, refreshed_offer, *, install):
+def supervisor_api(repository_slug, source, app, refreshed_offer, *, install, offers_on_read):
     """Serve the versioned Supervisor wire contract and record each request in arrival order."""
     api = web.Application()
     requests = []
+    offers = iter(offers_on_read)
 
     async def repository_info(request):
         """Return the Supervisor-owned repository identity and configured source."""
@@ -49,6 +50,8 @@ def supervisor_api(repository_slug, source, app, refreshed_offer, *, install):
     async def app_info(request):
         """Report the current store offer and installed version independently."""
         requests.append(request.path)
+        if (offer := next(offers, None)) is not None:
+            app.update(version_latest=offer, update_available=offer != app["version"])
         return web.json_response({"result": "ok", "data": app})
 
     async def reload(request):
@@ -83,6 +86,7 @@ async def running_marketplace(
     install=True,
     supported=True,
     local=False,
+    offers_on_read=(),
 ):
     """Drive the production watcher through real HA registry, storage, state and HTTP interfaces."""
     app_slug = f"{repository_slug}_open_energy_planner"
@@ -96,7 +100,14 @@ async def running_marketplace(
         version_latest=offered,
         update_available=offered != installed,
     )
-    api, requests = supervisor_api(repository_slug, source, app, refreshed_offer, install=install)
+    api, requests = supervisor_api(
+        repository_slug,
+        source,
+        app,
+        refreshed_offer,
+        install=install,
+        offers_on_read=offers_on_read,
+    )
     async with (
         TestServer(api) as server,
         ClientSession() as session,
@@ -303,5 +314,23 @@ def test_app_update_notice_replaces_duplicate_release_warning():
                     ReleaseMismatchError("Different version", app_version="0.4.0")
                 )
                 assert "0.4.0" in create.call_args.args[1]
+
+    asyncio.run(scenario())
+
+
+def test_offer_change_during_request_preparation():
+    """A changed offer at the final validation cannot update the app or consume the attempt."""
+
+    async def scenario():
+        """Advance the offer during the first claim, then restore the compatible release."""
+        async with running_marketplace(
+            offered="0.3.0", offers_on_read=("0.3.0", "0.4.0", "0.3.0")
+        ) as flow:
+            await flow.publish()
+            assert flow.update_path not in flow.requests
+            assert flow.app["version"] == "0.2.0"
+            await flow.checks[-1]()
+            assert flow.requests.count(flow.update_path) == 1
+            assert flow.app["version"] == "0.3.0"
 
     asyncio.run(scenario())
