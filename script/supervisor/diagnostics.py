@@ -2,6 +2,10 @@
 
 import re
 
+SOLVER_CAPTURE_ENV = "OEP_SUPERVISOR_SOLVER_CAPTURE"
+SOLVER_CAPTURE_REPORT = "supervisor-solver-diagnostic.json"
+SOLVER_CAPTURE_ARTIFACT = "solver-failure.json"
+
 
 def redact_diagnostics(transcript):
     """Retain error context without URL credentials, named secrets or opaque long identifiers."""

@@ -17,6 +17,37 @@ from tests.custom_component.integration.connection.pairing_test_support import d
 from tests.custom_component.support.chain import TOKEN, find, running_chain
 
 
+def test_config_entry_only_schema_reports_yaml_setup():
+    """Home Assistant accepts entry-only setup and reports an unsupported YAML entry."""
+    from homeassistant import config, loader
+    from homeassistant.helpers import issue_registry
+
+    async def scenario():
+        """Run configuration validation through the installed integration loader."""
+        async with running_chain() as (hass, entry, _url, _root):
+            integration = await loader.async_get_integration(hass, DOMAIN)
+            registry = issue_registry.async_get(hass)
+            issue_id = f"config_entry_only_{DOMAIN}"
+
+            normal = await config.async_process_component_config(hass, {}, integration)
+            assert normal.config == {}
+            assert not normal.exception_info_list
+            assert entry.state.value == "loaded"
+            assert registry.async_get_issue("homeassistant", issue_id) is None
+
+            yaml_config = {DOMAIN: {}}
+            unsupported = await config.async_process_component_config(
+                hass, yaml_config, integration
+            )
+            assert unsupported.config == yaml_config
+            assert not unsupported.exception_info_list
+            issue = registry.async_get_issue("homeassistant", issue_id)
+            assert issue is not None
+            assert issue.translation_key == "config_entry_only"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "explanation", [None, "", "missing", "Recorded savings evidence is invalid"]
 )

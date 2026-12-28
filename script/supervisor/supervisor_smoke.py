@@ -13,17 +13,32 @@ import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPException
+from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from open_energy_planner.appliances.cycles.notifications import (
     APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE,
 )
+from open_energy_planner.build_info import BUILD_INFO
+from open_energy_planner.optimization.domain import SolvePhase
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS, planning_grid
-from open_energy_planner.runtime.diagnostics.capture_summary import public_stop_reason
+from open_energy_planner.runtime.diagnostics.capture_summary import (
+    capture_identity,
+    capture_lanes,
+    open_regular,
+    public_stop_reason,
+    read_bounded,
+)
 from open_energy_planner.runtime.diagnostics.planning_notifications import explain_planning_problem
+from open_energy_planner.runtime.diagnostics.solver_replay import CAPTURE_FILE, MAX_CAPTURE_BYTES
 from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 from script.provisioning.acceptance import verify_device_examples
+from script.supervisor.diagnostics import (
+    SOLVER_CAPTURE_ARTIFACT,
+    SOLVER_CAPTURE_ENV,
+    SOLVER_CAPTURE_REPORT,
+)
 from script.supervisor.provision_supervisor import (
     APP_READY_TIMEOUT_SECONDS,
     APP_SLUG,
@@ -502,7 +517,7 @@ def verify_retained(*, verify_models=True):
         model_history()
 
 
-def verify_48_hour_plan(*, generated_after=None):
+def verify_48_hour_plan(*, generated_after=None, preserve_solver_failure=False):
     """Require a newly published full planning horizon with an exact Home Assistant receipt."""
 
     status = {}
@@ -525,9 +540,14 @@ def verify_48_hour_plan(*, generated_after=None):
     try:
         plan = wait_for(acknowledged_plan, "new 48-hour plan acknowledged by Home Assistant")
     except RuntimeError as error:
-        raise RuntimeError(
-            f"{error}. Last planning state: {_plan_status_summary(status, _bounded_last_calculation())}"
-        ) from error
+        calculation = _bounded_last_calculation()
+        summary = _plan_status_summary(status, calculation)
+        if preserve_solver_failure:
+            try:
+                _retain_solver_failure(json.loads(summary), Path("results/ci"))
+            except OSError:
+                error.add_note("Could not write the synthetic solver diagnostic.")
+        raise RuntimeError(f"{error}. Last planning state: {summary}") from error
     intervals = plan["input_snapshot"]["problem"]["intervals"]
     first_start = datetime.fromisoformat(intervals[0]["start"])
     horizon_end = planning_grid(first_start)[0][0] + timedelta(hours=PLANNING_HORIZON_HOURS)
@@ -537,6 +557,48 @@ def verify_48_hour_plan(*, generated_after=None):
     )
     assert len(plan["expected_flows"]) == len(intervals)
     print("Verified a 48-hour plan acknowledged by Home Assistant.", flush=True)
+
+
+def _retain_solver_failure(planning, results):
+    """Copy only the bounded one-shot capture from this disposable app volume."""
+    data = SUPERVISOR_ROOT / "apps/data" / APP_SLUG
+    diagnostic = {
+        "source_revision": os.environ.get("OEP_TEST_SOURCE_REVISION"),
+        "planning": planning,
+    }
+    try:
+        with open_regular(data / CAPTURE_FILE) as (stream, metadata):
+            raw = read_bounded(stream, metadata.st_size, MAX_CAPTURE_BYTES)
+        record = json.loads(raw)
+        if record["build"] != BUILD_INFO:
+            raise ValueError("The capture does not match the candidate-source app build")
+        primary, fallback = capture_lanes(record)
+        identity = capture_identity(record, raw)
+    except FileNotFoundError:
+        diagnostic.update(status="unavailable", reason="no_failed_solve_captured")
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        diagnostic.update(status="unavailable", reason="invalid_or_unreadable_capture")
+    else:
+        artifact = results / SOLVER_CAPTURE_ARTIFACT
+        temporary = artifact.with_suffix(".tmp")
+        temporary.write_bytes(raw)
+        temporary.replace(artifact)
+        calculation = planning["last_calculation_today"] or {}
+        progress = record.get("primary_timeout_progress")
+        solver_phase = progress.get("phase") if isinstance(progress, dict) else None
+        diagnostic.update(
+            status="available",
+            capture_id=identity,
+            app_build=BUILD_INFO,
+            capture_sha256=hashlib.sha256(raw).hexdigest(),
+            matches_latest_calculation=calculation.get("capture_id") == identity,
+            primary_timeout_phase=(solver_phase if solver_phase in tuple(SolvePhase) else None),
+            primary=primary,
+            fallback=fallback,
+        )
+    results.joinpath(SOLVER_CAPTURE_REPORT).write_text(
+        json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def _bounded_last_calculation():
@@ -578,12 +640,27 @@ def _last_calculation():
         subprocess.SubprocessError,
     ):
         return None
-    if not isinstance(row, dict):
-        return None
-    return {
+    return _calculation_measurement(row) if isinstance(row, dict) else None
+
+
+def _safe_seconds(value):
+    """Retain finite nonnegative durations without exposing other response values."""
+    return value if type(value) in (int, float) and math.isfinite(value) and value >= 0 else None
+
+
+def _calculation_measurement(row):
+    """Summarize measured timings and the optional opaque capture link."""
+    measurement = {
         "stop_reason": public_stop_reason(row.get("stop_reason")),
         "first_candidate_seen": type(row.get("first_candidate_seconds")) in (int, float),
     }
+    capture_id = row.get("capture_id")
+    if isinstance(capture_id, str) and re.fullmatch(r"[0-9a-f]{32}", capture_id):
+        measurement["capture_id"] = capture_id
+    for name in ("time_limit_seconds", "financial_started_seconds", "first_candidate_seconds"):
+        if (value := _safe_seconds(row.get(name))) is not None:
+            measurement[name] = value
+    return measurement
 
 
 def _plan_status_summary(status, calculation=None):
@@ -674,23 +751,43 @@ def update(*, verify_models=True):
     browser_ingress()
 
 
+def _capture_initial_state(install_update_only):
+    """Record the initial known-good state or retain the instrumented solve failure."""
+    device_examples()
+    if not install_update_only:
+        model_history()
+    preserve_solver_failure = not install_update_only and os.environ.get(SOLVER_CAPTURE_ENV) == "1"
+    if preserve_solver_failure:
+        verify_48_hour_plan(preserve_solver_failure=True)
+    else:
+        verify_48_hour_plan()
+    browser_ingress()
+    (DEVELOPER_ROOT / "acceptance.json").write_text(json.dumps(retained_state()))
+
+
+def _recover_failure_diagnostic(install_update_only):
+    """Read the private capture after the original smoke process was interrupted."""
+    if install_update_only or os.environ.get(SOLVER_CAPTURE_ENV) != "1":
+        raise RuntimeError("Failure diagnostics require full synthetic Supervisor capture")
+    calculation = _bounded_last_calculation()
+    _retain_solver_failure({"last_calculation_today": calculation}, Path("results/ci"))
+
+
 def main():
     """Keep acceptance mutations confined to an explicitly marked, privately owned test engine."""
     if os.environ.get("OEP_SUPERVISOR_SMOKE") != "1":
         raise RuntimeError("Supervisor acceptance requires its dedicated isolated test invocation")
     require_private_engine()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("capture", "retained", "update"))
+    parser.add_argument("phase", choices=("capture", "retained", "update", "failure-diagnostic"))
     parser.add_argument("--install-update-only", action="store_true")
     args = parser.parse_args()
     phase = args.phase
+    if phase == "failure-diagnostic":
+        _recover_failure_diagnostic(args.install_update_only)
+        return
     if phase == "capture":
-        device_examples()
-        if not args.install_update_only:
-            model_history()
-        verify_48_hour_plan()
-        browser_ingress()
-        (DEVELOPER_ROOT / "acceptance.json").write_text(json.dumps(retained_state()))
+        _capture_initial_state(args.install_update_only)
     elif phase == "retained":
         verify_retained()
     else:

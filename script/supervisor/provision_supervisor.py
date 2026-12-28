@@ -25,6 +25,7 @@ from script.provisioning import sample_settings as provision_sample_settings
 from script.release.package_ha_app import ROOT, validate_sources
 from script.release.verify_deployment import verify
 from script.supervisor import dev_bundle
+from script.supervisor.diagnostics import SOLVER_CAPTURE_ENV
 from script.supervisor.platform_images import platform_pin
 
 APP_SLUG = "local_open_energy_planner"
@@ -495,6 +496,25 @@ def _start_platform():
     require_platform_images()
 
 
+def _arm_cold_solver_capture(*, fresh):
+    """Set the existing failure-only marker for a disposable instrumented test."""
+    if (
+        not fresh
+        or os.environ.get("OEP_SUPERVISOR_SMOKE") != "1"
+        or os.environ.get(SOLVER_CAPTURE_ENV) != "1"
+    ):
+        return
+
+    from open_energy_planner.runtime.diagnostics.solver_replay import LocalSolveCapture
+
+    data = SUPERVISOR_ROOT / "apps/data" / APP_SLUG
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+        LocalSolveCapture(data).schedule("failure")
+    except OSError:
+        print("Synthetic solver capture could not be armed.", flush=True)
+
+
 def _ensure_app_started(app_changed):
     """Reconcile the app source and wait for the installed app to start."""
     installed_apps = ha("apps").get("addons", [])
@@ -506,6 +526,7 @@ def _ensure_app_started(app_changed):
     elif app_changed:
         ha("apps", "rebuild", APP_SLUG, "--force")
     if ha("apps", "info", APP_SLUG).get("state") != "started":
+        _arm_cold_solver_capture(fresh=not app_installed)
         ha("apps", "start", APP_SLUG)
     print("OEP is installed through the actual Supervisor.", flush=True)
     wait_for(

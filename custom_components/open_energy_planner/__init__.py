@@ -1,6 +1,16 @@
 """Thin Home Assistant entry point for the synthetic chain milestone."""
 
-from .const import PLATFORMS, projection_id
+from .const import DOMAIN, PLATFORMS, projection_id
+
+
+def _validate_config(config):
+    """Validate Home Assistant configuration when loaded by Home Assistant."""
+    from homeassistant.helpers import config_validation as cv
+
+    return cv.config_entry_only_config_schema(DOMAIN)(config)
+
+
+CONFIG_SCHEMA = _validate_config
 
 
 async def async_setup(hass, config):

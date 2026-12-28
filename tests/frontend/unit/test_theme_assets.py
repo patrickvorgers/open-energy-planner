@@ -99,16 +99,18 @@ def _assert_approved_icon_palette(svg):
 
 
 def test_icon_family_and_home_assistant_brand_keep_the_approved_identity():
-    """Task SVGs retain the palette and the integration ships a transparent square PNG."""
+    """Task SVGs retain the palette and the integration ships transparent brand icons."""
     assert {asset.stem for asset in (WEB / "icons").glob("*.svg")} == set(ICON_NAMES)
     for name in ICON_NAMES:
         svg = ElementTree.fromstring((WEB / "icons" / f"{name}.svg").read_text())
         assert svg.attrib["viewBox"] == ("0 0 64 64" if name == "app" else "0 0 24 24")
         _assert_approved_icon_palette(svg)
-    image = (ROOT / "custom_components/open_energy_planner/brand/icon.png").read_bytes()
-    assert image[:8] == b"\x89PNG\r\n\x1a\n"
-    width, height, _, color_type = struct.unpack(">IIBB", image[16:26])
-    assert (width, height, color_type) == (512, 512, 6)
+    brand = ROOT / "custom_components/open_energy_planner/brand"
+    for filename, size in (("icon.png", 256), ("icon@2x.png", 512)):
+        image = (brand / filename).read_bytes()
+        assert image[:8] == b"\x89PNG\r\n\x1a\n"
+        width, height, _, color_type = struct.unpack(">IIBB", image[16:26])
+        assert (width, height, color_type) == (size, size, 6)
 
 
 def _write_routed_page(page):

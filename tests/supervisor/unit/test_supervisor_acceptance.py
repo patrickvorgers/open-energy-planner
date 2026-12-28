@@ -344,6 +344,7 @@ def test_acceptance_does_not_operate_on_an_unmarked_environment(monkeypatch):
 
 def test_acceptance_failure_cleans_only_its_new_project(tmp_path, monkeypatch):
     """A failed first provision removes only its unique test project's resources, never a persistent lab."""
+    monkeypatch.setattr(check_supervisor.platform, "machine", lambda: "x86_64")
     monkeypatch.delenv("OEP_DEVELOPER_ENVIRONMENT", raising=False)
     monkeypatch.setattr(check_supervisor.dev, "ROOT", tmp_path)
     monkeypatch.setattr(check_supervisor.dev, "prepare_acceptance_sources", lambda: None)
@@ -367,8 +368,11 @@ def test_acceptance_failure_cleans_only_its_new_project(tmp_path, monkeypatch):
     monkeypatch.setattr(check_supervisor.subprocess, "run", run)
     with pytest.raises(subprocess.CalledProcessError):
         check_supervisor.main()
-    assert len(commands) == 5
-    assert commands[2][-1] == "hassio_supervisor"
+    assert len(commands) == 6
+    assert commands[2][-1] == "failure-diagnostic"
+    assert commands[3][-1] == "hassio_supervisor"
+    report = tmp_path / "results/ci/supervisor-solver-diagnostic.json"
+    assert json.loads(report.read_text())["reason"] == "initial_plan_capture_not_exported"
     assert all(
         command[:4] == ["docker", "compose", "-p", "oep-supervisor-check-abcdef123456"]
         for command in commands[:-1]
@@ -382,6 +386,7 @@ def test_installation_update_profile_retains_required_supervisor_phases(
     tmp_path, monkeypatch, focused
 ):
     """Focus the ARM job without skipping cold provisioning, plan capture, or the real update."""
+    monkeypatch.setattr(check_supervisor.platform, "machine", lambda: "x86_64")
     monkeypatch.delenv("OEP_DEVELOPER_ENVIRONMENT", raising=False)
     monkeypatch.setattr(check_supervisor.dev, "ROOT", tmp_path)
     monkeypatch.setattr(check_supervisor.dev, "prepare_acceptance_sources", lambda: None)
@@ -397,6 +402,14 @@ def test_installation_update_profile_retains_required_supervisor_phases(
 
     check_supervisor.main(install_update_only=focused)
 
+    capture_commands = [
+        command for command in commands if "OEP_SUPERVISOR_SOLVER_CAPTURE=1" in command
+    ]
+    assert [command[command.index("-m") + 1] for command in capture_commands] == (
+        []
+        if focused
+        else ["script.supervisor.provision_supervisor", "script.supervisor.supervisor_smoke"]
+    )
     smoke = [command for command in commands if "script.supervisor.supervisor_smoke" in command]
     phases = [command[command.index("script.supervisor.supervisor_smoke") + 1] for command in smoke]
     assert phases == (
@@ -433,6 +446,198 @@ def test_focused_capture_checks_acknowledged_plan_without_waiting_for_models(
         "browser_ingress",
     ]
     assert json.loads((tmp_path / "acceptance.json").read_text()) == {"instance": "fixture"}
+
+
+@pytest.mark.parametrize(
+    ("installed", "smoke", "capture_enabled"),
+    [(False, True, True), (False, True, False), (False, False, True), (True, True, True)],
+)
+def test_cold_synthetic_app_arms_failure_capture_before_start(
+    tmp_path, monkeypatch, installed, smoke, capture_enabled
+):
+    """Only a fresh synthetic capture run writes the failure-only opt-in before start."""
+    from open_energy_planner.runtime.diagnostics.solver_replay import CAPTURE_ARM, CAPTURE_NEXT
+
+    slug = provision_supervisor.APP_SLUG
+    marker = tmp_path / "apps/data" / slug / CAPTURE_ARM
+    monkeypatch.setattr(provision_supervisor, "SUPERVISOR_ROOT", tmp_path)
+    monkeypatch.setenv("OEP_SUPERVISOR_SMOKE", "1" if smoke else "0")
+    monkeypatch.setenv("OEP_SUPERVISOR_SOLVER_CAPTURE", "1" if capture_enabled else "0")
+    started = False
+
+    def ha(*command):
+        """Inspect the app data at the moment when Supervisor starts the app."""
+        nonlocal started
+        if command == ("apps",):
+            return {"addons": [{"slug": slug}] if installed else []}
+        if command == ("apps", "info", slug):
+            return {"state": "started" if started else "stopped"}
+        if command == ("apps", "start", slug):
+            assert marker.is_file() is (not installed and smoke and capture_enabled)
+            assert not marker.with_name(CAPTURE_NEXT).exists()
+            started = True
+        return {}
+
+    monkeypatch.setattr(provision_supervisor, "ha", ha)
+    provision_supervisor._ensure_app_started(app_changed=False)
+    assert started
+
+
+def _simulate_hard_supervisor_timeout(tmp_path, monkeypatch):
+    """Drive the actual host and recovery entry points with an interrupted smoke command."""
+    (tmp_path / ".local").mkdir()
+    monkeypatch.delenv("OEP_DEVELOPER_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(check_supervisor.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(check_supervisor.dev, "ROOT", tmp_path)
+    monkeypatch.setattr(check_supervisor.dev, "require_local_engine", lambda: "outer-engine")
+    monkeypatch.setattr(check_supervisor.dev, "prepare_acceptance_sources", lambda: None)
+    monkeypatch.setattr(
+        check_supervisor.subprocess, "check_output", lambda *_args, **_kwargs: "a" * 40
+    )
+    events = []
+
+    def run(command, **options):
+        """Fail the first smoke command and enter the recovery CLI before teardown."""
+        if command[-1] == "capture":
+            events.append("hard-timeout")
+            raise subprocess.TimeoutExpired(command, options["timeout"])
+        if command[-1] == "failure-diagnostic":
+            events.append("retain")
+            assert 0 < options["timeout"] <= 25
+            assert options["stdout"] == options["stderr"] == subprocess.DEVNULL
+            monkeypatch.setattr(sys, "argv", ["supervisor_smoke", "failure-diagnostic"])
+            supervisor_smoke.main()
+        if "down" in command:
+            events.append("teardown")
+        return SimpleNamespace(stdout="", stderr="")
+
+    monkeypatch.setattr(check_supervisor.subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        check_supervisor.main()
+    assert caught.value.cmd[-1] == "capture"
+    assert events == ["hard-timeout", "retain", "teardown"]
+    return caught.value
+
+
+def _store_synthetic_solver_failure(data):
+    """Create exact typed primary and fallback inputs using the real failure-only capture."""
+    from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status
+    from open_energy_planner.runtime.diagnostics.solver_replay import LocalSolveCapture
+    from tests.app.solver_regression.synthetic import synthetic_supervisor_problem
+
+    capture = LocalSolveCapture(data)
+    assert capture.schedule("failure")
+    primary = synthetic_supervisor_problem(True)
+    fallback = synthetic_supervisor_problem(False)
+    options = SolveOptions(30)
+    stop = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None)
+    capture_id = capture.store(
+        (primary, options, 35), stop, base=(fallback, options, 36), base_reason="time_limit"
+    )
+    assert capture_id
+    return capture_id, primary, fallback
+
+
+def _assert_replayable_capture(artifact, captured, primary, fallback, *, replay_now):
+    """Check exact accepted input bytes and replay through the packaged solver when requested."""
+    import asyncio
+
+    from open_energy_planner.runtime.diagnostics.solver_replay import read_capture, replay
+
+    assert artifact.read_bytes() == captured.read_bytes()
+    primary_input, fallback_input = read_capture(artifact)
+    assert primary_input.problem == primary
+    assert fallback_input.problem == fallback
+    if replay_now:
+        result = asyncio.run(replay(primary_input))
+        assert result.plan is not None, result.stop_reason
+
+
+def _fail_supervisor_smoke(tmp_path, monkeypatch, capture_id, *, hard_timeout):
+    """Set up the simulated acceptance failure and prove the primary error survives."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OEP_SUPERVISOR_SMOKE", "1")
+    monkeypatch.setenv("OEP_SUPERVISOR_SOLVER_CAPTURE", "1")
+    monkeypatch.setenv("OEP_TEST_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(sys, "argv", ["supervisor_smoke", "capture"])
+    monkeypatch.setattr(supervisor_smoke, "require_private_engine", lambda: None)
+    monkeypatch.setattr(supervisor_smoke, "SUPERVISOR_ROOT", tmp_path)
+    monkeypatch.setattr(supervisor_smoke, "device_examples", lambda: None)
+    monkeypatch.setattr(supervisor_smoke, "model_history", lambda: None)
+    monkeypatch.setattr(
+        supervisor_smoke,
+        "_bounded_last_calculation",
+        lambda: {"stop_reason": "time_limit", "capture_id": capture_id},
+    )
+
+    def timeout(*_args):
+        """Simulate a plan wait that hits its original deadline."""
+        raise RuntimeError("Plan acknowledgement timed out")
+
+    monkeypatch.setattr(supervisor_smoke, "wait_for", timeout)
+    if hard_timeout:
+        error = _simulate_hard_supervisor_timeout(tmp_path, monkeypatch)
+    else:
+        with pytest.raises(RuntimeError, match="Plan acknowledgement timed out") as caught:
+            supervisor_smoke.main()
+        error = caught.value
+        assert isinstance(error.__cause__, RuntimeError)
+    assert "never-export-this" not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("capture_state", "hard_timeout"),
+    [
+        ("available", False),
+        ("missing", False),
+        ("oversized", False),
+        ("available", True),
+        ("missing", True),
+    ],
+)
+def test_initial_amd64_smoke_failure_retains_only_bounded_solver_evidence(
+    tmp_path, monkeypatch, capture_state, hard_timeout
+):
+    """Enter the acceptance capture command and retain evidence without replacing its primary error."""
+    from open_energy_planner.runtime.diagnostics.solver_replay import (
+        CAPTURE_FILE,
+        MAX_CAPTURE_BYTES,
+    )
+
+    data = tmp_path / "apps/data" / supervisor_smoke.APP_SLUG
+    data.mkdir(parents=True)
+    (data / "administration-token").write_text("never-export-this", encoding="utf-8")
+    results = tmp_path / "results/ci"
+    results.mkdir(parents=True)
+    capture_id = None
+    if capture_state == "available":
+        capture_id, problem, fallback = _store_synthetic_solver_failure(data)
+    if capture_state == "oversized":
+        with (data / CAPTURE_FILE).open("wb") as stream:
+            stream.truncate(MAX_CAPTURE_BYTES + 1)
+    _fail_supervisor_smoke(tmp_path, monkeypatch, capture_id, hard_timeout=hard_timeout)
+    report = json.loads((results / "supervisor-solver-diagnostic.json").read_text())
+    artifact = results / CAPTURE_FILE
+    assert report["source_revision"] == "a" * 40
+    assert report["planning"]["last_calculation_today"]["stop_reason"] == "time_limit"
+    assert not (results / "administration-token").exists()
+    if capture_state == "available":
+        assert report["status"] == "available"
+        assert report["capture_id"] == capture_id
+        assert report["matches_latest_calculation"]
+        assert report["primary"]["solver_time_limit_seconds"] == 30
+        assert report["fallback"]["worker_timeout_seconds"] == 36
+        _assert_replayable_capture(
+            artifact, data / CAPTURE_FILE, problem, fallback, replay_now=hard_timeout
+        )
+    else:
+        assert report["status"] == "unavailable"
+        assert report["reason"] == (
+            "no_failed_solve_captured"
+            if capture_state == "missing"
+            else "invalid_or_unreadable_capture"
+        )
+        assert not artifact.exists()
 
 
 def test_stopped_snapshot_checks_every_application_table(tmp_path, monkeypatch):

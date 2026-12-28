@@ -958,6 +958,7 @@ export const dutch = {
     "Share the downloaded file privately with the developer if you choose.": "Deel het gedownloade bestand privé met de ontwikkelaar als je dat wilt.",
     "Show additional calculations between quarter hours": "Extra berekeningen tussen kwartieren tonen",
     "Started before the quarter-hour boundary": "Gestart vóór de kwartiergrens",
+    "Started after the quarter-hour boundary": "Gestart na de kwartiergrens",
     "Show in chart": "In grafiek tonen",
     "Solver capture": "Solver-vastlegging",
     "Solver capture available": "Solver-vastlegging beschikbaar",

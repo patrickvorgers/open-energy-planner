@@ -273,8 +273,10 @@ def test_chart_access_preserves_zero_long_and_intermediate_calculations(daily_hi
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
     zero, long = evidence["calculations"][:2]
+    zero_start = (datetime.fromisoformat(zero["started_at"]) + timedelta(minutes=5)).isoformat()
     zero.update(
-        started_at=(datetime.fromisoformat(zero["started_at"]) + timedelta(minutes=5)).isoformat(),
+        started_at=zero_start,
+        finished_at=zero_start,
         duration_seconds=0,
         first_candidate_seconds=0,
     )
@@ -287,15 +289,27 @@ def test_chart_access_preserves_zero_long_and_intermediate_calculations(daily_hi
     expect(page.locator("#performance-status")).to_be_empty()
     expect(page.locator("#performance-selected")).to_contain_text("3,600.2 s")
     canvas = page.locator("#performance-chart")
-    assert canvas.evaluate("canvas => Chart.getChart(canvas).data.datasets[0].data.length") == 1
-    extra = page.get_by_label("Show additional calculations between quarter hours")
-    extra.check()
+    expect(canvas).to_have_attribute("aria-valuemax", "1")
+    assert canvas.evaluate("""canvas => {
+        const chart = Chart.getChart(canvas);
+        const first = chart.data.datasets[0].data[0];
+        return first.y === 0 && first.x % 900000 === 0
+            && chart.getDatasetMeta(0).data[0].options.backgroundColor instanceof CanvasPattern;
+    }""")
     canvas.focus()
     canvas.press("Home")
     canvas.press("Enter")
     expect(page.locator("#calculation-summary")).to_contain_text("Total calculation 0 s")
     assert detail_reads[-1] == zero["id"]
     page.keyboard.press("Escape")
+
+    extra = page.get_by_label("Show additional calculations between quarter hours")
+    extra.check()
+    assert canvas.evaluate("""canvas => {
+        const chart = Chart.getChart(canvas);
+        return chart.data.datasets[0].data[0].x % 900000 === 300000
+            && typeof chart.getDatasetMeta(0).data[0].options.backgroundColor === "string";
+    }""")
     for toggle in page.locator("#performance-legend input").all():
         toggle.uncheck()
     canvas.focus()

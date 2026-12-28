@@ -377,6 +377,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Preserve synthetic Supervisor solver inputs
+        if: failure() && matrix.lane == 'supervisor'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: supervisor-synthetic-solver-failure
+          path: results/ci/solver-failure.json
+          if-no-files-found: ignore
+          retention-days: 3
+
   ha-minimum:
     needs: prepare
     if: needs.prepare.result == 'success' && contains(fromJSON(needs.prepare.outputs.matrix).include.*.lane, 'ha')

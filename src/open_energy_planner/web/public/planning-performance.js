@@ -550,7 +550,11 @@ function historyTooltip() {
     const row = plottedRows[items[0].dataIndex];
     const missingTime = row.first_candidate_seconds == null ? [message("First candidate time not recorded.")] : [];
     const capture = hasCapture(row) ? [message("Solver capture available")] : [];
-    const timing = row.quarterStart == null ? [] : [message("Started before the quarter-hour boundary")];
+    const timing = row.quarterStart == null ? [] : [message(
+     Date.parse(row.started_at) < row.quarterStart
+      ? "Started before the quarter-hour boundary"
+      : "Started after the quarter-hour boundary"
+    )];
     return [message("Total calculation: {0}", seconds(row.duration_seconds)), ...missingTime, message(outcome(row)), ...capture, ...timing];
    },
   },
@@ -639,7 +643,17 @@ function renderDaySummary() {
  summary.textContent = message("No completed calculations were recorded for this day. History begins after this feature is installed.");
 }
 
-/** Use one archived round for a missed quarter only when it was still running at the boundary. */
+/** Fill unrepresented quarters with their first actual start, regardless of outcome. */
+function markLateStarts(history, occupied, markers, projected) {
+ for (const row of history) {
+  const quarter = quarterStart(Date.parse(row.started_at));
+  if (occupied.has(quarter) || markers.has(quarter) || projected.has(row.id)) continue;
+  markers.set(quarter, {...row, quarterStart: quarter});
+  projected.add(row.id);
+ }
+}
+
+/** Prefer a regular start, then a round already running, then a later start. */
 function quarterRows(history, minimum, maximum) {
  const regular = row => Date.parse(row.started_at) - quarterStart(Date.parse(row.started_at)) < MINUTE_MILLISECONDS;
  const occupied = new Set(history.filter(regular).map(row => quarterStart(Date.parse(row.started_at))));
@@ -654,6 +668,7 @@ function quarterRows(history, minimum, maximum) {
   }
  }
  const projected = new Set([...crossing.values()].map(row => row.id));
+ markLateStarts(history, occupied, crossing, projected);
  const visible = history.filter(row => !projected.has(row.id) && (regular(row) || row === history.at(-1)));
  return [...visible, ...crossing.values()].sort((left, right) => chartStart(left) - chartStart(right));
 }

@@ -218,7 +218,35 @@ If the Supervisor smoke test times out before Home Assistant acknowledges a
 code, plus whether a plan and matching receipt existed. When available, it also
 records the most recent solver stop code of that day and whether a first
 candidate was seen. Unknown stop reasons are reported as `other`. Plan IDs
-and free-text reasons are omitted.
+and free-text reasons are omitted. First-candidate timing refers to the observed
+financial incumbent. An earlier prioritization phase may have found an
+intermediate solution.
+
+The full disposable AMD64 route arms the existing failure-only capture before
+the fresh synthetic app starts. If the initial plan wait fails, the test
+retains a bounded, typed `solver-failure.json` before teardown. If the host
+timeout interrupts the smoke process first, a separately bounded diagnostic
+checks the same private volume before teardown. Its companion
+`supervisor-solver-diagnostic.json` records the tested source revision,
+sanitized planning state, lane budgets and stop codes, and whether the capture
+ID matches the latest recorded calculation. The replay file itself contains
+the producer's build identity and original primary and optional fallback inputs.
+The diagnostic explicitly reports when no failed solve was captured or when the
+capture could not be read. An earlier failed solve may be captured if later
+attempts ran before the wait ended.
+
+GitHub publishes the raw file only from the failed full Supervisor matrix job,
+with three days of retention. This route uses the test installation and its
+synthetic history, prices and weather. It exports neither Home Assistant
+credentials nor HTTP traffic. The raw file is kept out of job logs and the
+standard report artifact. Do not copy real installation captures into CI.
+
+Use the producer's exact app build with networking disabled and the JSON
+mounted read-only, as described in
+[Local replay of a solve](INSTALLATION-PLANNING.md#local-replay-of-a-solve).
+Run with `--base` to replay the recorded fallback when present. Compare solver
+timings under the same resource limits and input bytes. Keep the build identity
+check enabled for ordinary replay.
 
 Only disposable Supervisor acceptance (`OEP_SUPERVISOR_SMOKE=1`) reloads the
 store through a direct POST with a 180-second request timeout. The pinned CLI

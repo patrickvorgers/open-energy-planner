@@ -581,19 +581,19 @@ def test_chart_click_selects_inline_timeout_from_a_full_synthetic_day(app_page):
     page.screenshot(path=str(capture / f"default-calculation-{width}.png"), full_page=True)
 
     canvas = page.locator("#performance-chart")
-    crossing_position = canvas.evaluate(
+    late_position = canvas.evaluate(
         """canvas => {
-            const bar = Chart.getChart(canvas).getDatasetMeta(2).data[72];
+            const bar = Chart.getChart(canvas).getDatasetMeta(0).data[74];
             return {x: bar.x, y: (bar.y + bar.base) / 2};
         }"""
     )
-    canvas.hover(position=crossing_position)
+    canvas.hover(position=late_position)
     assert canvas.evaluate(
         """canvas => Chart.getChart(canvas).tooltip.afterBody.includes(
-            "Started before the quarter-hour boundary")"""
+            "Started after the quarter-hour boundary")"""
     )
     page.locator('section[aria-labelledby="duration-heading"]').screenshot(
-        path=str(capture / f"quarter-boundary-{width}.png")
+        path=str(capture / f"late-quarter-{width}.png")
     )
     coordinates = canvas.evaluate(
         """(canvas, index) => {
@@ -653,6 +653,16 @@ def _route_full_day(page, url, target_index):
     crossing["started_at"] = (start + timedelta(hours=17, minutes=59, seconds=39)).isoformat()
     crossing["finished_at"] = (start + timedelta(hours=18, seconds=22)).isoformat()
     crossing["duration_seconds"] = 43
+    late_start = start + timedelta(hours=18, minutes=32, seconds=7)
+    rows[74].update(
+        started_at=late_start.isoformat(),
+        finished_at=(late_start + timedelta(seconds=28)).isoformat(),
+        duration_seconds=28,
+        first_candidate_seconds=18,
+        reason="input_expired_during_solve",
+        plan_id=None,
+        stop_reason=None,
+    )
     newest = rows[-1]
     newest["started_at"] = (start + timedelta(hours=23, minutes=50)).isoformat()
     target = rows[target_index]
@@ -693,8 +703,8 @@ def _route_full_day(page, url, target_index):
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
-def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
-    """Show an archived round at a missed boundary and retain its exact start and result."""
+def test_quarter_chart_marks_early_and_late_starts(app_page):
+    """Keep the first actual attempt, including a failure, when marking a missed boundary."""
     page, url = app_page
     discover(page, url)
     evidence = page.request.get(
@@ -709,6 +719,8 @@ def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
         (29, 55, 10),
         (30, 8, 24),
         (44, 35, 18),
+        (47, 7, 28),
+        (52, 0, 18),
         (60, 0, 20),
     ]:
         start = day + timedelta(hours=17, minutes=minute, seconds=second)
@@ -721,6 +733,9 @@ def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
             "duration_seconds": duration,
             "first_candidate_seconds": 5,
         }
+
+    rows["synthetic-47"].update(reason="input_expired_during_solve", plan_id=None, stop_reason=None)
+    rows["synthetic-52"].update(reason="published", stop_reason="optimal")
 
     preceding = {
         **rows["synthetic-14"],
@@ -768,10 +783,10 @@ def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
     page.goto(url + "/planning-performance")
     sign_in(page)
     canvas = page.locator("#performance-chart")
-    expect(canvas).to_have_attribute("aria-valuemax", "4")
+    expect(canvas).to_have_attribute("aria-valuemax", "5")
     marker = canvas.evaluate("""canvas => {
         const chart = Chart.getChart(canvas);
-        return [0, 2].map(index => [
+        return [0, 2, 4].map(index => [
             chart.data.datasets[0].data[index].x,
             chart.getDatasetMeta(0).data[index].options.backgroundColor instanceof CanvasPattern
         ]);
@@ -779,6 +794,7 @@ def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
     assert marker == [
         [int(day.timestamp() * 1000), True],
         [int((day + timedelta(hours=17, minutes=15)).timestamp() * 1000), True],
+        [int((day + timedelta(hours=17, minutes=45)).timestamp() * 1000), True],
     ]
 
     canvas.press("Home")
@@ -815,8 +831,21 @@ def test_quarter_chart_marks_only_rounds_that_cross_a_missing_quarter(app_page):
     canvas.press("Enter")
     expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 17:14")
 
+    canvas.press("ArrowRight")
+    canvas.press("ArrowRight")
+    late = canvas.evaluate("""canvas => {
+        const tooltip = Chart.getChart(canvas).tooltip;
+        return [...tooltip.title, ...tooltip.afterBody];
+    }""")
+    assert any("47:07" in line for line in late)
+    assert "Started after the quarter-hour boundary" in late
+    assert "Not published: Inputs changed or became unavailable" in late
+    assert "Total calculation: 28 s" in late
+    canvas.press("Enter")
+    expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 17:47")
+
     page.get_by_role("checkbox", name="Show additional calculations between quarter hours").check()
-    expect(canvas).to_have_attribute("aria-valuemax", "6")
+    expect(canvas).to_have_attribute("aria-valuemax", "8")
     actual = canvas.evaluate("""canvas => {
         const chart = Chart.getChart(canvas);
         return chart.data.datasets[0].data.map((point, index) => [

@@ -97,6 +97,8 @@ Copy this section as the first section of each release description. Put the
 release-specific changes below it.
 
 ````markdown
+### Thank you for using Open Energy Planner. A ⭐ on GitHub is much appreciated!
+---
 # Open Energy Planner Installation
 
 <details>

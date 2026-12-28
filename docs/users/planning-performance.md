@@ -39,10 +39,12 @@ The stacked bars separate the first observed financial candidate from further ca
 Hover over either section of a bar to see one tooltip for that calculation,
 including both recorded stages, the total duration and the publication result.
 The tooltip shows the actual start time to the second. In the default view, a
-bar with a dotted overlay at an otherwise empty quarter marks a calculation that started
-before that boundary and was still running when it passed, including around
-midnight when the previous calculation is still retained. The tooltip notes
-the early start. With additional calculations enabled, marked rounds are shown
+bar with a dotted overlay explains an otherwise empty quarter. A calculation
+that was already running at the boundary takes precedence, including around
+midnight when the previous calculation is still retained. Otherwise the chart
+marks the first calculation that started later in that quarter, regardless of
+whether it published a plan. The tooltip says whether the calculation started
+before or after the boundary. With additional calculations enabled, marked rounds are shown
 at their actual starts on the day they began. For a midnight marker, select the
 preceding day to find its actual start.
 Times use at most one decimal place in your browser's number format. Missing
