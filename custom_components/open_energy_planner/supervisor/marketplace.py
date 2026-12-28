@@ -90,8 +90,8 @@ def start(hass, entry):
         if candidate == baseline:
             await record_baseline(version, progress)
             return None
-        previous_target = release_number(progress.get("target"))
-        if previous_target and candidate < previous_target:
+        previous_target = release_number(progress.get("target")) or candidate
+        if candidate < previous_target:
             return None
         if progress.get("target") == version:
             return progress
@@ -189,7 +189,7 @@ def start(hass, entry):
         if app is None or not current():
             return
         installed = release_number(app.version)
-        if not installed or installed not in (
+        if installed not in (
             release_number(progress["baseline"]),
             release_number(version),
         ):
