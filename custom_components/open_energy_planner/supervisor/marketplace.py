@@ -75,7 +75,9 @@ def start(hass, entry):
         candidate = release_number(version)
         baseline = release_number(baseline_version)
         loaded = release_number(RELEASE)
-        if not baseline or not loaded or candidate < baseline or candidate < loaded:
+        if not baseline or not loaded:
+            return None
+        if candidate < max(baseline, loaded):
             return None
         if candidate == baseline:
             if progress.get("verified") and RELEASE == version:
@@ -99,9 +101,8 @@ def start(hass, entry):
         """Allow only the current matching and installable offer on the original app version."""
         return (
             paired_app(app)
-            and release_number(app.version) == installed
+            and (release_number(app.version), app.version_latest) == (installed, version)
             and app.available
-            and app.version_latest == version
             and app.update_available
         )
 
@@ -119,8 +120,33 @@ def start(hass, entry):
                 await client.store.reload()
         return await client.addons.addon_info(app_slug)
 
+    async def send_update(client, installed, progress, current):
+        """Mark the request durably, then recheck the offer before sending it."""
+        version = progress["target"]
+        progress["requested"] = True
+        await store.async_save(progress)
+        app = await client.addons.addon_info(app_slug)
+        if current() and offers_update(app, installed, version):
+            notice(
+                f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
+                app_version=version,
+            )
+            await client.store.update_addon(app_slug)
+            return await client.addons.addon_info(app_slug)
+
+        progress.pop("requested")
+        await store.async_save(progress)
+        if not current():
+            return None
+        if paired_app(app) and app.version == version:
+            return app
+        notice(
+            f"The app store offer changed. Check the planner update to {version} in Settings > Apps."
+        )
+        return None
+
     async def request_app_update(client, app, progress, current):
-        """Record a single request before allowing Supervisor to install its current offer."""
+        """Check the offered release after refresh and leave uncertain requests alone."""
         version = progress["target"]
         installed = release_number(app.version)
         app = await refresh_offer(client, app, progress, current)
@@ -138,25 +164,7 @@ def start(hass, entry):
                 f"Check the planner app update to {version} in Settings > Apps. Automatic retry is disabled because the earlier attempt could have reached Supervisor."
             )
             return None
-        progress["requested"] = True
-        await store.async_save(progress)
-        app = await client.addons.addon_info(app_slug)
-        if not current() or not offers_update(app, installed, version):
-            progress.pop("requested")
-            await store.async_save(progress)
-            if current() and paired_app(app) and app.version == version:
-                return app
-            if current():
-                notice(
-                    f"The app store offer changed. Check the planner update to {version} in Settings > Apps."
-                )
-            return None
-        notice(
-            f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
-            app_version=version,
-        )
-        await client.store.update_addon(app_slug)
-        return await client.addons.addon_info(app_slug)
+        return await send_update(client, installed, progress, current)
 
     async def follow_release(client, progress, current):
         """Confirm the official channel, match the offered release and verify the installed result."""
@@ -180,8 +188,11 @@ def start(hass, entry):
             return
         if app.version != version:
             app = await request_app_update(client, app, progress, current)
-        if app is None or not current():
-            return
+        if app is not None and current():
+            await verify_installation(app, version)
+
+    async def verify_installation(app, version):
+        """Verify the installed version and retain a manual restart reminder when needed."""
         if not paired_app(app) or app.version != version:
             notice(
                 f"The planner app update to {version} has not been verified. Check Settings > Apps."

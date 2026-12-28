@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -23,202 +25,283 @@ from tests.custom_component.support.chain import running_chain
 APP_STORE = "https://github.com/patrickvorgers/open-energy-planner#ha-app-store"
 
 
+def supervisor_api(repository_slug, source, app, refreshed_offer, *, install):
+    """Serve the versioned Supervisor wire contract and record each request in arrival order."""
+    api = web.Application()
+    requests = []
+
+    async def repository_info(request):
+        """Return the Supervisor-owned repository identity and configured source."""
+        requests.append(request.path)
+        return web.json_response(
+            {
+                "result": "ok",
+                "data": {
+                    "slug": repository_slug,
+                    "source": source,
+                    "name": "Fixture",
+                    "url": "",
+                    "maintainer": "",
+                },
+            }
+        )
+
+    async def app_info(request):
+        """Report the current store offer and installed version independently."""
+        requests.append(request.path)
+        return web.json_response({"result": "ok", "data": app})
+
+    async def reload(request):
+        """Simulate a repository pull without changing the installed app."""
+        requests.append(request.path)
+        app["version_latest"] = refreshed_offer
+        app["update_available"] = refreshed_offer != app["version"]
+        return web.json_response({"result": "ok", "data": {}})
+
+    async def update(request):
+        """Install the current offer unless modelling an uncertain update outcome."""
+        requests.append(request.path)
+        if install:
+            app["version"] = app["version_latest"]
+        return web.json_response({"result": "ok", "data": {}})
+
+    api.router.add_get(f"/store/repositories/{repository_slug}", repository_info)
+    api.router.add_get(f"/addons/{app['slug']}/info", app_info)
+    api.router.add_post("/store/reload", reload)
+    api.router.add_post(f"/store/addons/{app['slug']}/update", update)
+    return api, requests
+
+
+@asynccontextmanager
+async def running_marketplace(
+    *,
+    repository_slug="35c3ba25",
+    source=APP_STORE,
+    installed="0.2.0",
+    offered="0.2.0",
+    refreshed_offer="0.3.0",
+    install=True,
+    supported=True,
+    local=False,
+):
+    """Drive the production watcher through real HA registry, storage, state and HTTP interfaces."""
+    app_slug = f"{repository_slug}_open_energy_planner"
+    app = json.loads(
+        Path(__file__).with_name("supervisor_app_info.json").read_text(encoding="utf-8")
+    )
+    app.update(
+        slug=app_slug,
+        repository=repository_slug,
+        version=installed,
+        version_latest=offered,
+        update_available=offered != installed,
+    )
+    api, requests = supervisor_api(repository_slug, source, app, refreshed_offer, install=install)
+    async with (
+        TestServer(api) as server,
+        ClientSession() as session,
+        running_chain() as (hass, entry, *_),
+    ):
+        client = SupervisorClient(str(server.make_url("/")), "fixture-token", session=session)
+        entity = er.async_get(hass).async_get_or_create(
+            "update", "marketplace", "1444075572", suggested_object_id="renamed_repository"
+        )
+        hass.states.async_set(
+            entity.entity_id, "on", {"installed_version": "v0.2.0", "latest_version": "v0.3.0"}
+        )
+        paired_slug = "local_open_energy_planner" if local else app_slug
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "supervisor": True, "ui_url": f"/app/{paired_slug}"}
+        )
+        if supported:
+            hass.config.components.add("hassio")
+        checks = []
+        tasks = []
+        create_task = type(entry).async_create_background_task
+
+        def track(entry, hass, target, name, **kwargs):
+            """Wait for finite update tasks while leaving unrelated long-lived tasks alone."""
+            task = create_task(entry, hass, target, name, **kwargs)
+            if name in {"Recover planner update", "Check installed planner release"}:
+                tasks.append(task)
+            return task
+
+        async def settle():
+            """Dispatch live state events and wait for the associated Supervisor calls."""
+            await hass.async_block_till_done()
+            await asyncio.gather(*tasks)
+            tasks.clear()
+
+        def interval(_hass, action, _interval):
+            """Capture the scheduled retry without waiting for wall-clock intervals."""
+            checks.append(action)
+            return lambda: None
+
+        async def publish(version="v0.3.0"):
+            """Publish the new installed version through the official Marketplace entity."""
+            hass.states.async_set(entity.entity_id, "off", {"installed_version": version})
+            await settle()
+
+        with (
+            patch.object(marketplace, "RELEASE", "0.2.0"),
+            patch.object(type(entry), "async_create_background_task", track),
+            patch.object(handler, "get_supervisor_client", return_value=client),
+            patch.object(marketplace, "async_track_time_interval", interval),
+        ):
+            marketplace.start(hass, entry)
+            await settle()
+            assert not requests
+            yield SimpleNamespace(
+                hass=hass,
+                entry=entry,
+                app=app,
+                requests=requests,
+                update_path=f"/store/addons/{app_slug}/update",
+                checks=checks,
+                settle=settle,
+                publish=publish,
+            )
+
+
 @pytest.mark.parametrize(
-    "offer",
+    (
+        "offered",
+        "refreshed_offer",
+        "install",
+        "expected_reload",
+        "expected_update",
+        "expected_version",
+    ),
     [
-        "matching",
-        "ahead",
-        "delayed",
-        "restart",
-        "uncertain",
-        "docker",
-        "ready",
-        "app_first",
-        "foreign",
-        "alternate_slug",
-        "fork",
-        "wrong_branch",
+        ("0.2.0", "0.3.0", True, 1, 1, "0.3.0"),
+        ("0.2.0", "0.4.0", True, 1, 0, "0.2.0"),
+        ("0.2.0", "0.3.0", False, 1, 1, "0.2.0"),
+        ("0.3.0", "0.3.0", True, 0, 1, "0.3.0"),
     ],
 )
-def test_marketplace_update(offer):
-    """Only the installed official target may drive the standard, unpinned Supervisor update."""
+def test_marketplace_update(
+    offered, refreshed_offer, install, expected_reload, expected_update, expected_version
+):
+    """A stable exact offer permits one request and an uncertain result never repeats it."""
 
     async def scenario():
-        """Use a real registry, state machine, persisted Store and Core client on isolated HTTP."""
-        requests = []
-        info_reads = []
-        repository_reads = []
-        repository_slug = "35c3ba25" if offer == "matching" else "08c3ba25"
-        app_slug = f"{repository_slug}_open_energy_planner"
-        source = {
-            "alternate_slug": "https://github.com/PatrickVorgers/Open-Energy-Planner.git#ha-app-store",
-            "fork": "https://github.com/third-party/open-energy-planner#ha-app-store",
-            "wrong_branch": "https://github.com/patrickvorgers/open-energy-planner#main",
-        }.get(offer, APP_STORE)
-        app = json.loads(Path(__file__).with_name("supervisor_app_info.json").read_text())
+        """Compare real Supervisor requests across event, periodic and restored reconciliations."""
+        async with running_marketplace(
+            offered=offered, refreshed_offer=refreshed_offer, install=install
+        ) as flow:
+            flow.hass.states.async_set("update.unrelated", "off", {"installed_version": "v0.9.0"})
+            await flow.settle()
+            assert not flow.requests
+            await flow.publish()
+            await flow.checks[-1]()
+            marketplace.start(flow.hass, flow.entry)
+            await flow.settle()
+            await flow.checks[-1]()
+            assert flow.requests.count("/store/reload") == expected_reload
+            assert flow.requests.count(flow.update_path) == expected_update
+            assert flow.app["version"] == expected_version
 
-        app.update(slug=app_slug, repository=repository_slug)
+    asyncio.run(scenario())
 
-        if offer == "ready":
-            app["version_latest"] = "0.3.0"
-            app["update_available"] = True
-        if offer == "app_first":
-            app["version"] = "0.4.0"
 
-        async def route(request):
-            """Model a stale store and record exactly which mutating calls reached Supervisor."""
-            if request.path == f"/store/repositories/{repository_slug}":
-                repository_reads.append(repository_slug)
-                return web.json_response(
-                    {
-                        "result": "ok",
-                        "data": {
-                            "slug": repository_slug,
-                            "source": source,
-                            "name": "Fixture",
-                            "url": "",
-                            "maintainer": "",
-                        },
-                    }
+@pytest.mark.parametrize(
+    ("source", "supported", "local", "target"),
+    [
+        (APP_STORE, False, False, "v0.3.0"),
+        (APP_STORE, True, True, "v0.3.0"),
+        ("https://github.com/third-party/open-energy-planner#ha-app-store", True, False, "v0.3.0"),
+        ("https://github.com/patrickvorgers/open-energy-planner#main", True, False, "v0.3.0"),
+        (APP_STORE, True, False, "v0.1.0"),
+    ],
+)
+def test_marketplace_ignores_ineligible_installations(source, supported, local, target):
+    """A missing Supervisor, foreign channel or older integration cannot trigger app operations."""
+
+    async def scenario():
+        """The only permitted request here is a read of a candidate repository's source."""
+        async with running_marketplace(
+            repository_slug="08c3ba25", source=source, supported=supported, local=local
+        ) as flow:
+            await flow.publish(target)
+            expected = [] if source == APP_STORE else ["/store/repositories/08c3ba25"]
+            assert flow.requests == expected
+
+    asyncio.run(scenario())
+
+
+def test_alternate_official_slug_follows_a_delayed_store_offer():
+    """The paired slug selects the official app even if the store needs time to see the release."""
+
+    async def scenario():
+        """Refresh once, let the store catch up, and check that the alternate app receives one update."""
+        async with running_marketplace(
+            repository_slug="08c3ba25",
+            source="https://github.com/PatrickVorgers/Open-Energy-Planner.git#ha-app-store",
+            refreshed_offer="0.2.0",
+        ) as flow:
+            await flow.publish()
+            assert flow.update_path not in flow.requests
+            flow.app.update(version_latest="0.3.0", update_available=True)
+            await flow.checks[-1]()
+            assert flow.requests.count("/store/reload") == 1
+            assert flow.requests.count(flow.update_path) == 1
+            assert flow.app["version"] == "0.3.0"
+
+    asyncio.run(scenario())
+
+
+def test_early_core_restart_resumes_marketplace_update():
+    """Reloading the config entry with the new integration resumes from the saved prior version."""
+
+    async def scenario():
+        """Load the new version before the old integration can observe the Marketplace event."""
+        async with running_marketplace() as flow:
+            assert await flow.hass.config_entries.async_unload(flow.entry.entry_id)
+            with patch.object(marketplace, "RELEASE", "0.3.0"):
+                await flow.publish()
+                assert await flow.hass.config_entries.async_setup(flow.entry.entry_id)
+                await flow.settle()
+                await flow.checks[-1]()
+            assert flow.requests.count("/store/reload") == 1
+            assert flow.requests.count(flow.update_path) == 1
+            assert flow.app["version"] == "0.3.0"
+
+    asyncio.run(scenario())
+
+
+def test_app_first_mismatch_never_downgrades():
+    """An independently upgraded app cannot be replaced with an older Marketplace target."""
+
+    async def scenario():
+        """Read the actual app version without asking Supervisor to refresh or mutate it."""
+        async with running_marketplace(installed="0.4.0") as flow:
+            await flow.publish()
+            assert "/store/reload" not in flow.requests
+            assert flow.update_path not in flow.requests
+            assert flow.app["version"] == "0.4.0"
+
+    asyncio.run(scenario())
+
+
+def test_app_update_notice_replaces_duplicate_release_warning():
+    """HA keeps the specific update notice for the same version and warns about other mismatches."""
+
+    async def scenario():
+        """Confirm the integration still withdraws commands and reports unrelated mismatches."""
+        async with running_marketplace(offered="0.3.0") as flow:
+            await flow.publish()
+            coordinator = flow.entry.runtime_data
+            with patch.object(
+                persistent_notification, "async_create", wraps=persistent_notification.async_create
+            ) as create:
+                coordinator._connection_failure(
+                    ReleaseMismatchError("Different version", app_version="0.3.0")
                 )
-            if request.method == "GET" and request.path == f"/addons/{app_slug}/info":
-                info_reads.append(app["version"])
-                return web.json_response({"result": "ok", "data": app})
-            requests.append((request.method, request.path))
-            if request.path == "/store/reload":
-                app["version_latest"] = (
-                    "0.4.0" if offer == "ahead" else "0.2.0" if offer == "delayed" else "0.3.0"
+                assert coordinator.projection.command is None
+                create.assert_not_called()
+                coordinator._connection_failure(
+                    ReleaseMismatchError("Different version", app_version="0.4.0")
                 )
-                app["update_available"] = app["version_latest"] != app["version"]
-            elif request.path == f"/store/addons/{app_slug}/update":
-                if offer != "uncertain":
-                    app["version"] = app["version_latest"]
-            else:
-                raise web.HTTPNotFound
-            return web.json_response({"result": "ok", "data": {}})
-
-        api = web.Application()
-        api.router.add_get("/addons/{slug}/info", route)
-        api.router.add_get("/store/repositories/{slug}", route)
-        api.router.add_post("/{path:.*}", route)
-        async with (
-            TestServer(api) as server,
-            ClientSession() as session,
-            running_chain() as (hass, entry, *_),
-        ):
-            client = SupervisorClient(str(server.make_url("/")), "fixture-token", session=session)
-            registry = er.async_get(hass)
-            entity = registry.async_get_or_create(
-                "update", "marketplace", "1444075572", suggested_object_id="renamed_repository"
-            )
-            hass.states.async_set(
-                entity.entity_id, "on", {"installed_version": "v0.2.0", "latest_version": "v0.3.0"}
-            )
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, "supervisor": True, "ui_url": f"/app/{app_slug}"}
-            )
-            if offer == "foreign":
-                hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, "ui_url": "/app/local_open_energy_planner"}
-                )
-            if offer != "docker":
-                hass.config.components.add("hassio")
-            checks = []
-            tasks = []
-            create_task = type(entry).async_create_background_task
-
-            def track(entry, hass, target, name, **kwargs):
-                """Wait for only the finite update tasks, excluding the long-lived plan watch."""
-                task = create_task(entry, hass, target, name, **kwargs)
-                if name in {"Recover planner update", "Check installed planner release"}:
-                    tasks.append(task)
-                return task
-
-            async def settle():
-                """Dispatch real state events and wait for durable writes and Supervisor responses."""
-                await hass.async_block_till_done()
-                await asyncio.gather(*tasks)
-                tasks.clear()
-
-            def interval(_hass, action, _interval):
-                """Capture the normal periodic reconciliation for deterministic restart checks."""
-                checks.append(action)
-                return lambda: None
-
-            with (
-                patch.object(marketplace, "RELEASE", "0.2.0"),
-                patch.object(type(entry), "async_create_background_task", track),
-                patch.object(handler, "get_supervisor_client", return_value=client),
-                patch.object(marketplace, "async_track_time_interval", interval),
-            ):
-                marketplace.start(hass, entry)
-                await settle()
-                if offer == "foreign":
-                    assert not checks
-                    assert not info_reads
-                    assert not repository_reads
-                    return
-                await checks[-1]()
-                assert not requests
-                hass.states.async_set("update.unrelated", "off", {"installed_version": "v0.9.0"})
-                await hass.async_block_till_done()
-                assert not requests
-                if offer == "restart":
-                    assert await hass.config_entries.async_unload(entry.entry_id)
-                    with patch.object(marketplace, "RELEASE", "0.3.0"):
-                        hass.states.async_set(
-                            entity.entity_id, "off", {"installed_version": "v0.3.0"}
-                        )
-                        assert await hass.config_entries.async_setup(entry.entry_id)
-                        await settle()
-                        assert app["version"] == "0.3.0"
-                else:
-                    hass.states.async_set(entity.entity_id, "off", {"installed_version": "v0.3.0"})
-                await settle()
-                await checks[-1]()
-                if offer == "matching":
-                    coordinator = entry.runtime_data
-                    with patch.object(
-                        persistent_notification,
-                        "async_create",
-                        wraps=persistent_notification.async_create,
-                    ) as create:
-                        coordinator._connection_failure(
-                            ReleaseMismatchError("Different version", app_version="0.3.0")
-                        )
-                        assert coordinator.projection.command is None
-                        create.assert_not_called()
-                        coordinator._connection_failure(
-                            ReleaseMismatchError("Different version", app_version="0.4.0")
-                        )
-                        assert "0.4.0" in create.call_args.args[1]
-                if offer == "docker":
-                    assert not requests
-                    assert not info_reads
-                    assert not repository_reads
-                    return
-                if offer in {"fork", "wrong_branch"}:
-                    assert repository_reads
-                    assert not info_reads
-                    assert not requests
-                    return
-                if offer == "app_first":
-                    assert not requests
-                    assert app["version"] == "0.4.0"
-                    return
-                if offer == "delayed":
-                    assert requests == [("POST", "/store/reload")]
-                    app["version_latest"] = "0.3.0"
-                    app["update_available"] = True
-                await checks[-1]()
-                marketplace.start(hass, entry)
-                await settle()
-                await checks[-1]()
-                expected = [] if offer == "ready" else [("POST", "/store/reload")]
-                if offer != "ahead":
-                    expected.append(("POST", f"/store/addons/{app_slug}/update"))
-                assert requests == expected
-                assert info_reads[-1] == app["version"]
-                assert app["version"] == ("0.2.0" if offer in {"uncertain", "ahead"} else "0.3.0")
+                assert "0.4.0" in create.call_args.args[1]
 
     asyncio.run(scenario())
