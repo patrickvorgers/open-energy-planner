@@ -12,13 +12,15 @@ pytest.importorskip("homeassistant", reason="Run with the real HA integration su
 from aiohasupervisor import SupervisorClient
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
+from homeassistant.components import persistent_notification
 from homeassistant.components.hassio import handler
 from homeassistant.helpers import entity_registry as er
 
+from custom_components.open_energy_planner.client import ReleaseMismatchError
 from custom_components.open_energy_planner.supervisor import marketplace
 from tests.custom_component.support.chain import running_chain
 
-SLUG = "35c3ba25_open_energy_planner"
+APP_STORE = "https://github.com/patrickvorgers/open-energy-planner#ha-app-store"
 
 
 @pytest.mark.parametrize(
@@ -33,6 +35,9 @@ SLUG = "35c3ba25_open_energy_planner"
         "ready",
         "app_first",
         "foreign",
+        "alternate_slug",
+        "fork",
+        "wrong_branch",
     ],
 )
 def test_marketplace_update(offer):
@@ -42,7 +47,17 @@ def test_marketplace_update(offer):
         """Use a real registry, state machine, persisted Store and Core client on isolated HTTP."""
         requests = []
         info_reads = []
+        repository_reads = []
+        repository_slug = "35c3ba25" if offer == "matching" else "08c3ba25"
+        app_slug = f"{repository_slug}_open_energy_planner"
+        source = {
+            "alternate_slug": "https://github.com/PatrickVorgers/Open-Energy-Planner.git#ha-app-store",
+            "fork": "https://github.com/third-party/open-energy-planner#ha-app-store",
+            "wrong_branch": "https://github.com/patrickvorgers/open-energy-planner#main",
+        }.get(offer, APP_STORE)
         app = json.loads(Path(__file__).with_name("supervisor_app_info.json").read_text())
+
+        app.update(slug=app_slug, repository=repository_slug)
 
         if offer == "ready":
             app["version_latest"] = "0.3.0"
@@ -52,7 +67,21 @@ def test_marketplace_update(offer):
 
         async def route(request):
             """Model a stale store and record exactly which mutating calls reached Supervisor."""
-            if request.method == "GET" and request.path == f"/addons/{SLUG}/info":
+            if request.path == f"/store/repositories/{repository_slug}":
+                repository_reads.append(repository_slug)
+                return web.json_response(
+                    {
+                        "result": "ok",
+                        "data": {
+                            "slug": repository_slug,
+                            "source": source,
+                            "name": "Fixture",
+                            "url": "",
+                            "maintainer": "",
+                        },
+                    }
+                )
+            if request.method == "GET" and request.path == f"/addons/{app_slug}/info":
                 info_reads.append(app["version"])
                 return web.json_response({"result": "ok", "data": app})
             requests.append((request.method, request.path))
@@ -61,7 +90,7 @@ def test_marketplace_update(offer):
                     "0.4.0" if offer == "ahead" else "0.2.0" if offer == "delayed" else "0.3.0"
                 )
                 app["update_available"] = app["version_latest"] != app["version"]
-            elif request.path == f"/store/addons/{SLUG}/update":
+            elif request.path == f"/store/addons/{app_slug}/update":
                 if offer != "uncertain":
                     app["version"] = app["version_latest"]
             else:
@@ -70,6 +99,7 @@ def test_marketplace_update(offer):
 
         api = web.Application()
         api.router.add_get("/addons/{slug}/info", route)
+        api.router.add_get("/store/repositories/{slug}", route)
         api.router.add_post("/{path:.*}", route)
         async with (
             TestServer(api) as server,
@@ -85,7 +115,7 @@ def test_marketplace_update(offer):
                 entity.entity_id, "on", {"installed_version": "v0.2.0", "latest_version": "v0.3.0"}
             )
             hass.config_entries.async_update_entry(
-                entry, data={**entry.data, "supervisor": True, "ui_url": f"/app/{SLUG}"}
+                entry, data={**entry.data, "supervisor": True, "ui_url": f"/app/{app_slug}"}
             )
             if offer == "foreign":
                 hass.config_entries.async_update_entry(
@@ -126,6 +156,7 @@ def test_marketplace_update(offer):
                 if offer == "foreign":
                     assert not checks
                     assert not info_reads
+                    assert not repository_reads
                     return
                 await checks[-1]()
                 assert not requests
@@ -145,9 +176,31 @@ def test_marketplace_update(offer):
                     hass.states.async_set(entity.entity_id, "off", {"installed_version": "v0.3.0"})
                 await settle()
                 await checks[-1]()
+                if offer == "matching":
+                    coordinator = entry.runtime_data
+                    with patch.object(
+                        persistent_notification,
+                        "async_create",
+                        wraps=persistent_notification.async_create,
+                    ) as create:
+                        coordinator._connection_failure(
+                            ReleaseMismatchError("Different version", app_version="0.3.0")
+                        )
+                        assert coordinator.projection.command is None
+                        create.assert_not_called()
+                        coordinator._connection_failure(
+                            ReleaseMismatchError("Different version", app_version="0.4.0")
+                        )
+                        assert "0.4.0" in create.call_args.args[1]
                 if offer == "docker":
                     assert not requests
                     assert not info_reads
+                    assert not repository_reads
+                    return
+                if offer in {"fork", "wrong_branch"}:
+                    assert repository_reads
+                    assert not info_reads
+                    assert not requests
                     return
                 if offer == "app_first":
                     assert not requests
@@ -163,7 +216,7 @@ def test_marketplace_update(offer):
                 await checks[-1]()
                 expected = [] if offer == "ready" else [("POST", "/store/reload")]
                 if offer != "ahead":
-                    expected.append(("POST", f"/store/addons/{SLUG}/update"))
+                    expected.append(("POST", f"/store/addons/{app_slug}/update"))
                 assert requests == expected
                 assert info_reads[-1] == app["version"]
                 assert app["version"] == ("0.2.0" if offer in {"uncertain", "ahead"} else "0.3.0")

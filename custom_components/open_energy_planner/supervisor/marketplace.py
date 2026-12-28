@@ -1,6 +1,7 @@
 """Follow an installed Marketplace release through Core's authenticated Supervisor client."""
 
 import asyncio
+import re
 from datetime import timedelta
 
 from homeassistant.components import persistent_notification
@@ -12,19 +13,29 @@ from homeassistant.helpers.storage import Store
 from ..const import DOMAIN, RELEASE, release_number
 
 MARKETPLACE_ID = "1444075572"
-APP = "35c3ba25_open_energy_planner"
+OFFICIAL_SOURCE = re.compile(
+    r"(?i:https://github\.com/patrickvorgers/open-energy-planner(?:\.git)?/?)#ha-app-store"
+)
+APP_SLUG = re.compile(rf"/app/([0-9a-f]{{8}}_{DOMAIN})")
 RECHECK = timedelta(minutes=1)
 
 
-def official_entry(entry):
-    """Match the authenticated Supervisor pairing and its canonical ingress identity."""
-    return entry.data.get("supervisor") and entry.data.get("ui_url") == f"/app/{APP}"
+def paired_app_slug(entry):
+    """Read the repository-specific app slug from the authenticated pairing."""
+    url = entry.data.get("ui_url")
+    if entry.data.get("supervisor") and isinstance(url, str):
+        match = APP_SLUG.fullmatch(url)
+        if match:
+            return match.group(1)
+    return None
 
 
 def start(hass, entry):
     """Watch renamed Marketplace entities and reconcile persisted attempts after Core starts."""
-    if not official_entry(entry):
+    if not (app_slug := paired_app_slug(entry)):
         return
+    repository_slug = app_slug.split("_", 1)[0]
+    coordinator = entry.runtime_data
     registry = er.async_get(hass)
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.marketplace")
     lock = asyncio.Lock()
@@ -42,13 +53,14 @@ def start(hass, entry):
 
     def enabled():
         """Recheck Supervisor availability and connection identity across every awaited store operation."""
-        return official_entry(entry) and "hassio" in hass.config.components
+        return paired_app_slug(entry) == app_slug and "hassio" in hass.config.components
 
     last_notice = None
 
-    def notice(message):
+    def notice(message, *, app_version=None):
         """Keep one visible message for the joint update."""
         nonlocal last_notice
+        coordinator.show_marketplace_update_for(app_version)
         if message == last_notice:
             return
         last_notice = message
@@ -90,9 +102,16 @@ def start(hass, entry):
 
             try:
                 client = get_supervisor_client(hass)
-                app = await client.addons.addon_info(APP)
+                repository = await client.store.repository_info(repository_slug)
+                if repository.slug != repository_slug or not OFFICIAL_SOURCE.fullmatch(
+                    repository.source
+                ):
+                    return
+                app = await client.addons.addon_info(app_slug)
+                if app.slug != app_slug or app.repository != repository_slug or app.detached:
+                    return
                 installed = release_number(app.version)
-                if app.slug != APP or not installed or installed not in (baseline, candidate):
+                if not installed or installed not in (baseline, candidate):
                     notice(
                         f"Check the planner app in Settings > Apps. Install integration version {app.version} from Marketplace."
                         if installed
@@ -110,12 +129,14 @@ def start(hass, entry):
                         await store.async_save(progress)
                         if current():
                             await client.store.reload()
-                    app = await client.addons.addon_info(APP)
+                    app = await client.addons.addon_info(app_slug)
                     if not current():
                         return
                     if (
-                        app.slug != APP
+                        app.slug != app_slug
                         or release_number(app.version) != installed
+                        or app.repository != repository_slug
+                        or app.detached
                         or app.version_latest != version
                         or not app.update_available
                     ):
@@ -132,10 +153,12 @@ def start(hass, entry):
                     await store.async_save(progress)
                     if not current():
                         return
-                    app = await client.addons.addon_info(APP)
+                    app = await client.addons.addon_info(app_slug)
                     if (
                         not current()
-                        or app.slug != APP
+                        or app.slug != app_slug
+                        or app.repository != repository_slug
+                        or app.detached
                         or app.version_latest != version
                         or release_number(app.version) != installed
                         or not app.update_available
@@ -147,13 +170,14 @@ def start(hass, entry):
                         )
                         return
                     notice(
-                        f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant."
+                        f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
+                        app_version=version,
                     )
-                    await client.store.update_addon(APP)
-                    app = await client.addons.addon_info(APP)
+                    await client.store.update_addon(app_slug)
+                    app = await client.addons.addon_info(app_slug)
                 if not current():
                     return
-                if app.slug != APP or app.version != version:
+                if app.slug != app_slug or app.version != version:
                     notice(
                         f"The planner app update to {version} has not been verified. Check Settings > Apps."
                     )
@@ -161,7 +185,8 @@ def start(hass, entry):
                 await store.async_save({"baseline": version, "verified": True})
                 if RELEASE != version:
                     notice(
-                        f"Planner app {version} is installed. Restart Home Assistant to load the matching integration."
+                        f"Planner app {version} is installed. Restart Home Assistant to load the matching integration.",
+                        app_version=version,
                     )
                 else:
                     persistent_notification.async_dismiss(hass, notice_id)

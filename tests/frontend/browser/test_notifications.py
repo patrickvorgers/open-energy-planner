@@ -225,6 +225,7 @@ def test_release_mismatch_explains_how_to_refresh_marketplace(app_page):
     expect(popup).to_contain_text(
         f"Install Home Assistant integration version {response.json()['app']['version']}"
     )
+    expect(popup).to_contain_text("restart Home Assistant to load it")
     expect(popup).to_contain_text("Settings > Marketplace")
     expect(popup).to_contain_text("Refresh information")
     expect(popup).to_contain_text("administrator-managed installation")

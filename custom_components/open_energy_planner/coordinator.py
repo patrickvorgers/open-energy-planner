@@ -152,6 +152,8 @@ class PlanCoordinator:
         self.pending_enabled = None
         self.issue = None
         self.notification_message = None
+        self.marketplace_app_version = None
+        self.release_mismatch_app_version = None
         self.planning_status = None
         self.closed = False
         self.observation_bridge = None
@@ -710,6 +712,10 @@ class PlanCoordinator:
             )
         elif isinstance(error, ReleaseMismatchError):
             self.revoke_observation_authority()
+            self.release_mismatch_app_version = error.app_version
+            if error.app_version and error.app_version == self.marketplace_app_version:
+                self.issue = "release_mismatch"
+                return
             version_advice = (
                 f"Install integration version {error.app_version}. " if error.app_version else ""
             )
@@ -746,6 +752,17 @@ class PlanCoordinator:
                 "Restore the original app identity or explicitly pair again. "
                 "The saved certificate pin has not been replaced.",
             )
+
+    def show_marketplace_update_for(self, version):
+        """Let the specific HA update notice own recovery advice for this release."""
+        self.marketplace_app_version = version
+        if (
+            version
+            and self.issue == "release_mismatch"
+            and self.release_mismatch_app_version == version
+        ):
+            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}.{self.entry.entry_id}")
+            self.notification_message = None
 
     def _clear_plan_connection_issue(self):
         """Only a validated status response clears an earlier command transport issue."""

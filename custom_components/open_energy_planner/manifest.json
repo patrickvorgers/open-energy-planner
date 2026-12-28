@@ -3,6 +3,7 @@
   "name": "Open Energy Planner",
   "after_dependencies": [
     "energy",
+    "hassio",
     "http",
     "recorder"
   ],
