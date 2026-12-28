@@ -68,132 +68,156 @@ def start(hass, entry):
             hass, message, title="Open Energy Planner update", notification_id=notice_id
         )
 
+    async def pending_progress(version):
+        """Load a fresh target or resume its durable attempt after Core restarts."""
+        progress = await store.async_load() or {}
+        baseline_version = progress.get("baseline", RELEASE)
+        candidate = release_number(version)
+        baseline = release_number(baseline_version)
+        loaded = release_number(RELEASE)
+        if not baseline or not loaded or candidate < baseline or candidate < loaded:
+            return None
+        if candidate == baseline:
+            if progress.get("verified") and RELEASE == version:
+                persistent_notification.async_dismiss(hass, notice_id)
+                await store.async_save({"baseline": version})
+            elif not progress:
+                await store.async_save({"baseline": version})
+            return None
+        previous_target = release_number(progress.get("target"))
+        if previous_target and candidate < previous_target:
+            return None
+        if progress.get("target") == version:
+            return progress
+        return {"target": version, "baseline": baseline_version}
+
+    def paired_app(app):
+        """Keep all operations tied to the installed app in the verified repository."""
+        return app.slug == app_slug and app.repository == repository_slug and not app.detached
+
+    def offers_update(app, installed, version):
+        """Allow only the current matching and installable offer on the original app version."""
+        return (
+            paired_app(app)
+            and release_number(app.version) == installed
+            and app.available
+            and app.version_latest == version
+            and app.update_available
+        )
+
+    async def refresh_offer(client, app, progress, current):
+        """Try one store reload and read the authoritative app information again."""
+        if (
+            app.version_latest != progress["target"]
+            and not progress.get("requested")
+            and not progress.get("refreshed")
+            and current()
+        ):
+            progress["refreshed"] = True
+            await store.async_save(progress)
+            if current():
+                await client.store.reload()
+        return await client.addons.addon_info(app_slug)
+
+    async def request_app_update(client, app, progress, current):
+        """Record a single request before allowing Supervisor to install its current offer."""
+        version = progress["target"]
+        installed = release_number(app.version)
+        app = await refresh_offer(client, app, progress, current)
+        if not current():
+            return None
+        if paired_app(app) and app.version == version:
+            return app
+        if not offers_update(app, installed, version):
+            notice(
+                f"The app store does not currently offer the required update to {version}. Check the official app page. The installed release will be checked again."
+            )
+            return None
+        if progress.get("requested"):
+            notice(
+                f"Check the planner app update to {version} in Settings > Apps. Automatic retry is disabled because the earlier attempt could have reached Supervisor."
+            )
+            return None
+        progress["requested"] = True
+        await store.async_save(progress)
+        app = await client.addons.addon_info(app_slug)
+        if not current() or not offers_update(app, installed, version):
+            progress.pop("requested")
+            await store.async_save(progress)
+            if current() and paired_app(app) and app.version == version:
+                return app
+            if current():
+                notice(
+                    f"The app store offer changed. Check the planner update to {version} in Settings > Apps."
+                )
+            return None
+        notice(
+            f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
+            app_version=version,
+        )
+        await client.store.update_addon(app_slug)
+        return await client.addons.addon_info(app_slug)
+
+    async def follow_release(client, progress, current):
+        """Confirm the official channel, match the offered release and verify the installed result."""
+        version = progress["target"]
+        repository = await client.store.repository_info(repository_slug)
+        if repository.slug != repository_slug or not OFFICIAL_SOURCE.fullmatch(repository.source):
+            return
+        app = await client.addons.addon_info(app_slug)
+        if not current() or not paired_app(app):
+            return
+        installed = release_number(app.version)
+        if not installed or installed not in (
+            release_number(progress["baseline"]),
+            release_number(version),
+        ):
+            notice(
+                f"Check the planner app in Settings > Apps. Install integration version {app.version} from Marketplace."
+                if installed
+                else "Check the installed planner version in Settings > Apps before continuing."
+            )
+            return
+        if app.version != version:
+            app = await request_app_update(client, app, progress, current)
+        if app is None or not current():
+            return
+        if not paired_app(app) or app.version != version:
+            notice(
+                f"The planner app update to {version} has not been verified. Check Settings > Apps."
+            )
+            return
+        await store.async_save({"baseline": version, "verified": True})
+        if RELEASE != version:
+            notice(
+                f"Planner app {version} is installed. Restart Home Assistant to load the matching integration.",
+                app_version=version,
+            )
+        else:
+            persistent_notification.async_dismiss(hass, notice_id)
+
     async def reconcile(_now=None):
-        """Refresh once, request at most once and verify independently of entity caching."""
+        """Serialize checks and report Supervisor failures without leaking its responses."""
         if not enabled() or lock.locked() or not (version := target()):
             return
         from aiohasupervisor import SupervisorError
         from homeassistant.components.hassio.handler import get_supervisor_client
 
+        def current():
+            """Drop superseded targets and obsolete connections."""
+            return enabled() and target() == version
+
         async with lock:
-            progress = await store.async_load() or {}
-            candidate = release_number(version)
-            baseline = release_number(progress.get("baseline", RELEASE))
-            loaded = release_number(RELEASE)
-            if not baseline or not loaded or candidate < baseline or candidate < loaded:
+            progress = await pending_progress(version)
+            if progress is None or not current():
                 return
-            if candidate == baseline:
-                if not progress:
-                    await store.async_save({"baseline": version})
-                if progress.get("verified") and RELEASE == version:
-                    persistent_notification.async_dismiss(hass, notice_id)
-                    await store.async_save({"baseline": version})
-                return
-            if progress.get("target") != version:
-                if release_number(progress.get("target")) and release_number(
-                    version
-                ) < release_number(progress["target"]):
-                    return
-                progress = {"target": version, "baseline": ".".join(map(str, baseline))}
-
-            def current():
-                """Drop superseded targets and obsolete connections."""
-                return enabled() and target() == version
-
             try:
-                client = get_supervisor_client(hass)
-                repository = await client.store.repository_info(repository_slug)
-                if repository.slug != repository_slug or not OFFICIAL_SOURCE.fullmatch(
-                    repository.source
-                ):
-                    return
-                app = await client.addons.addon_info(app_slug)
-                if app.slug != app_slug or app.repository != repository_slug or app.detached:
-                    return
-                installed = release_number(app.version)
-                if not installed or installed not in (baseline, candidate):
-                    notice(
-                        f"Check the planner app in Settings > Apps. Install integration version {app.version} from Marketplace."
-                        if installed
-                        else "Check the installed planner version in Settings > Apps before continuing."
-                    )
-                    return
-                if installed != candidate:
-                    if (
-                        app.version_latest != version
-                        and not progress.get("requested")
-                        and not progress.get("refreshed")
-                        and current()
-                    ):
-                        progress["refreshed"] = True
-                        await store.async_save(progress)
-                        if current():
-                            await client.store.reload()
-                    app = await client.addons.addon_info(app_slug)
-                    if not current():
-                        return
-                    if (
-                        app.slug != app_slug
-                        or release_number(app.version) != installed
-                        or app.repository != repository_slug
-                        or app.detached
-                        or app.version_latest != version
-                        or not app.update_available
-                    ):
-                        notice(
-                            f"The app store does not currently offer the required update to {version}. Check the official app page. The installed release will be checked again."
-                        )
-                        return
-                    if progress.get("requested"):
-                        notice(
-                            f"Check the planner app update to {version} in Settings > Apps. Automatic retry is disabled because the earlier attempt could have reached Supervisor."
-                        )
-                        return
-                    progress["requested"] = True
-                    await store.async_save(progress)
-                    if not current():
-                        return
-                    app = await client.addons.addon_info(app_slug)
-                    if (
-                        not current()
-                        or app.slug != app_slug
-                        or app.repository != repository_slug
-                        or app.detached
-                        or app.version_latest != version
-                        or release_number(app.version) != installed
-                        or not app.update_available
-                    ):
-                        progress.pop("requested")
-                        await store.async_save(progress)
-                        notice(
-                            f"The app store offer changed. Check the planner update to {version} in Settings > Apps."
-                        )
-                        return
-                    notice(
-                        f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
-                        app_version=version,
-                    )
-                    await client.store.update_addon(app_slug)
-                    app = await client.addons.addon_info(app_slug)
-                if not current():
-                    return
-                if app.slug != app_slug or app.version != version:
-                    notice(
-                        f"The planner app update to {version} has not been verified. Check Settings > Apps."
-                    )
-                    return
-                await store.async_save({"baseline": version, "verified": True})
-                if RELEASE != version:
-                    notice(
-                        f"Planner app {version} is installed. Restart Home Assistant to load the matching integration.",
-                        app_version=version,
-                    )
-                else:
-                    persistent_notification.async_dismiss(hass, notice_id)
+                await follow_release(get_supervisor_client(hass), progress, current)
             except (SupervisorError, TimeoutError, KeyError):
-                notice(
-                    f"Supervisor could not confirm the planner app update to {version}. Check the official app in Settings > Apps."
-                )
+                if current():
+                    notice(
+                        f"Supervisor could not confirm the planner app update to {version}. Check the official app in Settings > Apps."
+                    )
 
     @callback
     def changed(event):
