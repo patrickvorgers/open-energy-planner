@@ -714,7 +714,9 @@ class PlanCoordinator:
             self.revoke_observation_authority()
             self.release_mismatch_app_version = error.app_version
             if error.app_version and error.app_version == self.marketplace_app_version:
-                self.issue = "release_mismatch"
+                self.show_marketplace_update_for(error.app_version)
+                if self.notification_message is None:
+                    self.issue = "release_mismatch"
                 return
             version_advice = (
                 f"Install integration version {error.app_version}. " if error.app_version else ""
@@ -869,7 +871,7 @@ class PlanCoordinator:
             return self._accept_observation_receipt(bridge, receipt)
         except SupersededInstallationExchangeError:
             return False
-        except InstallationMismatchError as error:
+        except (InstallationMismatchError, ReleaseMismatchError) as error:
             self._connection_failure(error)
             return False
         except ClientResponseError as error:

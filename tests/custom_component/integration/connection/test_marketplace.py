@@ -25,11 +25,14 @@ from tests.custom_component.support.chain import running_chain
 APP_STORE = "https://github.com/patrickvorgers/open-energy-planner#ha-app-store"
 
 
-def supervisor_api(repository_slug, source, app, refreshed_offer, *, install, offers_on_read):
+def supervisor_api(
+    repository_slug, source, app, refreshed_offer, *, install, offers_on_read, failed_reads
+):
     """Serve the versioned Supervisor wire contract and record each request in arrival order."""
     api = web.Application()
     requests = []
     offers = iter(offers_on_read)
+    app_reads = 0
 
     async def repository_info(request):
         """Return the Supervisor-owned repository identity and configured source."""
@@ -49,7 +52,11 @@ def supervisor_api(repository_slug, source, app, refreshed_offer, *, install, of
 
     async def app_info(request):
         """Report the current store offer and installed version independently."""
+        nonlocal app_reads
         requests.append(request.path)
+        app_reads += 1
+        if app_reads in failed_reads:
+            raise web.HTTPServiceUnavailable
         if (offer := next(offers, None)) is not None:
             app.update(version_latest=offer, update_available=offer != app["version"])
         return web.json_response({"result": "ok", "data": app})
@@ -87,6 +94,7 @@ async def running_marketplace(
     supported=True,
     local=False,
     offers_on_read=(),
+    failed_reads=(),
 ):
     """Drive the production watcher through real HA registry, storage, state and HTTP interfaces."""
     app_slug = f"{repository_slug}_open_energy_planner"
@@ -107,6 +115,7 @@ async def running_marketplace(
         refreshed_offer,
         install=install,
         offers_on_read=offers_on_read,
+        failed_reads=failed_reads,
     )
     async with (
         TestServer(api) as server,
@@ -273,6 +282,7 @@ def test_early_core_restart_resumes_marketplace_update():
                 assert await flow.hass.config_entries.async_setup(flow.entry.entry_id)
                 await flow.settle()
                 await flow.checks[-1]()
+                assert flow.entry.runtime_data.marketplace_app_version is None
             assert flow.requests.count("/store/reload") == 1
             assert flow.requests.count(flow.update_path) == 1
             assert flow.app["version"] == "0.3.0"
@@ -332,5 +342,83 @@ def test_offer_change_during_request_preparation():
             await flow.checks[-1]()
             assert flow.requests.count(flow.update_path) == 1
             assert flow.app["version"] == "0.3.0"
+
+    asyncio.run(scenario())
+
+
+def test_final_read_failure_before_update_allows_retry():
+    """A failed final offer read leaves the retry available because no update was sent."""
+
+    async def scenario():
+        """Restore the same matching offer after a temporary Supervisor read error."""
+        async with running_marketplace(offered="0.3.0", failed_reads=(2,)) as flow:
+            await flow.publish()
+            assert flow.update_path not in flow.requests
+            await flow.checks[-1]()
+            assert flow.requests.count(flow.update_path) == 1
+            assert flow.app["version"] == "0.3.0"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("install", [True, False])
+def test_new_target_waits_for_confirmation_of_the_previous_attempt(install):
+    """Advance to a newer Marketplace release only after confirming the prior request's outcome."""
+
+    async def scenario():
+        """Lose the initial confirmation, then inspect the installed app when Marketplace advances."""
+        async with running_marketplace(offered="0.3.0", failed_reads=(3,), install=install) as flow:
+            await flow.publish()
+            assert flow.requests.count(flow.update_path) == 1
+            flow.app.update(version_latest="0.4.0", update_available=True)
+            await flow.publish("v0.4.0")
+            assert flow.requests.count(flow.update_path) == (2 if install else 1)
+            assert flow.app["version"] == ("0.4.0" if install else "0.2.0")
+
+    asyncio.run(scenario())
+
+
+def test_reload_restores_the_restart_notice_owner():
+    """An integration reload before the Core restart retains the verified app version's notice."""
+
+    async def scenario():
+        """Reload the old integration after the app has reached its matching target."""
+        async with running_marketplace(offered="0.3.0") as flow:
+            await flow.publish()
+            assert await flow.hass.config_entries.async_unload(flow.entry.entry_id)
+            assert await flow.hass.config_entries.async_setup(flow.entry.entry_id)
+            await flow.settle()
+            assert flow.entry.runtime_data.marketplace_app_version == "0.3.0"
+            assert flow.requests.count(flow.update_path) == 1
+
+    asyncio.run(scenario())
+
+
+def test_matching_update_suppresses_stale_mismatch_notice():
+    """Update guidance replaces an older mismatch warning while keeping unrelated notices."""
+
+    async def scenario():
+        """Transfer notification ownership as the reported running app version changes."""
+        async with running_marketplace(offered="0.3.0") as flow:
+            coordinator = flow.entry.runtime_data
+            coordinator._connection_failure(
+                ReleaseMismatchError("Different version", app_version="0.4.0")
+            )
+            await flow.publish()
+            with patch.object(persistent_notification, "async_dismiss") as dismiss:
+                coordinator._connection_failure(
+                    ReleaseMismatchError("Different version", app_version="0.3.0")
+                )
+                dismiss.assert_called_once_with(
+                    flow.hass, f"open_energy_planner.{flow.entry.entry_id}"
+                )
+                assert coordinator.notification_message is None
+                dismiss.reset_mock()
+                coordinator.action_required("identity_changed", "Check the installation identity.")
+                coordinator._connection_failure(
+                    ReleaseMismatchError("Different version", app_version="0.3.0")
+                )
+                dismiss.assert_not_called()
+                assert coordinator.issue == "identity_changed"
 
     asyncio.run(scenario())

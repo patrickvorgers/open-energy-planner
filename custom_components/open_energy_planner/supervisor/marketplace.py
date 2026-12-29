@@ -68,10 +68,18 @@ def start(hass, entry):
             hass, message, title="Open Energy Planner update", notification_id=notice_id
         )
 
+    def clear_notice():
+        """Release update guidance after Core has loaded the expected integration."""
+        coordinator.show_marketplace_update_for(None)
+        persistent_notification.async_dismiss(hass, notice_id)
+
     async def record_baseline(version, progress):
         """Keep the original baseline or close a verified transition once Core loads it."""
-        if progress.get("verified") and RELEASE == version:
-            persistent_notification.async_dismiss(hass, notice_id)
+        if progress.get("verified"):
+            if RELEASE != version:
+                coordinator.show_marketplace_update_for(version)
+                return
+            clear_notice()
         elif progress:
             return
         await store.async_save({"baseline": version})
@@ -93,7 +101,7 @@ def start(hass, entry):
         previous_target = release_number(progress.get("target")) or candidate
         if candidate < previous_target:
             return None
-        if progress.get("target") == version:
+        if progress.get("target") == version or progress.get("requested"):
             return progress
         return {"target": version, "baseline": baseline_version}
 
@@ -132,7 +140,13 @@ def start(hass, entry):
         version = progress["target"]
         progress["requested"] = True
         await store.async_save(progress)
-        app = await client.addons.addon_info(app_slug)
+        try:
+            app = await client.addons.addon_info(app_slug)
+        except (Exception, asyncio.CancelledError):
+            # This read failed before any update request could have reached Supervisor.
+            progress.pop("requested")
+            await store.async_save(progress)
+            raise
         if current() and offers_update(app, installed, version):
             notice(
                 f"Updating the planner app to {version}. Wait for confirmation before restarting Home Assistant.",
@@ -182,12 +196,27 @@ def start(hass, entry):
                 return app
         return None
 
-    async def follow_release(client, progress, current):
+    async def advance_attempt(app, progress, version):
+        """Keep an uncertain earlier request until its installed result is visible."""
+        previous = progress["target"]
+        if app.version not in (previous, version):
+            notice(
+                f"Check the planner app update to {previous} in Settings > Apps before continuing to {version}."
+            )
+            return None
+        progress = {"target": version, "baseline": previous}
+        await store.async_save(progress)
+        return progress
+
+    async def follow_release(client, progress, version, current):
         """Match the current official offer and verify the installed result."""
-        version = progress["target"]
         app = await official_app(client)
         if app is None or not current():
             return
+        if progress["target"] != version:
+            progress = await advance_attempt(app, progress, version)
+            if progress is None or not current():
+                return
         installed = release_number(app.version)
         if installed not in (
             release_number(progress["baseline"]),
@@ -214,11 +243,12 @@ def start(hass, entry):
         await store.async_save({"baseline": version, "verified": True})
         if RELEASE != version:
             notice(
-                f"Planner app {version} is installed. Restart Home Assistant to load the matching integration.",
+                f"Planner app {version} is installed. Planning commands are unavailable until Home Assistant loads the matching integration. "
+                "Restart Home Assistant to finish the update.",
                 app_version=version,
             )
         else:
-            persistent_notification.async_dismiss(hass, notice_id)
+            clear_notice()
 
     async def reconcile(_now=None):
         """Serialize checks and report Supervisor failures without leaking its responses."""
@@ -236,7 +266,7 @@ def start(hass, entry):
             if progress is None or not current():
                 return
             try:
-                await follow_release(get_supervisor_client(hass), progress, current)
+                await follow_release(get_supervisor_client(hass), progress, version, current)
             except (SupervisorError, TimeoutError, KeyError):
                 if current():
                     notice(
