@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,7 +26,15 @@ APP_STORE = "https://github.com/patrickvorgers/open-energy-planner#ha-app-store"
 
 
 def supervisor_api(
-    repository_slug, source, app, refreshed_offer, *, install, offers_on_read, failed_reads
+    repository_slug,
+    source,
+    app,
+    refreshed_offer,
+    *,
+    install,
+    offers_on_read,
+    failed_reads,
+    before_app_info,
 ):
     """Serve the versioned Supervisor wire contract and record each request in arrival order."""
     api = web.Application()
@@ -55,6 +63,8 @@ def supervisor_api(
         nonlocal app_reads
         requests.append(request.path)
         app_reads += 1
+        if before_app_info is not None:
+            await before_app_info(app_reads)
         if app_reads in failed_reads:
             raise web.HTTPServiceUnavailable
         if (offer := next(offers, None)) is not None:
@@ -95,6 +105,7 @@ async def running_marketplace(
     local=False,
     offers_on_read=(),
     failed_reads=(),
+    before_app_info=None,
 ):
     """Drive the production watcher through real HA registry, storage, state and HTTP interfaces."""
     app_slug = f"{repository_slug}_open_energy_planner"
@@ -116,6 +127,7 @@ async def running_marketplace(
         install=install,
         offers_on_read=offers_on_read,
         failed_reads=failed_reads,
+        before_app_info=before_app_info,
     )
     async with (
         TestServer(api) as server,
@@ -142,7 +154,7 @@ async def running_marketplace(
         def track(entry, hass, target, name, **kwargs):
             """Wait for finite update tasks while leaving unrelated long-lived tasks alone."""
             task = create_task(entry, hass, target, name, **kwargs)
-            if name in {"Recover planner update", "Check installed planner release"}:
+            if name == "Check installed planner release":
                 tasks.append(task)
             return task
 
@@ -154,7 +166,13 @@ async def running_marketplace(
 
         def interval(_hass, action, _interval):
             """Capture the scheduled retry without waiting for wall-clock intervals."""
-            checks.append(action)
+
+            async def tick():
+                """Start the real timer callback and await its entry-owned work."""
+                action(None)
+                await settle()
+
+            checks.append(tick)
             return lambda: None
 
         async def publish(version="v0.3.0"):
@@ -420,5 +438,37 @@ def test_matching_update_suppresses_stale_mismatch_notice():
                 )
                 dismiss.assert_not_called()
                 assert coordinator.issue == "identity_changed"
+
+    asyncio.run(scenario())
+
+
+def test_unloading_entry_cancels_running_periodic_update_check():
+    """A periodic check in flight cannot request an update after its config entry unloads."""
+
+    async def scenario():
+        """Hold the store's read while the installed Marketplace version is waiting to reconcile."""
+        entered, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_periodic_read(read_count):
+            """Block the first timer-driven read after the initial stale-store check."""
+            if read_count == 3:
+                entered.set()
+                await resume.wait()
+
+        async with running_marketplace(
+            refreshed_offer="0.2.0", before_app_info=hold_periodic_read
+        ) as flow:
+            await flow.publish()
+            flow.app.update(version_latest="0.3.0", update_available=True)
+            periodic_check = asyncio.create_task(flow.checks[-1]())
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                assert await flow.hass.config_entries.async_unload(flow.entry.entry_id)
+            finally:
+                resume.set()
+                with suppress(asyncio.CancelledError):
+                    await periodic_check
+            assert flow.update_path not in flow.requests
+            assert flow.app["version"] == "0.2.0"
 
     asyncio.run(scenario())

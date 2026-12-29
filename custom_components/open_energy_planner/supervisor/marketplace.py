@@ -53,7 +53,12 @@ def start(hass, entry):
 
     def enabled():
         """Recheck Supervisor availability and connection identity across every awaited store operation."""
-        return paired_app_slug(entry) == app_slug and "hassio" in hass.config.components
+        return (
+            not coordinator.closed
+            and entry.runtime_data is coordinator
+            and paired_app_slug(entry) == app_slug
+            and "hassio" in hass.config.components
+        )
 
     last_notice = None
 
@@ -231,9 +236,9 @@ def start(hass, entry):
         if app.version != version:
             app = await request_app_update(client, app, progress, current)
         if app is not None and current():
-            await verify_installation(app, version)
+            await verify_installation(app, version, current)
 
-    async def verify_installation(app, version):
+    async def verify_installation(app, version, current):
         """Verify the installed version and retain a manual restart reminder when needed."""
         if not paired_app(app) or app.version != version:
             notice(
@@ -241,6 +246,8 @@ def start(hass, entry):
             )
             return
         await store.async_save({"baseline": version, "verified": True})
+        if not current():
+            return
         if RELEASE != version:
             notice(
                 f"Planner app {version} is installed. Planning commands are unavailable until Home Assistant loads the matching integration. "
@@ -250,7 +257,7 @@ def start(hass, entry):
         else:
             clear_notice()
 
-    async def reconcile(_now=None):
+    async def reconcile():
         """Serialize checks and report Supervisor failures without leaking its responses."""
         if not enabled() or lock.locked() or not (version := target()):
             return
@@ -274,13 +281,19 @@ def start(hass, entry):
                     )
 
     @callback
-    def changed(event):
-        """Handle just the official Marketplace entity even if its display name changes."""
-        if enabled() and event.data.get("entity_id") == registry.async_get_entity_id(
-            "update", "marketplace", MARKETPLACE_ID
-        ):
+    def check(_now=None):
+        """Own both event-driven and periodic tasks through the config entry's lifetime."""
+        if enabled():
             entry.async_create_background_task(hass, reconcile(), "Check installed planner release")
 
+    @callback
+    def changed(event):
+        """Handle just the official Marketplace entity even if its display name changes."""
+        if event.data.get("entity_id") == registry.async_get_entity_id(
+            "update", "marketplace", MARKETPLACE_ID
+        ):
+            check()
+
     entry.async_on_unload(hass.bus.async_listen("state_changed", changed))
-    entry.async_on_unload(async_track_time_interval(hass, reconcile, RECHECK))
-    entry.async_create_background_task(hass, reconcile(), "Recover planner update")
+    entry.async_on_unload(async_track_time_interval(hass, check, RECHECK))
+    check()
