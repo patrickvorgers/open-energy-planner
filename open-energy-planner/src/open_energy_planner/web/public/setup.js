@@ -2,7 +2,7 @@ import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
-import {SaveBar} from "./save-bar.js";
+import {guardNavigation, SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
 import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
@@ -1237,6 +1237,14 @@ function efficiencyFraction(percent, original) {
     return original != null && percent === efficiencyPercent(original) ? original : percent / 100;
 }
 
+/** Keep a blank target optional and preserve the selected meter as a separate input. */
+function monthlyPeakSettings() {
+    return {
+        monthly_peak_target_kw: $("monthly-peak-target").valueAsNumber,
+        monthly_peak_entity: $("monthly-peak-entity").querySelector("select")?.value || null,
+    };
+}
+
 function definitions() {
     const inverters = new Map();
     const sources = solarRows.map(row => solarDefinition(row, inverters));
@@ -1262,6 +1270,7 @@ function definitions() {
             island_mode_inverted: $("island-mode-invert").checked,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
+            ...monthlyPeakSettings(),
             connection_phases: Number($("connection-phases").value),
             fuse_a: Number($("connection-fuse").value) || null,
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
@@ -1353,11 +1362,25 @@ async function loadConnectionCheck() {
     }
 }
 $("run-connection-check").addEventListener("click", loadConnectionCheck);
+window.addEventListener("hashchange", event => {
+    if (!installationReady || location.hash !== "#connection-check") return;
+    if (guardNavigation(() => {
+        history.replaceState(history.state, "", event.newURL);
+        location.reload();
+    })) {
+        history.replaceState(history.state, "", event.oldURL);
+        return;
+    }
+    showStep(-1);
+});
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (step !== -1 && location.hash === "#connection-check") {
+        history.replaceState(history.state, "", location.pathname + location.search);
+    }
     if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
@@ -1671,6 +1694,32 @@ function loadIslandModeFields() {
     updateIslandModeFields();
 }
 
+/** Load compatible power sensors with the common optional Home Assistant picker. */
+function loadMonthlyPeakSensor(catalogue) {
+    const field = $("monthly-peak-entity");
+    const value = config.installation?.monthly_peak_entity;
+    field.replaceChildren();
+    const matches = entity => matchesSensor(entity, "power", value);
+    let entities = catalogue.data.entities || [];
+    const load = () => fetchSourceChoice(
+        sourceChoiceApi, "monthly_peak", AbortSignal.timeout(SOURCE_WAIT_MS),
+        async (choices, signal) => {
+            signal.throwIfAborted();
+            if (!trigger.button.isConnected) return null;
+            entities = Array.from(new Map([...entities, ...choices.entities].map(entity => [entity.entity_id, entity])).values());
+            trigger.update(entities, matches);
+            return entities;
+        },
+    );
+    const trigger = installationSensorField(field, {
+        title: translate("Monthly peak sensor"), key: "monthly_peak_entity", kind: "power",
+        value, entities, matches, allowNone: true, noneLabel: translate("Calculate from grid import"),
+        helpId: "monthly-peak-sensor-help",
+        help: translate("Optional. Use a power sensor that reports the highest quarter-hour import and resets each month."),
+        load,
+    });
+}
+
 /** Apply confirmed connection and household values to the editor. */
 function loadConnectionFields(catalogue, hints) {
     loadGridSensorFields(hints);
@@ -1682,6 +1731,8 @@ function loadConnectionFields(catalogue, hints) {
         ? String(config.installation.connection_phases || inferredPhases(config.installation.import_limit_w))
         : "";
     $("connection-fuse").value = config.installation?.fuse_a ?? "";
+    $("monthly-peak-target").value = config.installation?.monthly_peak_target_kw ?? "";
+    loadMonthlyPeakSensor(catalogue);
     updateInverterPhaseOptions();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000
@@ -2047,6 +2098,7 @@ async function previewWizard() {
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
+    const changedInstallation = config.installation?.version !== result.installation.version;
     config.demand = result.demand;
     config.inverter_names = result.inverter_names;
     inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
@@ -2056,7 +2108,10 @@ function acceptSavedInstallation(result) {
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
     pendingSolarSources = [];
     installationBaseline = JSON.stringify(installationValues());
-    return translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length)
+    const confirmation = changedInstallation
+        ? translate("Installation saved. Refreshing Home Assistant measurements before recalculating.")
+        : translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length);
+    return confirmation
         + (result.warnings.length ? " " + translate("Fixed PV may exceed the configured export limit. Check the Home Assistant notification.") : "");
 }
 

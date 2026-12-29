@@ -79,13 +79,14 @@ function guardStandaloneLink(event) {
 
 export class SaveBar {
     /** Bind persistence state, custom app navigation consent and native browser unload protection. */
-    constructor({form, bar, save, discard, status, canSave = () => true, read}) {
+    constructor({form, bar, save, discard, status, canSave = () => true, canDiscard = dirty => dirty, read}) {
         this.form = document.getElementById(form);
         this.bar = document.getElementById(bar);
         this.save = document.getElementById(save);
         this.discard = document.getElementById(discard);
         this.status = document.getElementById(status);
         this.canSave = canSave;
+        this.canDiscard = canDiscard;
         this.read = read || (() => readForm(this.form));
         this.ready = false;
         this.busy = false;
@@ -186,7 +187,7 @@ export class SaveBar {
         this.bar.dataset.saveState = state;
         this.status.textContent = [message(text), this.detail].filter(Boolean).join(" ");
         this.save.disabled = state !== "dirty" || !this.canSave();
-        this.discard.disabled = state !== "dirty";
+        this.discard.disabled = !this.ready || this.busy || !this.canDiscard(state === "dirty");
     }
     /** Decide the bar state once, with busy work taking precedence over draft changes. */
     presentation() {

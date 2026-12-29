@@ -24,7 +24,12 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.runtime.diagnostics.logging import failure_reason
 
 from .build_info import HEADER_FIELDS, RELEASE
-from .home_assistant.routes import PEER_ROUTES
+from .home_assistant.routes import (
+    HA_REQUESTS_PATH,
+    MONTHLY_PEAK_PATH,
+    PEER_AUTHORIZATION,
+    PEER_ROUTES,
+)
 from .supervisor import SupervisorAccess, SupervisorEndpoint, supervisor_access
 from .supervisor import connect as connect_supervisor
 
@@ -92,6 +97,11 @@ async def _forward_peer_request(request, session, upstream, token):
             headers={
                 "Authorization": "Bearer " + token,
                 "Content-Type": "application/json",
+                **(
+                    {PEER_AUTHORIZATION: request.headers["Authorization"]}
+                    if request.path in {HA_REQUESTS_PATH, MONTHLY_PEAK_PATH}
+                    else {}
+                ),
                 **{
                     name: request.headers[name]
                     for name in (*HEADER_FIELDS.values(), "X-OEP-View")

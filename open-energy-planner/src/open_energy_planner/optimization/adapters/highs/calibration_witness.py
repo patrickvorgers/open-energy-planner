@@ -1,4 +1,4 @@
-"""Certify a zero calibration objective under all native rows already proved."""
+"""Certify reusable native start vectors under all rows already proved."""
 
 import highspy
 import numpy as np
@@ -14,13 +14,19 @@ def zero_calibration_seed(native, penalties, penalty, incumbent):
     columns = columns.copy()
     for _, timing in penalties:
         columns[int(timing)] = 0.0
-    if penalty.evaluate(columns) != 0.0 or not _satisfies_current_model(native, columns):
+    if penalty.evaluate(columns) != 0.0 or not satisfies_current_model(native, columns):
         return None
     return columns.tolist()
 
 
-def _satisfies_current_model(native, columns):
-    """Check all rows including the final EV lock, column bounds and integrality."""
+def satisfies_current_model(native, columns):
+    """Check shape, finite values, integrality, column bounds and every current native row."""
+    try:
+        columns = np.asarray(columns, dtype=float)
+    except (TypeError, ValueError):
+        return False
+    if columns.shape != (native.getNumCol(),) or not np.isfinite(columns).all():
+        return False
     lp = native.getLp()
     status, mip_tolerance = native.getOptionValue("mip_feasibility_tolerance")
     primal_status, primal_tolerance = native.getOptionValue("primal_feasibility_tolerance")

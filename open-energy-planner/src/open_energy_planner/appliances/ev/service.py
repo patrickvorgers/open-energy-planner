@@ -597,10 +597,17 @@ class EVService:
         )
 
     def _planning_evidence_issue(self, missing_evidence):
-        """Distinguish a missing meter from an unavailable charger forecast."""
-        if not missing_evidence or not self.state["points"]:
+        """Preserve a shared forecast failure before assigning it to the charger."""
+        if not missing_evidence:
             return None
-        return EV_METER_MISSING if self.missing_energy_meters() else EV_FORECAST_UNAVAILABLE
+        if self.state["points"] and self.missing_energy_meters():
+            return EV_METER_MISSING
+        shared_issue = getattr(self.appliances, "issue_reason", None)
+        if shared_issue:
+            return shared_issue
+        if self.state["points"]:
+            return EV_FORECAST_UNAVAILABLE
+        return None
 
     def _connection_evidence(self, now):
         """Freeze physically present vehicles independently of work sent to the solver."""

@@ -6,6 +6,8 @@ import {connectEvents, observeEvents} from "./events.js";
 
 const NOTIFICATION_READ_TIMEOUT_MILLISECONDS = 5000;
 const GRID_PHASE_NOTICE = "grid_phase_settings";
+const MONTHLY_PEAK_NOTICE = "monthly_peak_exceeded";
+const MEASUREMENT_OUTAGE_NOTICE = "measurement_outage";
 const PHASE_ACKNOWLEDGEMENT_EVENT = "oep-phase-settings-seen";
 let banner, metadata = {}, controller, generation = 0, focusedReadGeneration = 0, lastDocument, lastSignature, token = "";
 let center, popup, notificationButton, notificationCount, centerItems, centerWarning, centerSignature, hostFrame;
@@ -85,7 +87,7 @@ function bindContentNotifications(main) {
     banner.hidden = true;
     main.prepend(banner);
     document.addEventListener(PHASE_ACKNOWLEDGEMENT_EVENT, event => {
-        if (typeof event.detail?.complete === "function") event.detail.complete(acknowledgePhaseSettings());
+        if (typeof event.detail?.complete === "function") event.detail.complete(acknowledgeNotice(event.detail.code, event.detail.key));
     });
     observeEvents(message => {
         if (message.reset || message.events?.some(event => event.topic === "notifications")) refreshNotifications();
@@ -197,7 +199,7 @@ function recoveryTarget(notice) {
     try { target = new URL(notice.action_path.replace(/^\//, ""), base); } catch { return null; }
     if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return null;
     if (new URL(location.href).searchParams.get("embedded") === "1" || document.body.classList.contains("workspace-shell")) target.searchParams.set("embedded", "1");
-    target.hash = "planning-notifications";
+    if (!target.hash) target.hash = "planning-notifications";
     return target;
 }
 
@@ -214,7 +216,7 @@ function renderCenter(payload, warning = "", timezone) {
     const signature = JSON.stringify([payload, warning, timezone]);
     if (signature === centerSignature) return;
     centerSignature = signature;
-    renderCenterStatus(payload.notifications.length, warning);
+    renderCenterStatus(payload.notifications, warning);
     const focusedItem = centerItems.contains(document.activeElement);
     centerItems.replaceChildren();
     for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice, timezone));
@@ -223,14 +225,18 @@ function renderCenter(payload, warning = "", timezone) {
 }
 
 /** Keep the count and unavailable marker consistent with the center's visibility. */
-function renderCenterStatus(count, warning) {
+function renderCenterStatus(notices, warning) {
+    const count = notices.length;
+    const label = notices.some(notice => notice.recovered_at)
+        ? "Notifications: {0}" : "Notifications: {0} active";
     center.hidden = !count && !warning;
-    notificationButton.setAttribute("aria-label", count ? translate("Notifications: {0} active", count) : translate("Notifications: Status unavailable"));
+    notificationButton.setAttribute("aria-label", count ? translate(label, count) : translate("Notifications: Status unavailable"));
     notificationCount.textContent = count || "!";
     centerWarning.hidden = !warning;
     centerWarning.textContent = warning;
 }
 
+/** Show the notification and its evidence before the acknowledgement. */
 function renderCenterItem(notice, timezone) {
     const item = document.createElement("li"), target = recoveryTarget(notice);
     const title = document.createElement(target ? "a" : "strong");
@@ -240,8 +246,12 @@ function renderCenterItem(notice, timezone) {
     }
     appendNoticeHeading(item, notice, title);
     appendExplanation(item, notice.message);
-    appendPhaseAcknowledgement(item, notice);
+    if (notice.code === MEASUREMENT_OUTAGE_NOTICE && notice.since) {
+        appendNoticeTime(item, notice.recovered_at ? "Started at" : "Active since", notice.since, timezone);
+    }
+    appendOutageRecovery(item, notice, timezone);
     if (notice.expired_at) appendNoticeTime(item, "Expired at", notice.expired_at, timezone);
+    appendAcknowledgement(item, notice);
     return item;
 }
 
@@ -351,33 +361,37 @@ function render(payload, warning = "") {
     focusDetail();
 }
 
+/** Render a notification at its recovery destination. */
 function renderPageNotice(notice) {
     const article = document.createElement("article");
     article.className = `planning-notice${notice.level === "info" ? " informational" : notice.level === "error" ? " notification-error" : ""}`;
     appendNoticeHeading(article, notice, document.createElement("h2"));
     appendExplanation(article, notice.message);
-    appendPhaseAcknowledgement(article, notice);
     if (notice.expired_at) appendNoticeTime(article, "Expired at", notice.expired_at);
     if (notice.since) {
-        const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
+        const label = notice.recovered_at ? "Started at" :
+            notice.blocks?.length === 0 ? "Active since" : "Blocked since";
         appendNoticeTime(article, label, notice.since);
     }
+    appendOutageRecovery(article, notice);
+    appendAcknowledgement(article, notice);
     return article;
 }
 
 /** Acknowledge the phase migration through the content page's own authenticated session. */
-function acknowledgeFromWorkspace() {
+function acknowledgeFromWorkspace(notice) {
     const frame = document.getElementById("workspace-content");
     let result;
     frame?.contentDocument?.dispatchEvent(new CustomEvent(PHASE_ACKNOWLEDGEMENT_EVENT, {
-        detail: {complete: request => { result = request; }},
+        detail: {code: notice.code, key: notice.key, complete: request => { result = request; }},
     }));
     return result ?? Promise.reject(new Error("Notification session unavailable"));
 }
 
 /** Show the source-owned acknowledgement on the existing notification item. */
-function appendPhaseAcknowledgement(parent, notice) {
-    if (notice.code !== GRID_PHASE_NOTICE || notice.stale) return;
+function appendAcknowledgement(parent, notice) {
+    if (![GRID_PHASE_NOTICE, MONTHLY_PEAK_NOTICE, MEASUREMENT_OUTAGE_NOTICE].includes(notice.code) ||
+        notice.stale || notice.acknowledged) return;
     const button = document.createElement("button"), status = document.createElement("p");
     button.type = "button";
     button.className = "secondary";
@@ -388,27 +402,50 @@ function appendPhaseAcknowledgement(parent, notice) {
         status.textContent = "";
         try {
             await (document.body.classList.contains("workspace-shell")
-                ? acknowledgeFromWorkspace() : acknowledgePhaseSettings());
+                ? acknowledgeFromWorkspace(notice) : acknowledgeNotice(notice.code, notice.key));
         } catch {
             status.textContent = translate("Acknowledgement could not be saved. Try again.");
             button.disabled = false;
         }
     });
-    parent.append(button, status);
+    parent.append(status, button);
 }
 
 /** Persist the acknowledgement before refreshing the shared bell and recovery panel. */
-async function acknowledgePhaseSettings() {
+async function acknowledgeNotice(code, key) {
     const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-    const response = await fetch(new URL("v1/setup/phase-settings-seen", base), {
+    const endpoints = {
+        [MONTHLY_PEAK_NOTICE]: "v1/notifications/monthly-peak-seen",
+        [MEASUREMENT_OUTAGE_NOTICE]: "v1/notifications/measurement-outage-seen",
+    };
+    const endpoint = endpoints[code]
+        ? endpoints[code] + "?" + new URLSearchParams({key})
+        : "v1/setup/phase-settings-seen";
+    const response = await fetch(new URL(endpoint, base), {
         method: "POST",
         headers: token ? {Authorization: `Bearer ${token}`} : {},
         cache: "no-store",
         redirect: "error",
         signal: AbortSignal.timeout(NOTIFICATION_READ_TIMEOUT_MILLISECONDS),
     });
-    if (!response.ok) throw new Error("Phase settings acknowledgement failed");
+    if (!response.ok) throw new Error("Notification acknowledgement failed");
     await refreshNotifications();
+}
+
+/** Show the observed recovery time and outage duration. */
+function appendOutageRecovery(container, notice, timezone = metadata.timezone) {
+    if (!notice.recovered_at) return;
+    appendNoticeTime(container, "Recovered at", notice.recovered_at, timezone);
+    const minutes = Math.floor((Date.parse(notice.recovered_at) - Date.parse(notice.since)) / 60000);
+    const duration = document.createElement("p");
+    const hours = Math.floor(minutes / 60);
+    const time = hours >= 24
+        ? translate("{0} d {1} h {2} min", Math.floor(hours / 24), hours % 24, minutes % 60)
+        : hours > 0
+            ? translate("{0} h {1} min", hours, minutes % 60)
+            : translate("{0} min", minutes);
+    duration.textContent = translate("Outage duration: {0}", time);
+    container.append(duration);
 }
 
 function appendNoticeTime(container, label, timestamp, timezone = metadata.timezone) {
@@ -428,17 +465,27 @@ function invalidNotificationText(item) {
 }
 
 /** Check optional episode state, positive whole-minute lifetime and parseable start time. */
-function invalidNotificationLifecycle({state, since, expired_at: expiredAt, auto_clear_minutes: lifetime}) {
-    return (state != null && !["active", "recovering"].includes(state)) ||
+function invalidNotificationLifecycle({state, since, expired_at: expiredAt, recovered_at: recoveredAt, auto_clear_minutes: lifetime}) {
+    return (state != null && !["active", "recovering", "recovered"].includes(state)) ||
         (lifetime != null && (!Number.isSafeInteger(lifetime) || lifetime <= 0)) ||
-        [since, expiredAt].some(value => value != null && (typeof value !== "string" || !Number.isFinite(Date.parse(value))));
+        [since, expiredAt, recoveredAt].some(invalidNoticeTime) || invalidRecoveryTime(since, recoveredAt);
+}
+
+/** Reject non-date values when a timestamp is supplied. */
+function invalidNoticeTime(value) {
+    return value != null && (typeof value !== "string" || !Number.isFinite(Date.parse(value)));
+}
+
+/** Require a recovery to follow its incident start. */
+function invalidRecoveryTime(since, recoveredAt) {
+    return recoveredAt != null && (since == null || Date.parse(recoveredAt) < Date.parse(since));
 }
 
 /** Reject malformed operation and lifecycle fields before using them in the notification panel. */
 function invalidNotificationState(item) {
     return (item.level != null && !["info", "warning", "error"].includes(item.level)) ||
         invalidBlockedOperations(item.blocks) ||
-        [item.stale, item.fallback].some(value => value != null && typeof value !== "boolean") ||
+        [item.stale, item.fallback, item.acknowledged].some(value => value != null && typeof value !== "boolean") ||
         invalidNotificationLifecycle(item);
 }
 
@@ -447,6 +494,7 @@ function invalidBlockedOperations(blocks) {
     return !Array.isArray(blocks) || blocks.some(value => typeof value !== "string" || !value.trim());
 }
 
+/** Validate all notices before replacing last-known evidence. */
 function invalidNoticeRows(rows) {
     return !Array.isArray(rows) || rows.some(item =>
         !item || invalidNotificationText(item) || invalidNotificationState(item));

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from asyncio import CancelledError
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -15,6 +16,9 @@ from open_energy_planner.home_assistant.observation_wire import (
     parse_configuration,
     parse_report,
 )
+from open_energy_planner.storage.writes import complete_write
+
+_LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from open_energy_planner.demand.runtime import DemandRuntime
@@ -39,6 +43,8 @@ class ObservationIngress:
     record_calibration: Callable[
         [InstallationStore, LiveInputs, ObservationReport], Awaitable[CancelledError | None]
     ]
+
+    record_outages: Callable[[ObservationReport, object], None] | None = None
 
     def register(self, app):
         """Expose the current versioned measurement and source mutation routes."""
@@ -75,7 +81,9 @@ class ObservationIngress:
                 body = await request.json()
                 is_peer = request.headers.get("X-OEP-View") == "commands"
                 report = self._accepted_report(body, is_peer)
-                await self._install_report(report)
+                await self._install_report(
+                    report, body.get("measurement_health") if is_peer else None
+                )
             except (ValueError, TypeError, KeyError):
                 raise web.HTTPBadRequest(text="Invalid observation report") from None
             if is_peer:
@@ -96,13 +104,38 @@ class ObservationIngress:
             raise ValueError("Observation reports must advance capture time")
         return report
 
-    async def _install_report(self, report):
+    async def _install_report(self, report, health=None):
         """Preserve deferred calibration cancellation until the accepted capture is installed."""
         cancellation = await self.record_calibration(self.installation, self.live, report)
+        peak_cancellation = await self._retain_monthly_peak(report)
         self.demand.set_weather_location(report.location)
-        await self.live.receive_async(report)
-        if cancellation is not None:
-            raise cancellation
+        try:
+            await self.live.receive_async(report)
+        finally:
+            if self.record_outages is not None and self.live.report is report:
+                self.record_outages(report, health)
+        if deferred := cancellation or peak_cancellation:
+            raise deferred
+
+    async def _retain_monthly_peak(self, report):
+        """An optional historical write must not reject otherwise usable meter inputs."""
+        settings = self.installation.current
+        if (
+            settings is None
+            or settings.monthly_peak_target_kw is None
+            or not settings.monthly_peak_entity
+        ):
+            return None
+        return await complete_write(self._write_optional_peak, report)
+
+    def _write_optional_peak(self, report):
+        """Keep storage failure local so the thread preserves deferred cancellation."""
+        try:
+            self.installation.observe_monthly_peak(report)
+        except OSError:
+            _LOGGER.warning(
+                "Monthly peak history could not be saved. Live readings remain available."
+            )
 
     def _receipt(self):
         """Return the acknowledged measurements without projecting the dashboard."""

@@ -1,5 +1,7 @@
 """Explain rejected sensor evidence without exposing arbitrary provider diagnostics."""
 
+from datetime import timedelta
+
 from open_energy_planner.notifications.model import NoticeText
 
 from .observations import MAX_OBSERVATION_AGE_SECONDS, capture_deadline, required_for_grid_mode
@@ -11,6 +13,7 @@ MEASUREMENT_CAUSES = {
     "report_expired",
     "waiting_for_measurements",
 }
+INSTALLATION_REPORT_GRACE = timedelta(seconds=30)
 
 _SOURCE_PROBLEMS = {
     "missing_entity": "The configured sensor does not exist in Home Assistant.",
@@ -128,6 +131,8 @@ def explain_live_problem(live, reason, catalogue):
 
     if live is None:
         return None
+    if reason == "waiting_for_measurements" and live.report is None and live.installation_saved_at:
+        return _installation_report_notice(live.clock() - live.installation_saved_at)
     grid_mode = live.grid_mode_status() or {}
     return explain_measurement_problem(
         reason,
@@ -136,4 +141,24 @@ def explain_live_problem(live, reason, catalogue):
         live.clock(),
         source_names(catalogue),
         island_mode=grid_mode.get("confirmed") is True,
+    )
+
+
+def _installation_report_notice(elapsed):
+    """Escalate a post-save wait only when the expected report takes longer than usual."""
+    if elapsed < INSTALLATION_REPORT_GRACE:
+        return NoticeText(
+            "Installation saved. Updating measurements",
+            "Waiting for Home Assistant to send measurements for your saved installation. "
+            "Planning continues automatically when the inputs are ready.",
+            None,
+            None,
+            "info",
+        )
+    return NoticeText(
+        "Home Assistant has not confirmed the updated measurements",
+        "Your installation settings are saved. No measurement report has arrived for those settings. "
+        "Planning retries automatically. If this message persists, the connection check can help.",
+        "Open connection check",
+        "/setup#connection-check",
     )

@@ -523,6 +523,10 @@ class SqlPlanRepository:
         else:
             connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
 
+    def committed_monthly_peak_notice(self):
+        """Read the durable warning independently of the current command lifetime."""
+        return self._committed.get("monthly_peak_notice")
+
     def committed_control_state(self):
         """Borrow the stable published command while applying immediate fail-closed revocation.
 

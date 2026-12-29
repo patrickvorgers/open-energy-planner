@@ -193,7 +193,15 @@ def _hourly_source(source):
         rows.append(
             {
                 **_fields(
-                    row, ("start", "end", "predicted_kwh", "measured_kwh", "evaluation_issue")
+                    row,
+                    (
+                        "start",
+                        "end",
+                        "predicted_kwh",
+                        "measured_kwh",
+                        "measurement_basis",
+                        "evaluation_issue",
+                    ),
                 ),
                 "forecast_w_m2": evidence.get("forecast_w_m2"),
                 "satellite_w_m2": evidence.get("satellite_w_m2"),

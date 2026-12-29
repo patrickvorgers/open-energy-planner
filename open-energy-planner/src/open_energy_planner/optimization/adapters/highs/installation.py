@@ -234,6 +234,12 @@ class InstallationModelFactory:
         declare_thermal(context, problem)
         from .installation_components import BusBattery, BusGrid, BusInverter, BusPV
 
+        balanced_phase_budget = (
+            problem.phase_import_limit_w is not None
+            and all(inverter.phase == "3" for inverter in problem.inverters)
+            and all(work.phase == "3" for work in problem.ev_work)
+        )
+        couple_idle_directions = not (problem.thermal_work or balanced_phase_budget)
         components = [BusGrid(problem)]
         components.extend(
             BusInverter(
@@ -248,6 +254,7 @@ class InstallationModelFactory:
                     for pv_source in problem.pv_sources
                     if pv_source.inverter_id == inverter.inverter_id
                 ),
+                couple_idle_directions=couple_idle_directions,
             )
             for inverter in problem.inverters
         )

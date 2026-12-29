@@ -137,7 +137,7 @@ class CalculationHistory:
         else:
             self.documents.delete(name)
 
-    def day(self, selected, timezone):
+    def day(self, selected, timezone, *, include_previous=False):
         """Read UTC partitions surrounding a real local date, including 23-hour and 25-hour days."""
         selected = date.fromisoformat(selected)
         zone = ZoneInfo(timezone)
@@ -148,13 +148,32 @@ class CalculationHistory:
             except OverflowError:
                 continue
             keys.append("calculations-" + partition.isoformat() + ".json")
-        rows = [
-            row
-            for values in self.documents.read_many(keys).values()
-            for row in values
-            if datetime.fromisoformat(row["started_at"]).astimezone(zone).date() == selected
-        ]
-        return sorted(rows, key=lambda row: datetime.fromisoformat(row["started_at"]))
+        rows, preceding = [], None
+        midnight = datetime.combine(selected, time.min, tzinfo=zone).astimezone(UTC)
+        for values in self.documents.read_many(keys).values():
+            for row in values:
+                started = datetime.fromisoformat(row["started_at"])
+                if started.astimezone(zone).date() == selected:
+                    rows.append(row)
+                elif (
+                    include_previous
+                    and self._crosses_midnight(row, started, midnight)
+                    and (
+                        preceding is None
+                        or started > datetime.fromisoformat(preceding["started_at"])
+                    )
+                ):
+                    preceding = row
+        rows.sort(key=lambda row: datetime.fromisoformat(row["started_at"]))
+        return [preceding, *rows] if preceding is not None else rows
+
+    @staticmethod
+    def _crosses_midnight(row, started, midnight):
+        """Include only a calculation from the preceding quarter that crosses the day boundary."""
+        return (
+            midnight - timedelta(minutes=15) <= started < midnight
+            and datetime.fromisoformat(row["finished_at"]) > midnight
+        )
 
 
 def _fallback_measurements(attempt):
@@ -321,7 +340,7 @@ def register(app, documents, timezone):
 
     app.cleanup_ctx.append(lifecycle)
 
-    async def read_day(day=None):
+    async def read_day(day=None, *, include_previous=False):
         """Default to today's HA calendar day. Reject invalid dates and sanitize storage failures."""
         zone = timezone()
         if not zone:
@@ -335,16 +354,27 @@ def register(app, documents, timezone):
         try:
             first, last = retained_days(now, zone)
             rows = (
-                await asyncio.to_thread(history.day, selected, zone)
+                await asyncio.to_thread(
+                    history.day,
+                    selected,
+                    zone,
+                    include_previous=include_previous and selected > first.isoformat(),
+                )
                 if first.isoformat() <= selected <= last.isoformat()
                 else []
             )
         except (OSError, TypeError, KeyError, ValueError):
             raise web.HTTPServiceUnavailable(text="Calculation history unavailable") from None
+        preceding = None
+        if rows and include_previous:
+            started = datetime.fromisoformat(rows[0]["started_at"]).astimezone(ZoneInfo(zone))
+            if started.date().isoformat() != selected:
+                preceding = rows.pop(0)
         return {
             "day": selected,
             "timezone": zone,
             "calculations": rows,
+            **({"preceding_calculation": preceding} if preceding is not None else {}),
             "retention": {
                 "days": HISTORY_RETENTION_DAYS,
                 "min_day": first.isoformat(),
@@ -373,7 +403,7 @@ def register(app, documents, timezone):
 
     async def daily(request):
         """Return the selected calculation day."""
-        return web.json_response(await read_day(request.query.get("day")))
+        return web.json_response(await read_day(request.query.get("day"), include_previous=True))
 
     async def detail(request):
         """Return details for one retained calculation."""

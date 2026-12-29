@@ -4,6 +4,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 
+from open_energy_planner.appliances.cycles.notifications import (
+    APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE,
+    APPLIANCE_FORECAST_NOTICE,
+)
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
 
@@ -184,6 +188,7 @@ def _notice_explanation(state, explain):
 
 
 _PLANNING_NOTICES = {
+    APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE: APPLIANCE_FORECAST_NOTICE,
     **{
         reason: NoticeText(
             "Waiting for a new energy plan",

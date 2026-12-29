@@ -19,6 +19,9 @@ const occurrence = value => clockOccurrences.get(Math.floor(new Date(value).getT
 const clock = value => when(value,{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}) + occurrence(value);
 const bottomLegend = {id:"performanceBottomLegend",beforeLayout(chart){chart.options.plugins.legend.position="bottom";}};
 const QUARTER_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
+const chartStart = row => row.quarterStart ?? Date.parse(row.started_at);
+const archivedCalculation = id => rows.find(row => row.id === id) || (precedingCalculation?.id === id ? precedingCalculation : null);
+const quarterStart = start => Math.floor(start / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
 const MAX_TIME_LABELS = 8;
 const CALCULATION_READ_TIMEOUT_MILLISECONDS = 5000;
 const CAPTURE_LINK_RETRY_MS = 2000;
@@ -40,7 +43,7 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
-let manualDetailId = null, availableCaptureId = null, activeRefresh = null;
+let manualDetailId = null, availableCaptureId = null, activeRefresh = null, precedingCalculation = null;
 onBrowserSignOut(() => {
  token = "";
  for (const read of pendingReads.values()) {
@@ -143,7 +146,7 @@ function prepareDetail(row, reveal) {
  find("calculation-technical").open = false;
  find("calculation-summary").textContent = message("Loading calculation details.");
  find("calculation-heading").textContent = message("Calculation");
- find("calculation-time").textContent = `${dateLabel(performanceDay.value.start)}, ${clock(row.started_at)}`;
+ find("calculation-time").textContent = `${dateLabel(localDate(row.started_at))}, ${clock(row.started_at)}`;
  find("calculation-selection").textContent = message("Selected calculation {0}", clock(row.started_at));
  find("calculation-selection").hidden = false;
  find("calculation-detail").hidden = false;
@@ -435,7 +438,7 @@ function inspectedCalculationMarker() {
    const row = plottedRows.find(item => item.id === detailId);
    if (!row) return;
    const {ctx, chartArea, scales: {x}} = source;
-   const center = x.getPixelForValue(Date.parse(row.started_at));
+   const center = x.getPixelForValue(chartStart(row));
    const width = Math.max(6, Math.abs(x.getPixelForValue(x.min + QUARTER_MILLISECONDS) - x.getPixelForValue(x.min)));
    const left = Math.max(chartArea.left, center - width / 2);
    const right = Math.min(chartArea.right, center + width / 2);
@@ -537,17 +540,39 @@ function historyTooltip() {
   mode: "index", intersect: true,
   filter: item => item.dataset.type !== "line" && Number.isFinite(item.parsed.y),
   callbacks: {
-   title: items => items.length ? when(items[0].parsed.x) + occurrence(items[0].parsed.x) : "",
+   title: items => {
+    const row = plottedRows[items[0]?.dataIndex];
+    return row ? when(row.started_at, {year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit"}) + occurrence(row.started_at) : "";
+   },
    label: item => `${item.dataset.label}: ${seconds(item.parsed.y)}`,
    afterBody: items => {
     if (!items.length) return [];
     const row = plottedRows[items[0].dataIndex];
     const missingTime = row.first_candidate_seconds == null ? [message("First candidate time not recorded.")] : [];
     const capture = hasCapture(row) ? [message("Solver capture available")] : [];
-   return [message("Total calculation: {0}", seconds(row.duration_seconds)), ...missingTime, message(outcome(row)), ...capture];
+    const timing = row.quarterStart == null ? [] : [message(
+     Date.parse(row.started_at) < row.quarterStart
+      ? "Started before the quarter-hour boundary"
+      : "Started after the quarter-hour boundary"
+    )];
+    return [message("Total calculation: {0}", seconds(row.duration_seconds)), ...missingTime, message(outcome(row)), ...capture, ...timing];
    },
   },
  };
+}
+
+/** Mark a solid projected bar with a contrasting dotted overlay. */
+function quarterPattern(context, color) {
+ const tile = document.createElement("canvas");
+ tile.width = tile.height = 5;
+ const dots = tile.getContext("2d");
+ dots.fillStyle = color;
+ dots.fillRect(0, 0, tile.width, tile.height);
+ dots.fillStyle = "rgba(255,255,255,0.8)";
+ dots.beginPath();
+ dots.arc(2.5, 2.5, 1.1, 0, 2 * Math.PI);
+ dots.fill();
+ return context.createPattern(tile, "repeat");
 }
 
 /** Keep unknown first-candidate measurements visible as their own recorded duration. */
@@ -557,11 +582,16 @@ function historyBands() {
   [message("Further calculation"), "#b45f00", row => row.first_candidate_seconds == null ? null : Math.max(0, row.duration_seconds - row.first_candidate_seconds)],
   [message("First time unknown"), "#73528d", row => row.first_candidate_seconds == null ? row.duration_seconds : null],
  ];
- return series.map(([label, color, value]) => ({
-  label, backgroundColor: color,
-  data: plottedRows.map(row => ({x: Date.parse(row.started_at), y: value(row)})),
-  barPercentage: 0.9, categoryPercentage: 1,
- }));
+ const context = find("performance-chart").getContext("2d");
+ return series.map(([label, color, value]) => {
+  const pattern = quarterPattern(context, color);
+  return {
+   label, borderColor: color,
+   backgroundColor: ({dataIndex}) => plottedRows[dataIndex]?.quarterStart == null ? color : pattern,
+   data: plottedRows.map(row => ({x: chartStart(row), y: value(row)})),
+   barPercentage: 0.9, categoryPercentage: 1,
+  };
+ });
 }
 
 /** Select the archived ID behind a visible bar, never the solver budget guide. */
@@ -599,7 +629,7 @@ function renderHistoryLegend() {
    chart.update();
   });
   swatch.className = "series-swatch";
-  swatch.style.backgroundColor = dataset.backgroundColor || dataset.borderColor;
+  swatch.style.backgroundColor = dataset.borderColor;
   swatch.setAttribute("aria-hidden", "true");
   label.append(input, swatch, document.createTextNode(dataset.label));
   legend.append(label);
@@ -611,6 +641,36 @@ function renderDaySummary() {
  const summary = find("performance-summary");
  summary.hidden = Boolean(plottedRows.length);
  summary.textContent = message("No completed calculations were recorded for this day. History begins after this feature is installed.");
+}
+
+/** Fill unrepresented quarters with their first actual start, regardless of outcome. */
+function markLateStarts(history, occupied, markers, projected) {
+ for (const row of history) {
+  const quarter = quarterStart(Date.parse(row.started_at));
+  if (occupied.has(quarter) || markers.has(quarter) || projected.has(row.id)) continue;
+  markers.set(quarter, {...row, quarterStart: quarter});
+  projected.add(row.id);
+ }
+}
+
+/** Prefer a regular start, then a round already running, then a later start. */
+function quarterRows(history, minimum, maximum) {
+ const regular = row => Date.parse(row.started_at) - quarterStart(Date.parse(row.started_at)) < MINUTE_MILLISECONDS;
+ const occupied = new Set(history.filter(regular).map(row => quarterStart(Date.parse(row.started_at))));
+ const crossing = new Map();
+ if (precedingCalculation && !occupied.has(minimum)) {
+  crossing.set(minimum, {...precedingCalculation, quarterStart: minimum});
+ }
+ for (const row of history) {
+  const next = quarterStart(Date.parse(row.started_at)) + QUARTER_MILLISECONDS;
+  if (!regular(row) && next < maximum && !occupied.has(next) && Date.parse(row.finished_at) > next) {
+   crossing.set(next, {...row, quarterStart: next});
+  }
+ }
+ const projected = new Set([...crossing.values()].map(row => row.id));
+ markLateStarts(history, occupied, crossing, projected);
+ const visible = history.filter(row => !projected.has(row.id) && (regular(row) || row === history.at(-1)));
+ return [...visible, ...crossing.values()].sort((left, right) => chartStart(left) - chartStart(right));
 }
 
 /** Render the complete selected day and retain its original archived calculation identities. */
@@ -629,11 +689,8 @@ function render() {
   find("performance-summary").textContent = message("The selected calendar day does not exist in the Home Assistant installation timezone.");
   return;
  }
- // Keep the newest calculation visible so its default details always have a matching bar.
- const showAdditional = find("performance-extra").checked;
- const newest = rows.at(-1);
- plottedRows = rows.filter(row => showAdditional || row === newest || new Date(row.started_at).getUTCMinutes() % 15 === 0);
- if (detailId && !rows.some(row => row.id === detailId)) clearDetail();
+ plottedRows = find("performance-extra").checked ? rows : quarterRows(rows, minimum, maximum);
+ if (detailId && !archivedCalculation(detailId)) clearDetail();
  renderDaySummary();
  chart = new Chart(find("performance-chart"), {
   plugins: [quarterWidths(minimum), inspectedCalculationMarker(), solverCaptureMarker()], type: "bar", data: {datasets: historyBands()},
@@ -676,7 +733,7 @@ function openLinkedCalculation() {
 /** Use a linked or explicitly selected calculation before defaulting to the newest one. */
 function openDayDetail() {
  if (openLinkedCalculation()) return;
- const row = rows.find(candidate => candidate.id === manualDetailId) || rows.at(-1);
+ const row = archivedCalculation(manualDetailId) || rows.at(-1) || plottedRows.at(-1);
  if (!row) return;
  selectedId = row.id;
  renderSelection();
@@ -705,6 +762,7 @@ async function load() {
    return;
   }
   rows = data.calculations;
+  precedingCalculation = data.preceding_calculation ?? null;
   loadedDay = data.day;
   loading = false;
   render();
@@ -713,6 +771,7 @@ async function load() {
  } catch (error) {
   if (version !== requestVersion) return;
   rows = [];
+  precedingCalculation = null;
   loading = false;
   render();
   find("performance-summary").textContent = message("Calculation history is unavailable for the selected day.");
@@ -792,10 +851,12 @@ find("calculation-detail").addEventListener("keydown", event => {
  if (event.key === "Escape") find("performance-chart").focus();
 });
 find("calculation-retry").addEventListener("click", () => {
- const row = rows.find(item => item.id === detailId);
+ const row = archivedCalculation(detailId);
  if (row) detail(row, false);
 });
-find("performance-extra").addEventListener("change",render);
+find("performance-extra").addEventListener("change", () => {
+ if (!loading) render();
+});
 find("performance-refresh").addEventListener("click", refreshView);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
 window.addEventListener(BROWSER_SIGN_IN_EVENT, load);

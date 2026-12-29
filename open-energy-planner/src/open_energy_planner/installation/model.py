@@ -15,6 +15,7 @@ from open_energy_planner.core.electrical import (
     normalize_phase,
 )
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR
+from open_energy_planner.installation.monthly_peak import MonthlyPeak
 from open_energy_planner.solar.calculation.model import SolarInverter, identity, number, version
 
 from ..appliances.ev.ere import BookingCredit
@@ -226,6 +227,8 @@ class Installation:
     connection_phases: int | None = None
     fuse_a: float | None = None
     phase_voltage_v: int | None = None
+    monthly_peak_target_kw: float | None = None
+    monthly_peak_entity: str | None = None
 
     def __post_init__(self):
         """Reject ambiguous shared converters, duplicated sensors and invented connection limits."""
@@ -239,6 +242,7 @@ class Installation:
             raise ValueError("Grid power sensor required")
         self._validate_island_settings()
         self._validate_phase_settings()
+        self._validate_monthly_peak_settings()
         if type(self.grid_power_inverted) is not bool:
             raise TypeError("Grid inversion must be boolean")
         if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
@@ -249,6 +253,14 @@ class Installation:
         ) != len(self.batteries):
             raise ValueError("Duplicate installation identity")
         self._validate_measurement_roles(inverter_ids)
+
+    def _validate_monthly_peak_settings(self):
+        """Validate the optional tariff goal and its live meter binding."""
+        if self.monthly_peak_target_kw is not None:
+            number(self.monthly_peak_target_kw, 0.001, MAX_DEVICE_POWER_W / 1000)
+            object.__setattr__(self, "monthly_peak_target_kw", float(self.monthly_peak_target_kw))
+        if self.monthly_peak_entity is not None and not _is_sensor_entity(self.monthly_peak_entity):
+            raise ValueError("Monthly peak requires a power sensor")
 
     @property
     def effective_connection_phases(self):
@@ -329,7 +341,14 @@ class Installation:
         """Keep existing immutable configuration hashes unchanged when the new capability is absent."""
         data = asdict(self)
         data["inverters"] = tuple(inverter.record() for inverter in self.inverters)
-        for field in ("island_mode_entity", "connection_phases", "fuse_a", "phase_voltage_v"):
+        for field in (
+            "island_mode_entity",
+            "connection_phases",
+            "fuse_a",
+            "phase_voltage_v",
+            "monthly_peak_target_kw",
+            "monthly_peak_entity",
+        ):
             if data[field] is None:
                 data.pop(field)
         if not data["island_mode_inverted"]:
@@ -461,6 +480,7 @@ class InstallationProblem:
     ere_credits: tuple[BookingCredit, ...] = ()
     connection_phases: int | None = None
     ev_phase_configured: bool = False
+    monthly_peak: MonthlyPeak | None = None
 
     def __post_init__(self):
         """Validate immutable installation structure, limits and aligned billing inputs.

@@ -1,5 +1,8 @@
 """Own fixed log-safe EV notices and source context for authenticated EV views."""
 
+from open_energy_planner.appliances.cycles.notifications import (
+    explain_problem as explain_appliance_problem,
+)
 from open_energy_planner.notifications.model import NoticeText
 
 EV_FORECAST_UNAVAILABLE = "ev_forecast_boundary_unavailable"
@@ -35,8 +38,8 @@ def explain_problem(reason):
 
 
 def forecast_boundary_issue(reason, missing_meters, names):
-    """Add confirmed missing meter identities only to the authenticated settings view."""
-    notice = explain_problem(reason)
+    """Explain shared or EV-specific planning issues in the authenticated EV views."""
+    notice = explain_problem(reason) or explain_appliance_problem(reason)
     if notice is None:
         return None
     if reason == EV_METER_MISSING:

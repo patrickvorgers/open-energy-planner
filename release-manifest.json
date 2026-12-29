@@ -1,12 +1,12 @@
 {
-  "version": "2026.12.5",
-  "revision": "b043eee8e5692fbbab9c50a75eb37bc1f393aead",
-  "build": "2344.3",
-  "release_tag": "v2026.12.5",
+  "version": "2026.12.6",
+  "revision": "fad4061a772148be7065e5d683bac9819dc79056",
+  "build": "2482.1",
+  "release_tag": "v2026.12.6",
   "source_state": "commit",
   "artifacts": {
-    "open_energy_planner.zip": "05c02ce1a4d6ab1d44dd1dd57b55b1a39f4bb2664e87372bb44a36980abef747",
-    "ha-app-repository.tar.gz": "9bf02d4aebfc6f26e08230f7ee54c3c5190f0835622c3bbc2d1c07ad4a4208ae"
+    "open_energy_planner.zip": "473a70c83f5b3453a5e6d89364b349fa5a719fce9fe46ce7bac75612f5018baf",
+    "ha-app-repository.tar.gz": "c3cc632f75ad0461c8a0b500d909a0c6ef9f279b9db4f7367d2db31c231bfb17"
   },
   "native_haos_acceptance": "not_recorded"
 }

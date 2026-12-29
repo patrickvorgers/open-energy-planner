@@ -1,1 +1,5 @@
-<div class="trust-browser-option" data-trust-browser><label><input type="checkbox" name="trust_browser" aria-describedby="trust-browser-help"> <span data-i18n>Trust this browser</span></label><small id="trust-browser-help" data-i18n>Use this only on a personal device. Skip it on shared devices.</small></div>
+<div class="trust-browser-option" data-trust-browser hidden>
+  <label><input type="checkbox" name="trust_browser" autocomplete="off" aria-describedby="trust-browser-help"> <span data-i18n>Trust this browser</span></label>
+  <small id="trust-browser-help" data-i18n>Use this only on a personal device. Skip it on shared devices.</small>
+  <small data-trust-browser-warning role="alert" data-i18n hidden>This connection uses HTTP. Someone on the network could read your session or change your trust choice. Use HTTPS if available.</small>
+</div>

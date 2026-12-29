@@ -10,6 +10,7 @@ CHOICE_SCOPES = {
     "ev": ("sensor", "binary_sensor", "device_tracker"),
     "thermal": ("sensor", "water_heater", "climate"),
     "island": ("binary_sensor",),
+    "monthly_peak": ("sensor",),
 }
 CHOICE_REQUEST_SECONDS = 60
 CHOICE_RESULT_MINUTES = 5

@@ -573,6 +573,7 @@ class BusInverter:
     inverter: SolarInverter
     batteries: tuple[BatteryState, ...]
     sources: tuple[PVUnit, ...]
+    couple_idle_directions: bool = True
 
     def declare_variables(self, context):
         """Declare physical AC ports, converter direction and saturation evidence."""
@@ -599,9 +600,10 @@ class BusInverter:
             for step in context.intervals
         )
         self._fix_unreachable_clipping(context, variables, battery_switches, production)
-        self._share_idle_pv_directions(
-            context, variables["direction"], battery_switches, production
-        )
+        if self.couple_idle_directions:
+            self._share_idle_pv_directions(
+                context, variables["direction"], battery_switches, production
+            )
         self._fix_unavoidable_export(context, variables["direction"])
 
     @staticmethod

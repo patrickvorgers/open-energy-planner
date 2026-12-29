@@ -217,6 +217,7 @@ class LiveInputs:
         self.last_submission = None
         self.last_basis = None
         self.replan_requested = False
+        self.installation_saved_at: datetime | None = None
         self._measurement_replan_pending = False
         self._measurement_recovery = asyncio.Event()
         self.configuration_issue = lambda: None
@@ -258,9 +259,10 @@ class LiveInputs:
         self.repository.store_sources(configuration)
         self.install_configuration(configuration)
 
-    def install_configuration(self, configuration):
+    def install_configuration(self, configuration, *, installation_saved=False):
         """Install roles derived from already durable settings, without a second competing settings write."""
         self.configuration = configuration
+        self.installation_saved_at = self.clock() if installation_saved else None
         self.island_mode_configured = any(
             spec.key == "grid.island_mode" for spec in configuration.bindings
         )
@@ -510,6 +512,7 @@ class LiveInputs:
             self.invalidate(str(prepared), block_text=prepared.block_text)
             return
         observation = _PreparedObservation(*prepared)
+        force = force or self.installation_saved_at is not None
         current = self._revalidate(observation.basis)
         if current is None:
             return
@@ -564,7 +567,7 @@ class LiveInputs:
 
     def _mark_measurement_recovery(self):
         """Dismiss the measurement blocker after complete inputs have passed validation."""
-        if not self._measurement_replan_pending:
+        if not self._measurement_replan_pending and self.installation_saved_at is None:
             return
         self.planner.mark_measurements_recovered()
         if self.planner.busy:
@@ -599,6 +602,7 @@ class LiveInputs:
         _log_submission(observation, reason, elapsed)
         self.last_submission, self.last_basis = observation.now, observation.versions
         self.replan_requested = False
+        self.installation_saved_at = None
         self._measurement_replan_pending = False
         self._measurement_recovery.clear()
         self.planner.submit(observation.snapshot)

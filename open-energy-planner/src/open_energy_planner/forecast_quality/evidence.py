@@ -8,6 +8,10 @@ from math import fsum
 from typing import TYPE_CHECKING
 
 from open_energy_planner.demand.calculation.model import digest
+from open_energy_planner.forecast_quality.calculation.battery_timing import (
+    ENERGY_TOLERANCE_KWH,
+    aligned_hours,
+)
 from open_energy_planner.forecast_quality.calculation.metrics import ForecastComparison, series
 from open_energy_planner.forecast_quality.radiation import original_radiation, radiation_view
 
@@ -19,7 +23,6 @@ if TYPE_CHECKING:
     from ..storage.adapters.documents import SqlDocuments
     from .history import HistoryArchive
 
-ENERGY_TOLERANCE_KWH = 1e-7
 MAX_VIEW_HOURS = 168
 
 
@@ -184,26 +187,57 @@ def _available_alternatives(*args, **kwargs):
 
 def measured(archive, sources, terms, window):
     """Require every frozen source identity and signed channel. Missing channels never become zero."""
+    actual, receipt, _adjusted = _measured_balance(archive, sources, terms, window)
+    return actual, receipt
+
+
+def _measured_balance(archive, sources, terms, window, *, align_charge=False):
+    """Build a complete signed balance and optionally align corroborated late charge jumps."""
     start, end = window
+    hour = timedelta(hours=1)
+    read_start, read_end = (start - hour, end + hour) if align_charge else window
     by_entity = {row["entity_id"]: row for row in sources}
-    channels, receipts = [], []
+    if not terms or any(term["entity_id"] not in by_entity for term in terms):
+        return {}, None, frozenset()
+    channels, receipts, charge_timing = _balance_channels(
+        archive,
+        by_entity,
+        terms,
+        (read_start, read_end),
+        receipt_before=end if align_charge else None,
+    )
+    complete = set.intersection(*(set(values) for _sign, values in channels))
+    raw = {
+        instant: fsum(sign * values[instant] for sign, values in channels) for instant in complete
+    }
+    adjusted = aligned_hours(raw, charge_timing)
+    result = {
+        instant: max(0, adjusted.get(instant, value))
+        for instant, value in raw.items()
+        if start <= instant < end and adjusted.get(instant, value) >= -ENERGY_TOLERANCE_KWH
+    }
+    return result, max(receipts) if receipts else None, frozenset(adjusted)
+
+
+def _balance_channels(archive, by_entity, terms, window, *, receipt_before):
+    """Read each signed source once and include optional timing only for subtractive meters."""
+    channels, receipts, charge_timing = [], [], []
     for term in terms:
-        source = by_entity.get(term["entity_id"])
-        if source is None:
-            return {}, None
-        values, receipt = archive.read(source, start, end)
-        channels.append((term["sign"], values))
+        source = by_entity[term["entity_id"]]
+        sign = term["sign"]
+        if receipt_before is None:
+            values, receipt = archive.read(source, *window)
+        elif sign == -1:
+            values, receipt, shifts = archive.read_with_charge_timing(
+                source, *window, receipt_before=receipt_before
+            )
+            charge_timing.append(shifts)
+        else:
+            values, receipt = archive.read(source, *window, receipt_before=receipt_before)
+        channels.append((sign, values))
         if receipt:
             receipts.append(receipt)
-    if not channels:
-        return {}, None
-    complete = set.intersection(*(set(values) for _sign, values in channels))
-    result = {}
-    for instant in complete:
-        value = fsum(sign * values[instant] for sign, values in channels)
-        if value >= -ENERGY_TOLERANCE_KWH:
-            result[instant] = max(0, value)
-    return result, max(receipts) if receipts else None
+    return channels, receipts, charge_timing
 
 
 def _append_device_evidence(rows, version, demand_documents, read):
@@ -289,7 +323,9 @@ def _append_demand_evidence(result, entries, demand_documents, read):
             forecast, terms, title = _read_original_household_forecast(
                 entry, version, demand_documents
             )
-            actual, receipt = read.measured(terms)
+            actual, receipt, adjusted = _measured_balance(
+                read.archive, read.sources, terms, read.window, align_charge=True
+            )
             controlled = bool(plan.get("forecast_quality_controlled"))
             issue = (
                 "Controlled EV/appliance schedules alter household timing. This comparison does not score model accuracy"
@@ -297,7 +333,14 @@ def _append_demand_evidence(result, entries, demand_documents, read):
                 else None
             )
             comparison = ForecastComparison(
-                "household", title, actual, read.window, read.now, receipt=receipt, issue=issue
+                "household",
+                title,
+                actual,
+                read.window,
+                read.now,
+                receipt=receipt,
+                issue=issue,
+                charge_timing_adjusted=adjusted,
             )
             household = series(forecast, forecast["steps"], comparison)
             household["scope"] = "household"

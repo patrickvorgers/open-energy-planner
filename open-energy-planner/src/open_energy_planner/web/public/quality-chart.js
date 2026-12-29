@@ -194,12 +194,20 @@ function comparisonEvidence(source) {
     return lines;
 }
 
+/** Distinguish a timing estimate from recorded measurements in the same popup. */
+function measurementEvidence(row) {
+    const value = evidenceNumber(row?.measured_kwh);
+    return row?.measurement_basis === "estimated_battery_charge_timing"
+        ? message("Estimated from battery charge timing: {0} kWh", value)
+        : message("Measured: {0} kWh", value);
+}
+
 /** Assemble visible values from their exact independent rows followed by comparison evidence. */
 function selectedIntervalEvidence(source, series, interval, visible, title) {
     const {datasets, rows, forecasts, radiationOffset} = series;
     const matchedRow = index => rows[index][intervalIndex(datasets[index], interval)];
     const lines = [title];
-    if (visible[0]) lines.push(message("Measured: {0} kWh", evidenceNumber(matchedRow(0)?.measured_kwh)));
+    if (visible[0]) lines.push(measurementEvidence(matchedRow(0)));
     for (const [index, forecast] of forecasts.entries()) {
         if (visible[index + 1]) lines.push(...forecastEvidence(forecast, matchedRow(index + 1), index));
     }

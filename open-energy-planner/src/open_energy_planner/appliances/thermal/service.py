@@ -634,8 +634,12 @@ class ThermalService:
         )
         if not self._has_thermal_baseline(prepared, entities):
             if entities:
-                self.issue = "Thermal component forecast unavailable. Retaining household baseline"
                 prepared = self.ev.prepare(snapshot, demand, now, timezone)
+                self.issue = (
+                    self.ev.appliances.issue
+                    if getattr(self.ev.appliances, "issue_reason", None)
+                    else "Thermal component forecast unavailable. Retaining household baseline"
+                )
             self.active_ids = self.active_rooms = ()
             return replace(prepared, thermal_revision=self.revision)
         self.active_ids = tuple(row["id"] for row in rows)

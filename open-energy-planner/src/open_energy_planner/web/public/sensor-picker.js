@@ -470,6 +470,20 @@ function applyRefreshedEntities(nextEntities) {
     }
 }
 
+/** Refresh an open chooser without replacing its trigger until the chooser closes. */
+export function refreshSensorEditor(owner, entities, renderEditor) {
+    if (!picker?.trigger || !owner.contains(picker.trigger)) {
+        renderEditor();
+        return;
+    }
+    const active = picker;
+    applyRefreshedEntities(entities);
+    if (!active.renderEditor) {
+        dialog().addEventListener("close", () => active.renderEditor(), {once: true});
+    }
+    active.renderEditor = renderEditor;
+}
+
 /** Find the refresh button in the currently open picker dialog. */
 function refreshButton() {
     return document.getElementById("sensor-picker-dialog")?.querySelector("#sensor-picker-refresh") || null;
@@ -478,23 +492,26 @@ function refreshButton() {
 /** Refresh the picker's entity list from Home Assistant and keep the current selection when possible. */
 async function refreshPicker() {
     if (!picker || picker.refreshing) return;
-    const refreshFn = picker.refresh || picker.load;
+    const active = picker;
+    const refreshFn = active.refresh || active.load;
     if (typeof refreshFn !== "function") {
         hideRefreshButton();
         return;
     }
-    picker.refreshing = true;
+    active.refreshing = true;
     const button = refreshButton();
     if (button) button.disabled = true;
     try {
         const nextEntities = await Promise.resolve(refreshFn());
-        if (!picker || !Array.isArray(nextEntities)) return;
+        if (picker !== active || !Array.isArray(nextEntities)) return;
         applyRefreshedEntities(nextEntities);
     } catch (error) {
         console.debug("Home Assistant source refresh failed.", error);
     } finally {
-        if (picker) picker.refreshing = false;
-        if (button) button.disabled = false;
+        if (picker === active) {
+            active.refreshing = false;
+            if (button) button.disabled = false;
+        }
     }
 }
 
@@ -676,13 +693,17 @@ function compatibleEntities(entities, matches, current) {
     return compatible;
 }
 
-/** Start the picker on the current binding so its row is already visible. */
-function initializeSelection(state, current) {
+/** Start at the current binding or the caller's preferred source group. */
+function initializeSelection(state, current, preferredSource) {
     const currentEntity = state.all.find(entity => entity.entity_id === current);
-    if (!currentEntity) return;
-    state.integrationKey = integrationKey(currentEntity);
-    state.deviceKey = deviceKey(currentEntity);
-    state.sensorId = currentEntity.entity_id;
+    if (currentEntity) {
+        state.integrationKey = integrationKey(currentEntity);
+        state.deviceKey = deviceKey(currentEntity);
+        state.sensorId = current;
+    } else if (preferredSource?.device_id || preferredSource?.integration_id || preferredSource?.integration_domain) {
+        state.integrationKey = integrationKey(preferredSource);
+        state.deviceKey = preferredSource.device_id ? deviceKey(preferredSource) : null;
+    }
 }
 
 /** Set the dialog heading and reset the search field for a new opening. */
@@ -723,7 +744,7 @@ function loadPickerEntities(active, load, matches, current) {
  */
 export function pickSensor({
     label, note = "", entities = [], matches = () => true, current = "",
-    allowNone = false, noneLabel = "", trigger = null, load = null, refresh = null,
+    allowNone = false, noneLabel = "", trigger = null, load = null, refresh = null, preferredSource = null,
 }) {
     const compatible = compatibleEntities(entities, matches, current);
     if (picker) close(undefined);
@@ -734,11 +755,12 @@ export function pickSensor({
         allowNone, noneLabel, trigger, load, refresh, loadFailed: false, loading: false, loadingFocus: null,
         matches, refreshing: false,
     };
-    initializeSelection(picker, current);
+    initializeSelection(picker, current, preferredSource);
     const element = dialog();
     prepareDialog(element, label, note);
     const refreshButton = element.querySelector("#sensor-picker-refresh");
-    if (refreshButton) refreshButton.hidden = !(refresh || load);
+    refreshButton.hidden = !(refresh || load);
+    refreshButton.disabled = false;
     render();
     if (load) loadPickerEntities(picker, load, matches, current);
     return new Promise(resolve => {
@@ -756,7 +778,7 @@ export function createSensorTrigger(parent, {
     label, help = "", field, value = "", entities = [], matches = () => true,
     note = "", allowNone = false, noneLabel = "", emptyLabel = "Select a sensor…",
     emptyMessage = "", className = "sensor-field", title = label, onChange = null,
-    load = null, refresh: refreshSource = null,
+    load = null, refresh: refreshSource = null, preferredSource = null,
 }) {
     const wrapper = document.createElement("div");
     wrapper.className = className;
@@ -813,7 +835,7 @@ export function createSensorTrigger(parent, {
         if (button.disabled) return;
         const chosen = await pickSensor({
             label: title, note, entities: currentEntities, matches: currentMatches,
-            current, allowNone, noneLabel, trigger: button, load, refresh: refreshSource,
+            current, allowNone, noneLabel, trigger: button, load, refresh: refreshSource, preferredSource,
         });
         if (chosen === undefined) return;
         current = chosen || "";

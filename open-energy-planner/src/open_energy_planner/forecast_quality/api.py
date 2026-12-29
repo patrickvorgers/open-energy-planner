@@ -152,6 +152,7 @@ def register(
     satellite_factory=None,
     *,
     weather_documents,
+    installation=None,
 ):
     """Reuse the active engine and paired integration, without opening another HA connection."""
     demand, solar, catalogue = forecasts.demand, forecasts.solar, forecasts.catalogue
@@ -260,7 +261,8 @@ def register(
         sources = bindings(
             demand.configuration, solar.configuration, demand.consumers.selected, catalogue.value
         )
-        return archive.service_request(now, sources)
+        batteries = installation.current.batteries if installation and installation.current else ()
+        return archive.service_request(now, sources, batteries=batteries)
 
     async def receive(request):
         """Complete one validated durable receipt before acknowledging or propagating cancellation."""

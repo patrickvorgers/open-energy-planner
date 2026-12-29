@@ -17,6 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from open_energy_planner.build_info import BUILD_STATUS, HEADER_FIELDS
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import energy_source_names
+from open_energy_planner.ingress import prefix
 
 SESSION_COOKIE = "oep_session"
 BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
@@ -35,6 +36,7 @@ class BrowserSessionChanges:
 
 
 BROWSER_SESSION_CHANGES = web.AppKey("browser_session_changes", BrowserSessionChanges)
+SESSION_REVOCATIONS = web.AppKey("session_revocations", dict[str, int])
 
 
 def _timestamp(now=None):
@@ -152,13 +154,16 @@ def _request_host(request):
 
 
 def trust_allowed(request):
-    """Allow persistent browser trust only over HTTPS or a loopback address."""
+    """Allow the ordinary opt-in over HTTPS or a loopback address."""
     return _secure_transport(request) or _loopback_host(_request_host(request))
 
 
 def _trust_requested(request):
     """Read the per-request browser opt-in without treating it as an authentication credential."""
-    return request.headers.get(TRUST_REQUEST_HEADER) == "1"
+    if prefix(request) is not None:
+        return False
+    choice = request.headers.get(TRUST_REQUEST_HEADER)
+    return choice == "http-confirmed" or (choice == "1" and trust_allowed(request))
 
 
 def browser_session_requested(request):
@@ -188,17 +193,9 @@ def _write_session_cookie(response, request, token, session):
     )
 
 
-def _sign_in_session(request, token, revoked, changes):
-    """Keep overlap revocation on the browser while changing its credential scope."""
-    existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
-    trusted = _trust_requested(request) and trust_allowed(request)
-    expiry = _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS
-    if existing is None:
-        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
-    if existing.browser_id in revoked:
-        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
-        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
-    if existing.credential_id in revoked:
+def _check_sign_in_order(existing, revoked, changes, generation):
+    """Retire a stale credential's successor before rejecting an overlapping exchange."""
+    if existing and existing.browser_id not in revoked and existing.credential_id in revoked:
         # A replacement may still be in transit, so invalidate the shared browser identity.
         _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
         changes.generation += 1
@@ -206,6 +203,21 @@ def _sign_in_session(request, token, revoked, changes):
             text="The browser session changed while signing in. Sign in again.",
             headers={"Cache-Control": "no-store"},
         )
+    if generation is not None and generation != changes.generation:
+        raise web.HTTPConflict(
+            text="A browser signed out while signing in. Sign in again.",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+def _sign_in_session(existing, trusted, revoked, changes):
+    """Issue a credential for the chosen persistence scope after checking ordering."""
+    expiry = _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS
+    if existing is None:
+        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
+    if existing.browser_id in revoked:
+        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
+        return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
     if existing.trusted == trusted:
         return BrowserSession(existing.browser_id, existing.credential_id, expiry, trusted)
     _revoke_session(existing.credential_id, existing.expires, revoked, changes.save_revocations)
@@ -213,16 +225,18 @@ def _sign_in_session(request, token, revoked, changes):
     return BrowserSession(existing.browser_id, secrets.token_hex(16), expiry, trusted)
 
 
-def set_session_cookie(response, request, token, *, revoked, changes):
+def set_session_cookie(response, request, token, *, revoked, changes, generation=None):
     """Issue a revocable browser cookie, persistent only when opted in."""
-    if response.prepared:
+    if response.prepared and generation in (None, changes.generation):
         return
     if SESSION_REVOCATION_BLOCK_ALL in revoked:
         raise web.HTTPServiceUnavailable(
             text="Browser session revocations could not be loaded. Check application storage.",
             headers={"Cache-Control": "no-store"},
         )
-    session = _sign_in_session(request, token, revoked, changes)
+    existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
+    _check_sign_in_order(existing, revoked, changes, generation)
+    session = _sign_in_session(existing, _trust_requested(request), revoked, changes)
     _write_session_cookie(response, request, token, session)
 
 
@@ -283,8 +297,8 @@ def sign_in_response(request, *, token, revoked, changes, expected_host=None):
     return response
 
 
-def sign_out_response(request, *, token, revoked, changes, expected_host=None):
-    """Clear the browser cookie after a same-origin POST and return to standalone access."""
+def redirect_after_sign_out(request, *, token, revoked, changes, expected_host=None):
+    """Revoke the browser session and raise the redirect with the cleared cookie."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
@@ -295,7 +309,7 @@ def sign_out_response(request, *, token, revoked, changes, expected_host=None):
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)
-    return response
+    raise response
 
 
 def register(app, catalogue, token):
@@ -315,9 +329,7 @@ def register(app, catalogue, token):
         App metadata contains only version and build. No credentials or commit
         provenance are included. Persistent blocker flags require authentication.
         """
-        from open_energy_planner.ingress import prefix
-
-        revoked = request.app["session_revocations"]
+        revoked = request.app[SESSION_REVOCATIONS]
         build_status = request.app[BUILD_STATUS]()
         build_status = {
             field: build_status[field]
@@ -342,16 +354,16 @@ def register(app, catalogue, token):
         return sign_in_response(
             request,
             token=token,
-            revoked=request.app["session_revocations"],
+            revoked=request.app[SESSION_REVOCATIONS],
             changes=request.app[BROWSER_SESSION_CHANGES],
         )
 
     async def sign_out(request):
         """Clear a standalone browser session through a same-origin POST."""
-        return sign_out_response(
+        redirect_after_sign_out(
             request,
             token=token,
-            revoked=request.app["session_revocations"],
+            revoked=request.app[SESSION_REVOCATIONS],
             changes=request.app[BROWSER_SESSION_CHANGES],
         )
 

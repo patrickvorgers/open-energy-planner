@@ -7,6 +7,7 @@ import {bindSettingsActions} from "./settings-actions.js";
 import {useHomeAssistantTimezone} from "./display.js";
 import {identity} from "./identity.js";
 import {sourceRefresh, retainInputs} from "./source-refresh.js";
+import {refreshSensorEditor} from "./sensor-picker.js";
 import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
 import {appendIslandStartToggle} from "./appliance-settings-detail.js";
@@ -21,7 +22,7 @@ onBrowserSignOut(() => { token = ""; });
 const api = applianceSettingsApi(base, () => token);
 let selectedId = null, editOriginId = null, editing = false, conflict = false, requestGeneration = 0;
 bindSettingsActions();
-const saveState = new SaveBar({form: "thermal-settings", bar: "thermal-save-bar", save: "save-thermal", discard: "cancel-thermal", status: "thermal-save-state", read: () => draft, canSave: () => editing && !conflict && validDraft()});
+const saveState = new SaveBar({form: "thermal-settings", bar: "thermal-save-bar", save: "save-thermal", discard: "cancel-thermal", status: "thermal-save-state", read: () => draft, canSave: () => editing && !conflict && validDraft(), canDiscard: () => editing});
 find("cancel-thermal").textContent = message("Cancel");
 
 /** Locate the selected editor in the full retained configuration draft. */
@@ -44,7 +45,6 @@ function syncEditor() {
     syncEditorControls(store);
     syncEditorMode(store);
     saveState.update();
-    if (editing && !saveState.busy) find("cancel-thermal").disabled = false;
 }
 
 function syncEditorControls(store) {
@@ -186,9 +186,12 @@ const refreshSources = sourceRefresh(api, "thermal", find("refresh-thermal-sourc
     if (saveState.busy || current !== opening) return;
     energySources = consumers; current.energy_consumers = consumers.options;
     current.catalogue = catalogue;
-    retainInputs(renderEditor);
-    saveState.update();
-    syncEditor();
+    refreshSensorEditor(find("thermal-settings"), catalogue.entities, () => {
+        if (!saveState.busy && current === opening) {
+            retainInputs(renderEditor);
+            saveState.update();
+        }
+    });
 });
 find("refresh-thermal-sources").onclick = () => { if (!saveState.busy) return refreshSources(); };
 find("edit-thermal").onclick = () => { editOriginId = selectedId; editing = true; renderEditor(); refreshSources(); };

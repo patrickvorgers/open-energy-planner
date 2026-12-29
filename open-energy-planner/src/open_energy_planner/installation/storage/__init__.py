@@ -13,6 +13,7 @@ from open_energy_planner.installation.model import (
     Installation,
     InstalledBattery,
 )
+from open_energy_planner.installation.monthly_peak import MonthlyPeakEvidence
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 ARCHIVE_HASH_LENGTH = 64
@@ -67,7 +68,13 @@ def parse_edit(body, current, *, record_context=None):
     if current and isinstance(body, dict):
         retained = {
             field: getattr(current, field)
-            for field in ("connection_phases", "fuse_a", "phase_voltage_v")
+            for field in (
+                "connection_phases",
+                "fuse_a",
+                "phase_voltage_v",
+                "monthly_peak_target_kw",
+                "monthly_peak_entity",
+            )
             if field not in body
         }
         if "island_mode_inverted" not in body and (
@@ -102,6 +109,20 @@ def _parse_battery(body, existing_batteries):
 def document(settings):
     """Expose plain editable settings with an exact compare-and-set identity."""
     return {**settings.record(), "version": settings.version} if settings else None
+
+
+def _monthly_peak_sources(settings):
+    """Register one optional power source for the enabled monthly goal."""
+    if settings.monthly_peak_target_kw is None or not settings.monthly_peak_entity:
+        return ()
+    return (
+        {
+            "key": "grid.monthly_peak",
+            "entity_id": settings.monthly_peak_entity,
+            "quantity": "power",
+            "required": False,
+        },
+    )
 
 
 def sources(settings):
@@ -144,6 +165,7 @@ def sources(settings):
                 "multiplier": -1 if settings.island_mode_inverted else 1,
             }
         )
+    bindings.extend(_monthly_peak_sources(settings))
     for battery in settings.batteries:
         bindings.extend(
             [
@@ -208,6 +230,7 @@ class InstallationStore:
         """Restore checked settings. Corruption is explicit and cannot become an empty installation."""
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
+        self.monthly_peak = MonthlyPeakEvidence(documents)
         self.phase_settings_seen = _read_phase_settings_seen(documents)
         self.current, self.issue = None, None
         try:
@@ -298,3 +321,8 @@ class InstallationStore:
         """Persist measured calibration progress without changing immutable settings or old plans."""
         if self.current is not None:
             self.calibration.observe(self.current, report)
+
+    def observe_monthly_peak(self, report):
+        """Retain the opt-in grid reading independently of battery calibration."""
+        if self.current is not None:
+            self.monthly_peak.observe(self.current, report)

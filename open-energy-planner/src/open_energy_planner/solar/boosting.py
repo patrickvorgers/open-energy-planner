@@ -95,6 +95,8 @@ PREDICTION_QUARTER_HOURS = FINE_INTERVAL_MINUTES / MINUTES_PER_HOUR
 HIGH_IRRADIANCE_W_M2 = 600
 MIN_DIAGNOSTIC_IRRADIANCE_W_M2 = 50
 MAX_CACHED_HISTORY_GEOMETRIES = 8
+_NATIVE_MODEL_VERSIONS = MappingProxyType({"3.4.1": (3, 4, 1), "3.5.0": (3, 5, 0)})
+_SUPPORTED_NATIVE_MODEL_VERSIONS = frozenset(_NATIVE_MODEL_VERSIONS.values())
 
 
 class TrainingStatus(StrEnum):
@@ -389,16 +391,25 @@ def _validate_node_indices(tree):
             raise ValueError("Invalid solar tree index")
 
 
-def _validate_json(model_json):
-    """Validate the serialized weights before handing them to an archive or native loader."""
+def _validate_json(model_json, library_version=None):
+    """Validate serialized weights and their optional matching library version."""
     if not isinstance(model_json, str) or len(model_json) > MAX_MODEL_JSON_BYTES:
         raise ValueError("Invalid solar model archive")
-    _checked_native_weights(model_json)
+    native_version = _checked_native_weights(model_json)
+    if library_version is None:
+        return
+    expected = (
+        _NATIVE_MODEL_VERSIONS.get(library_version) if isinstance(library_version, str) else None
+    )
+    if expected is None:
+        raise ValueError("Unsupported solar learning model")
+    if native_version != expected:
+        raise ValueError("Solar model version mismatch")
 
 
 @lru_cache(maxsize=MAX_CACHED_NATIVE_MODELS)
 def _checked_native_weights(model_json):
-    """Remember only successful structural checks of exact immutable weights."""
+    """Remember the native version of structurally checked exact immutable weights."""
     if len(model_json.encode()) > MAX_MODEL_JSON_BYTES:
         raise ValueError("Invalid solar model archive")
     try:
@@ -406,7 +417,7 @@ def _checked_native_weights(model_json):
         learner = body["learner"]
         model = learner["gradient_booster"]["model"]
         trees = model["trees"]
-        _validate_learner_header(body, learner)
+        native_version = _validate_learner_header(body, learner)
         _validate_ensemble(model, trees)
         base = json.loads(learner["learner_model_param"]["base_score"])
         if not isinstance(base, list) or len(base) != 1:
@@ -416,13 +427,16 @@ def _checked_native_weights(model_json):
             _validate_tree(tree, tree_index)
     except (AttributeError, KeyError, TypeError, OverflowError, RecursionError) as error:
         raise ValueError("Invalid solar model archive") from error
+    return native_version
 
 
 def _validate_learner_header(body, learner):
-    """Require the saved library and feature schema before checking the objective."""
+    """Require a supported native version, feature schema and regression objective."""
+    version = body["version"]
     if (
-        body["version"] != [3, 4, 1]
-        or any(type(value) is not int for value in body["version"])
+        not isinstance(version, list)
+        or any(type(value) is not int for value in version)
+        or tuple(version) not in _SUPPORTED_NATIVE_MODEL_VERSIONS
         or learner["feature_names"] != list(FEATURE_NAMES)
         or learner["feature_types"] != []
         or learner["attributes"] != {}
@@ -430,6 +444,7 @@ def _validate_learner_header(body, learner):
     ):
         raise ValueError("Unsupported solar model structure")
     _validate_scalar_regression(learner)
+    return tuple(version)
 
 
 def _validate_scalar_regression(learner):
@@ -523,7 +538,7 @@ class SolarBoostedModel:
         ):
             raise ValueError("Invalid solar yield trend reference")
         self._validate_binding()
-        _validate_json(self.model_json)
+        _validate_json(self.model_json, self.library_version)
         if hashlib.sha256(self.model_json.encode()).hexdigest() != self.model_digest:
             raise ValueError("Solar model checksum mismatch")
 
@@ -531,7 +546,8 @@ class SolarBoostedModel:
         """Require a supported model policy and exact archive references."""
         if (
             self.schema != MODEL_ID
-            or self.library_version != "3.4.1"
+            or not isinstance(self.library_version, str)
+            or self.library_version not in _NATIVE_MODEL_VERSIONS
             or self.training_policy != TRAINING_POLICY
             or self.weather_policy not in (CONTROLLED_WEATHER_POLICY, FORECAST_WEATHER_POLICY)
         ):

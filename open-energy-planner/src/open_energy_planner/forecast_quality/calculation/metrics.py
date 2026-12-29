@@ -55,6 +55,7 @@ class ForecastComparison:
     issue: str | None = None
     hourly_issues: dict | None = None
     maximum_comparable_kwh: float | None = None
+    charge_timing_adjusted: frozenset[datetime] = frozenset()
 
     def hourly_issue(self, prediction, observation, issued, start):
         """Return the first applicable reason an hour cannot be scored.
@@ -130,7 +131,17 @@ def series(forecast, steps, comparison: ForecastComparison):
                 "evaluation_issue": reason,
             }
         )
+        if observation is not None and cursor in comparison.charge_timing_adjusted:
+            rows[-1]["measurement_basis"] = "estimated_battery_charge_timing"
         cursor += HOUR
+    coverage = {
+        "hours": len(rows),
+        "measured_hours": sum(row["measured_kwh"] is not None for row in rows),
+        "paired_hours": len(errors),
+    }
+    estimated_hours = sum("measurement_basis" in row for row in rows)
+    if estimated_hours:
+        coverage["estimated_measurement_hours"] = estimated_hours
     return {
         "id": comparison.identity,
         "title": comparison.title,
@@ -141,10 +152,6 @@ def series(forecast, steps, comparison: ForecastComparison):
         "last_received_at": comparison.receipt,
         "comparison_issue": comparison.issue,
         "rows": rows,
-        "coverage": {
-            "hours": len(rows),
-            "measured_hours": sum(row["measured_kwh"] is not None for row in rows),
-            "paired_hours": len(errors),
-        },
+        "coverage": coverage,
         "metrics": _accuracy(errors),
     }

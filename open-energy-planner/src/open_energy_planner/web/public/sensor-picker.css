@@ -64,7 +64,7 @@ dialog.picker-dialog .picker-searchrow .search-box input { width: 100%; height: 
 .picker-dialog .choice[aria-pressed="true"] { border-color: var(--oep-blue, #4387bf); background: #e8f3fb; color: var(--oep-ink, #14233c); }
 .choice strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .picker-dialog .choice small { margin: 0; color: var(--oep-muted, #5b6b7f); font-size: 11.5px; }
-.picker-dialog .sensor-option { display: block; width: 100%; min-height: 44px; margin: 0; padding: 7px 10px; border: 1px solid transparent; border-radius: 7px; background: #fff; color: var(--oep-ink, #14233c); text-align: left; font-weight: 400; cursor: pointer; }
+.picker-dialog .sensor-option { display: block; flex-shrink: 0; width: 100%; min-height: 44px; margin: 0; padding: 7px 10px; border: 1px solid transparent; border-radius: 7px; background: #fff; color: var(--oep-ink, #14233c); text-align: left; font-weight: 400; cursor: pointer; }
 .picker-dialog .sensor-option:hover { background: #f2f8fc; }
 .picker-dialog .sensor-option:focus-visible { outline: 2px solid var(--oep-blue, #4387bf); outline-offset: -2px; }
 .picker-dialog .sensor-option[aria-pressed="true"] { border-color: var(--oep-blue, #4387bf); background: #e8f3fb; color: var(--oep-ink, #14233c); }

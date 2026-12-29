@@ -32,6 +32,9 @@ from open_energy_planner.appliances.cycles.model import (
 from open_energy_planner.appliances.cycles.model import (
     restore_profile as profile,
 )
+from open_energy_planner.appliances.cycles.notifications import (
+    APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE,
+)
 from open_energy_planner.appliances.sources import validate_membership
 from open_energy_planner.demand.calculation.model import EnergyTerm, digest
 from open_energy_planner.installation.model import InstallationProblem
@@ -107,6 +110,7 @@ class ApplianceService:
             for entity, progress in documents.read(PROGRESS_KEY)["devices"].items():
                 self.state["devices"][entity].update(progress)
         self.issue = None
+        self.issue_reason = None
         self._cycle_records = {}
         self._pause_histories = {}
         self._phase_limited_entities = set()
@@ -1108,6 +1112,67 @@ class ApplianceService:
             if observed:
                 yield observed
 
+    def _record_unavailable_forecasts(self, boundary, demand, shared_entities):
+        """Record a shared failure unless only specialist forecast evidence is missing."""
+        self.issue_reason = None
+        result = self.consumers.result or {}
+        shared_forecasts = planning_load.current_forecasts(result, shared_entities, self.consumers)
+        if shared_forecasts is None:
+            if shared_entities:
+                self.issue_reason = APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE
+                return
+            if (
+                result.get("devices")
+                or result.get("separated_entities")
+                or result.get("configuration_version", self.consumers.version)
+                != self.consumers.version
+            ):
+                self.issue_reason = APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE
+                return
+            shared_forecasts = {}
+        try:
+            replacement = planning_load.Replacement.from_work(shared_entities, (), ())
+            planning_load.components(
+                result,
+                boundary,
+                replacement,
+                live=planning_load.use_live_components(demand),
+                unseparated_entities=tuple(
+                    sorted(
+                        {row["entity_id"] for row in self.consumers.selected}
+                        - shared_forecasts.keys()
+                    )
+                ),
+            )
+        except (ValueError, KeyError):
+            self.issue_reason = APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE
+
+    def _prepare_forecast_components(self, boundary, demand, replacement, excluded_entities):
+        """Require complete coverage and classify missing specialist evidence separately."""
+        result = self.consumers.result or {}
+        forecasts = planning_load.current_forecasts(result, replacement.entities, self.consumers)
+        issue = "Appliance forecasts not ready. Retaining household forecast"
+        if forecasts is not None:
+            unseparated = tuple(
+                sorted({row["entity_id"] for row in self.consumers.selected} - forecasts.keys())
+            )
+            try:
+                return planning_load.components(
+                    result,
+                    boundary,
+                    replacement,
+                    live=planning_load.use_live_components(demand),
+                    unseparated_entities=unseparated,
+                )
+            except (ValueError, KeyError):
+                issue = "Appliance forecast boundary unavailable. Retaining household forecast"
+
+        self._record_unavailable_forecasts(
+            boundary, demand, replacement.entities - set(excluded_entities)
+        )
+        self.issue = issue
+        return None
+
     def prepare(self, snapshot, demand, now, *, excluded_entities=(), replacement_windows=()):
         """Replace controlled baselines and refine task windows for physical peaks.
 
@@ -1139,6 +1204,7 @@ class ApplianceService:
             return snapshot
         problem = snapshot.problem
         self.issue = None
+        self.issue_reason = None
         self._phase_limited_entities = set()
         task_windows, entities = self._collect_planning_work(snapshot, now, excluded_entities)
         if not task_windows and not entities and not self.consumers.selected:
@@ -1148,35 +1214,26 @@ class ApplianceService:
         )
         entities.difference_update(self._phase_limited_entities.difference(excluded_entities))
         works = [window.work for window in task_windows]
-        result = self.consumers.result or {}
-        forecasts = planning_load.current_forecasts(result, entities, self.consumers)
-        if forecasts is None:
-            self.issue = "Appliance forecasts not ready. Retaining household forecast"
+        boundary = planning_load.ForecastBoundary.from_intervals(
+            problem.intervals, now, getattr(self.consumers, "checked_at", None)
+        )
+        replacement = planning_load.Replacement.from_work(entities, works, replacement_windows)
+        load = self._prepare_forecast_components(boundary, demand, replacement, excluded_entities)
+        if load is None:
             return replace(snapshot, appliance_revision=self.planning_revision)
 
+        components, baseline_parts = load
         try:
-            boundary = planning_load.ForecastBoundary.from_intervals(
-                problem.intervals, now, getattr(self.consumers, "checked_at", None)
-            )
-            replacement = planning_load.Replacement.from_work(entities, works, replacement_windows)
-            unseparated = tuple(
-                sorted({row["entity_id"] for row in self.consumers.selected} - forecasts.keys())
-            )
-            components, baseline_parts = planning_load.components(
-                result,
-                boundary,
-                replacement,
-                live=planning_load.use_live_components(demand),
-                unseparated_entities=unseparated,
-            )
             grid = phase_grid.refine_intervals(
                 problem.intervals, components, uniform_boundaries, task_windows
             )
             refined = phase_grid.compose_problem(problem, grid, works, components)
         except (ValueError, KeyError):
             self.issue = "Appliance forecast boundary unavailable. Retaining household forecast"
+            self.issue_reason = APPLIANCE_FORECAST_BOUNDARY_UNAVAILABLE
             return replace(snapshot, appliance_revision=self.planning_revision)
         self.issue = None
+        self.issue_reason = None
         # appliance_evidence copies baseline inputs. Keep the original demand archive references.
         return replace(
             snapshot,

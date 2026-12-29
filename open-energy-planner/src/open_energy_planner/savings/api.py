@@ -92,6 +92,7 @@ PLAN_VIEW_FIELDS = (
     "steps",
     "expected_flows",
     "battery_calibration",
+    "monthly_peaks",
     "independent_costs",
     "comparison_names",
     "comparison_generated_names",

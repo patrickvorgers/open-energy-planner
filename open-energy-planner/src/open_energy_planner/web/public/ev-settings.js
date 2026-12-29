@@ -8,9 +8,9 @@ import {identity} from "./identity.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {bindSettingsActions} from "./settings-actions.js";
-import {sourceRefresh, retainInputs} from "./source-refresh.js";
+import {fetchSourceChoice, retainInputs, SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js";
-import {createSensorTrigger} from "./sensor-picker.js";
+import {createSensorTrigger, refreshSensorEditor} from "./sensor-picker.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
@@ -259,16 +259,14 @@ const RECOGNITION_FIELDS = [
     ["location_entity", "Vehicle location", "device_tracker.", null, "Optional. Only Home or Away and the sample time are sent. Exact coordinates are not sent to the planner."],
 ];
 
-/** Refresh the cached Home Assistant catalogue for sensor choices opened from the EV editor. */
+/** Request fresh Home Assistant choices without replacing the open settings draft. */
 async function refreshEvCatalogue() {
-    if (!current?.catalogue) return [];
-    try {
-        const setup = await api("v1/setup");
-        current.catalogue = setup.catalogue?.data || setup.catalogue || current.catalogue;
-        return current.catalogue?.entities || [];
-    } catch {
-        return current.catalogue?.entities || [];
-    }
+    const opening = current;
+    return fetchSourceChoice(api, "ev", AbortSignal.timeout(SOURCE_WAIT_MS), catalogue => {
+        if (current !== opening) return;
+        current.catalogue = catalogue;
+        return catalogue.entities;
+    });
 }
 
 /** Use device identity first, or the same integration instance for device-less sources. */
@@ -286,18 +284,19 @@ function defaultRecognitionSource(row, field, options, deviceClass) {
     row[field] = preferred.length === 1 ? preferred[0].entity_id : null;
 }
 
-/** Keep optional recognition sources on the selected vehicle while preserving unavailable saved choices. */
+/** Offer compatible sources across integrations and infer defaults only from the same vehicle. */
 function recognitionSources(card, row) {
-    const socSource = current.catalogue.entities.find(entity => entity.entity_id === row.soc_entity);
+    const entities = current.catalogue.entities;
+    const socSource = entities.find(entity => entity.entity_id === row.soc_entity);
     const candidates = recognitionCandidates(socSource);
     for (const [field, label, domain, deviceClass, help] of RECOGNITION_FIELDS) {
-        const options = candidates.filter(entity => entity.entity_id.startsWith(domain));
-        if (socSource) defaultRecognitionSource(row, field, options, deviceClass);
+        const matches = entity => entity.entity_id.startsWith(domain);
+        if (socSource) defaultRecognitionSource(row, field, candidates.filter(matches), deviceClass);
         createSensorTrigger(card, {
             label: message(label), help: message(help), field, value: row[field] || "",
-            entities: options, note: message("Only sources for the selected vehicle are listed."),
+            entities, matches, preferredSource: socSource,
             allowNone: true, noneLabel: message("Not provided"), emptyLabel: message("Not provided"),
-            emptyMessage: message("No compatible sources are available for this car. Recognition can use the other configured evidence."),
+            emptyMessage: message("No compatible sources are available. Recognition can use the other configured evidence."),
             className: "ev-field sensor-field", title: message(label),
             refresh: refreshEvCatalogue,
             onChange: next => { row[field] = next || null; changed(); },
@@ -693,9 +692,9 @@ const refreshSources = sourceRefresh(api, "ev", find("refresh-ev-sources"), find
     current.catalogue = catalogue;
     energySources = refreshed;
     current.energy_consumers = refreshed.options;
-    retainInputs(render);
-    saveState.update();
-    syncEditor();
+    refreshSensorEditor(find("settings"), catalogue.entities, () => {
+        if (!saveState.busy && current === opening) retainInputs(render);
+    });
 });
 find("refresh-ev-sources").onclick = () => { if (!saveState.busy) return refreshSources(); };
 find("edit-ev").onclick = () => { if (!saveState.busy && selected()) { editOriginId = selectedId; editing = true; syncEditor(); refreshSources(); } };

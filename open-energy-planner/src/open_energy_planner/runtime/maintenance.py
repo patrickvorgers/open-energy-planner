@@ -18,12 +18,13 @@ from open_energy_planner.frontend.assets import register as register_assets
 from open_energy_planner.frontend.session import (
     BROWSER_SESSION_CHANGES,
     SESSION_REVOCATION_BLOCK_ALL,
+    SESSION_REVOCATIONS,
     BrowserSessionChanges,
     has_session_cookie,
+    redirect_after_sign_out,
     renew_session_cookie,
     same_origin_write,
     sign_in_response,
-    sign_out_response,
 )
 from open_energy_planner.ingress import INGRESS_PEER, prefix
 from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
@@ -399,7 +400,7 @@ class MaintenanceHost:
         except BaseException:
             await self.stop_runtime()
             raise
-        application["session_revocations"] = self.session_revocations
+        application[SESSION_REVOCATIONS] = self.session_revocations
         application[BROWSER_SESSION_CHANGES] = self.browser_sessions
 
         @web.middleware
@@ -842,7 +843,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def sign_out(request):
         """Clear a browser session without depending on the paused runtime."""
-        return sign_out_response(
+        redirect_after_sign_out(
             request,
             expected_host=request.host,
             token=token,

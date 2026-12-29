@@ -6,6 +6,7 @@ from pathlib import Path
 from sqlalchemy import case, create_engine, func, null, select, tuple_, union_all
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import NullPool
 
 from open_energy_planner.prices.model import aware
 from open_energy_planner.prices.policy import LEAD_BUCKET_COUNT
@@ -54,13 +55,14 @@ class SqlAlchemySelectionStore:
 
     @classmethod
     def local(cls, directory):
-        """Open isolated SQLite storage for adapter tests. App runtime borrows its active engine."""
+        """Open unpooled SQLite storage for adapter tests. App runtime borrows its active engine."""
         path = Path(directory) / "prices" / "selection.sqlite3"
         path.parent.mkdir(parents=True, exist_ok=True)
         return cls(
             create_engine(
                 URL.create("sqlite", database=str(path)),
                 connect_args={"timeout": SQLITE_BUSY_TIMEOUT_SECONDS},
+                poolclass=NullPool,
             )
         )
 
