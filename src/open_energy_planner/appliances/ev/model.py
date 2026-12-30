@@ -24,6 +24,9 @@ from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 
 MAX_EV_CAPACITY_KWH = 1000
 MAX_EV_POWER_W = 100000
+MAX_EV_SWITCH_COST = 100.0
+# A window with a positive command above this AC wattage is charging. Zero is off.
+EV_SWITCH_ACTIVITY_W = 1
 EV_ENERGY_TOLERANCE_KWH = 1e-7
 MAX_IRREGULAR_CONTROL_WINDOWS = 2
 TAIL_SECONDS_PRECISION = 6
@@ -127,6 +130,8 @@ class EVWork:
     The vehicle cannot discharge. The requested target is an upper bound on new
     useful energy, so negative prices cannot authorize unwanted overcharging.
     Service shortfall is optimized before the configured economic strategy.
+    ``switch_cost`` is the charge point's monetary penalty per on/off transition
+    between adjacent charging windows. Zero disables switching avoidance.
     """
 
     session_id: str
@@ -142,6 +147,7 @@ class EVWork:
     control: str
     efficiency_stages: tuple[tuple[int, float], ...] = ()
     phase: str = ""
+    switch_cost: float = 0.0
 
     def __post_init__(self):
         """Require immutable identities, an aware time window and physically meaningful charge limits."""
@@ -173,6 +179,7 @@ class EVWork:
         number(self.target_soc, 0, FULL_SOC_PERCENT)
         number(self.maximum_w, 1, MAX_EV_POWER_W)
         number(self.minimum_w, 0, self.maximum_w)
+        number(self.switch_cost, 0, MAX_EV_SWITCH_COST)
         if self.maximum_w != round(self.maximum_w) or self.minimum_w != round(self.minimum_w):
             raise ValueError("EV command limits require whole watts")
         if self.control not in ("on_off", "variable"):

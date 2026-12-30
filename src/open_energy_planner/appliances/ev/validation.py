@@ -1,6 +1,7 @@
 """Independent arithmetic and command-shape checks for vehicle charging candidates."""
 
 from datetime import timedelta
+from itertools import pairwise
 from math import isfinite
 
 from open_energy_planner.appliances.ev.model import delivered_power, tail_options, windows
@@ -110,3 +111,33 @@ def validate(problem, plan, tolerance):
             commands[identity].append((step, row.power_w))
     for identity, work in work_by_id.items():
         _validate_command_windows(work, commands[identity], problem.intervals, tolerance)
+
+
+def switch_penalty(problem, plan):
+    """Independently charge each charge point's on/off transitions between adjacent EV windows.
+
+    A window is charging when its planned AC power is positive, so power to zero
+    is off. Only transitions between adjacent windows count, and the state before
+    the first window is not charged.
+    """
+    commands = {work.session_id: [] for work in problem.ev_work}
+    for step, flow in zip(problem.intervals, plan.flows, strict=True):
+        for row in flow.ev:
+            commands[row.session_id].append((step, row.power_w))
+    penalty = 0.0
+    for work in problem.ev_work:
+        if work.switch_cost <= 0:
+            continue
+        active = [
+            any(
+                step.start >= window.start
+                and step.start < window.end
+                and power > EV_COMMAND_WATT_TOLERANCE
+                for step, power in commands[work.session_id]
+            )
+            for window in windows(work, problem.intervals)
+        ]
+        penalty += work.switch_cost * sum(
+            previous != current for previous, current in pairwise(active)
+        )
+    return penalty

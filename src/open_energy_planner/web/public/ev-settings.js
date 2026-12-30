@@ -22,7 +22,7 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start", "phase"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start", "phase", "switch_cost"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
@@ -493,6 +493,9 @@ function appendChargePointLimits(card, row) {
     minimum.required = row.control === "variable";
     minimum.parentElement.hidden = row.control !== "variable";
     input(card, row, { key: "maximum_w", label: "Maximum charging power (kW)", help: "Point/cable upper limit, not a required vehicle rating. An 11 kW point can charge a 3.68 kW car at 3.68 kW. Set each car's actual AC limit under Vehicles.", limits: {min: 0.001, max: 100, step: 0.001} });
+    const switchCost = input(card, row, { key: "switch_cost", label: "Switch cost (per switch)", help: "Charged for every on/off transition of this charge point, in the contract currency. It discourages repeated switching. Leave at zero to disable.", limits: {min: 0, max: 100, step: "any"} });
+    switchCost.required = false;
+    switchCost.parentElement.hidden = row.control === "read_only";
     return refreshPhases;
 }
 
@@ -634,6 +637,7 @@ function renderSavedChargePoint(overview, row) {
     if (row.control === "variable") limits.push([message("Minimum active power"), power(row.minimum_w)]);
     limits.push([message("Maximum charging power"), power(row.maximum_w)]);
     limits.push([message("Charge point phase"), phaseLabel(row.phase)]);
+    if (Number.isFinite(row.switch_cost) && row.switch_cost > 0) limits.push([message("Switch cost"), money(row.switch_cost) + " " + message("per switch")]);
     const vehicles = row.vehicle_ids.map(id => {
         const car = draft.vehicles.find(item => item.id === id);
         return car ? displayName(car, true) : id;
@@ -759,7 +763,7 @@ async function stagePickedChargePoint() {
 function stageNewDevice(vehicle, source) {
     const row = vehicle
         ? {id: identity(), soc_entity: "", soc_timestamp_attribute: null, capacity_kwh: "", maximum_w: "", ...DEFAULT_VEHICLE_PREFERENCES}
-        : {id: identity(), energy_entity: source.entity_id, power_entity: source.power_entity || "", connected_entity: "", minimum_w: 0, maximum_w: "", control: "read_only", vehicle_ids: []};
+        : {id: identity(), energy_entity: source.entity_id, power_entity: source.power_entity || "", connected_entity: "", minimum_w: 0, maximum_w: "", control: "read_only", vehicle_ids: [], switch_cost: 0};
     editOriginId = selectedId;
     (vehicle ? draft.vehicles : draft.points).push(row);
     selectedId = row.id;

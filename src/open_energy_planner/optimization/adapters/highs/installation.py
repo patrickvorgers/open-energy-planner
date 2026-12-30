@@ -115,13 +115,17 @@ class BuiltInstallationModel:
 
 def _candidate_costs(problem, flows, values, financial):
     """Price detached physical flows and finish optional continuous valuation allocation."""
-    costs = Costs(
-        *(
+
+    def resolved(input_value):
+        """Evaluate one archived native component at the candidate flow values."""
+        return (
             float(input_value)
             if isinstance(input_value, (float, int))
             else float(input_value.evaluate(values))
-            for input_value in financial
         )
+
+    purchase, sale, revenue, wear, cash, _terminal, _objective, switch = (
+        resolved(input_value) for input_value in financial
     )
     # Complete continuous valuation allocation for feasible time-limited
     # incumbents too. It cannot change any physical command or cash flow.
@@ -129,14 +133,15 @@ def _candidate_costs(problem, flows, values, financial):
     terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
     ere_income = credit_income(problem, flows)
     return Costs(
-        costs.import_cost,
-        costs.export_income,
-        costs.bonus_income,
-        costs.wear_cost,
-        costs.cash_cost,
+        purchase,
+        sale,
+        revenue,
+        wear,
+        cash,
         terminal,
-        costs.cash_cost - terminal - ere_income,
+        cash - terminal - ere_income + switch,
         ere_income,
+        switch,
     )
 
 
@@ -274,13 +279,16 @@ class InstallationModelFactory:
         }
         revenue, bonus_ids = _add_export_bonus(context, problem, grid, batteries)
         purchase, sale, wear = _operating_costs(problem, grid, batteries)
+        from .ev import switch_penalty as ev_switch_penalty
+
+        switch = ev_switch_penalty(context, problem)
         cash = purchase - sale - revenue + wear
         terminal = _add_terminal_value(context, problem, batteries)
         ere = credit_objective(context, problem, grid["import"])
-        context.native.setObjective(cash - terminal - ere)
+        context.native.setObjective(cash - terminal - ere + switch)
         return BuiltInstallationModel(
             context,
             problem,
-            (purchase, sale, revenue, wear, cash, terminal, cash - terminal),
+            (purchase, sale, revenue, wear, cash, terminal, cash - terminal, switch),
             bonus_ids,
         )

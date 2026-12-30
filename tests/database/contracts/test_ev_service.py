@@ -1110,6 +1110,22 @@ def test_phase_defaults_persist_and_reach_ev_work(service, phases, power, effici
     assert {"power_w": power, "efficiency_percent": efficiency} in recorded["efficiency_stages"]
 
 
+def test_switch_cost_persists_and_reaches_ev_work(service):
+    """A saved charge-point switch cost reaches charging work, and a zero value is omitted."""
+    data = settings()
+    data["points"][0]["switch_cost"] = 0.25
+    service.configure(data, catalogue(), NOW)
+    assert service.state["points"][0]["switch_cost"] == 0.25
+    restored = EVService(service.documents, service.consumers, service.appliances)
+    restored.receive(observations(restored), NOW)
+    restored.assign(POINT, CAR, SESSION, NOW)
+    (work,) = restored.work(NOW, "Europe/Amsterdam")
+    assert work.switch_cost == 0.25
+    data["points"][0]["switch_cost"] = 0
+    service.configure(data, catalogue(), NOW)
+    assert "switch_cost" not in service.state["points"][0]
+
+
 @pytest.mark.parametrize(
     "phases, stages",
     [

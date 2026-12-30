@@ -340,6 +340,10 @@ The minimum active power applies only to **Variable power** charging. In that
 mode, a vehicle is excluded from planning when its maximum AC power is below the
 point's minimum active power. Physical phase/current protection remains in the
 charger and your Home Assistant automation.
+An optional **Switch cost (per switch)** adds a charge in the contract currency
+each time planning turns this point's charging on or off. It discourages plans
+that repeatedly start and stop the charge point. Leave it at zero to ignore
+switching.
 
 Removing a vehicle or charge point opens a confirmation naming that device and
 explaining the retained history. **Cancel** or Escape keeps the configuration

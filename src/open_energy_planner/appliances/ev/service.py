@@ -93,6 +93,14 @@ class _DispatchTiming:
         return self.earliest_dispatch
 
 
+def _work_record(work):
+    """Serialise one work item, dropping a disabled switch cost to preserve canonical identity."""
+    record = asdict(work)
+    if not work.switch_cost:
+        record.pop("switch_cost", None)
+    return record
+
+
 class EVService:
     """Retain intent and labelled SoC estimates while requiring fresh physical connection evidence."""
 
@@ -495,6 +503,7 @@ class EVService:
             point["control"],
             stages,
             phase,
+            point.get("switch_cost", 0),
         )
 
     def unsubmitted_sessions(self, problem, replaced_snapshot_id=None):
@@ -646,7 +655,7 @@ class EVService:
         readings = self.vehicle_readings(now)
         return tuple(
             {
-                "work": asdict(work),
+                "work": _work_record(work),
                 **self._continuation_evidence(work, now, dispatch_lead),
                 "energy_entity": points[work.point_id]["energy_entity"],
                 "soc_reading": deepcopy(readings[work.vehicle_id]),

@@ -10,6 +10,7 @@ from open_energy_planner.appliances.ev.model import (
     MAX_EFFICIENCY_STAGES,
     MAX_EV_CAPACITY_KWH,
     MAX_EV_POWER_W,
+    MAX_EV_SWITCH_COST,
     number,
     validated_efficiency_stages,
 )
@@ -194,9 +195,25 @@ def _validate_allowed_vehicles(allowed, vehicle_ids):
         raise ValueError("Select the vehicles allowed at this charge point")
 
 
+def _switch_cost(row):
+    """Validate the optional monetary penalty per charging switch and drop a disabled value."""
+    value = row.get("switch_cost")
+    if value is None:
+        return None
+    try:
+        return number(value, 0, MAX_EV_SWITCH_COST)
+    except ValueError:
+        raise ValueError("Invalid EV switch cost") from None
+
+
 def _charge_point(row, sources, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
-    if not isinstance(row, dict) or set(row) - {"ere", "allow_island_start", "phase"} != {
+    if not isinstance(row, dict) or set(row) - {
+        "ere",
+        "allow_island_start",
+        "phase",
+        "switch_cost",
+    } != {
         "id",
         "energy_entity",
         "power_entity",
@@ -215,10 +232,15 @@ def _charge_point(row, sources, vehicle_ids, appliances):
     _validate_allowed_vehicles(row["vehicle_ids"], vehicle_ids)
     if appliances.state["devices"].get(row["energy_entity"], {}).get("shiftable"):
         raise ValueError("A charge point cannot also be a shiftable cycle appliance")
-    result = {key: value for key, value in row.items() if key not in ("ere", "phase")}
+    result = {
+        key: value for key, value in row.items() if key not in ("ere", "phase", "switch_cost")
+    }
     phase = normalize_phase(row.get("phase", ""))
     if phase:
         result["phase"] = phase
+    switch_cost = _switch_cost(row)
+    if switch_cost:
+        result["switch_cost"] = switch_cost
     if row.get("ere") is not None:
         result["ere"] = ere.settings(row["ere"])
     return result

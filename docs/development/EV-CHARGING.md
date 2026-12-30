@@ -134,6 +134,8 @@ and an 11-kW three-phase car with independently configured vehicle limits.
 This is aggregate AC power modeling, not phase balancing or hardware protection.
 Off remains available. The meter cannot
 also be a shiftable cycle appliance or overlap another selected Energy consumer.
+A point may also set an optional switch cost, the contract-currency amount charged
+for each on/off transition. Zero, the default and an omitted value, disables it.
 The app selects each charger's individual forecast automatically. Missing
 component forecasts block replacement of its household contribution. They never
 cause double counting or silently remove expected load.
@@ -379,6 +381,22 @@ catalogue. Other device commands keep their original groups when billing segment
 split. Every segment checks actual active power. A short high-power pulse is
 never averaged into a below-minimum setpoint or hidden grid peak. Optimality and
 shortfall refer to these modeled controls, not arbitrary continuous-time switching.
+
+A configured switch cost adds a contract-currency penalty to the minimized
+objective for every on/off transition between adjacent UTC-quarter windows of one
+session. A window counts as charging when its planned AC power is positive, so
+power to zero is off. On/off charging and variable charging both apply. The state
+before the first window is not charged, so a session that starts charging in its
+first window pays nothing for that start, while a stop before the deadline and any
+later restart are counted. Because switching and energy are optimized together, a
+higher switch cost favours fewer, longer charging blocks at a slightly higher
+energy price. The cached independent validation rebuilds each window's charging
+state from the published per-segment power and charges the same transitions, so the
+financial totals stay independently checkable. The cost stays out of the reported
+grid cash cost, which keeps measured Savings against the without-battery reference
+unchanged. A variable charge point whose minimum active power is zero needs a
+positive command to count as charging, so enabling its switch cost applies the
+one-watt activity threshold. Zero and an omitted value keep the original plan.
 
 Live work reserves the configured primary solver budget plus 30 seconds for process overhead and another five seconds for Home Assistant handover. This gives a 155-second lead by default and a 275-second lead at the maximum budget.
 When departure is sooner, readiness is clamped to one microsecond before departure.

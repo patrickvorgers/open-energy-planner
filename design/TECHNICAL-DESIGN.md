@@ -686,11 +686,12 @@ The shared model provides the same economic component definitions in both modes.
 |---|---|---|
 | Contractual net cost | Import charges minus export income and applicable bonuses, with effective contract components | Keep distinct from battery wear and inventory valuation |
 | Wear cost | Configured fee times equivalent full cycles, including partial cycles | Default remains zero. Preserve the agreed normalization |
+| EV switching cost | Configured charge-point fee for each on/off transition between adjacent EV windows | Optional. Default zero. Kept out of the reported grid cash cost |
 | Terminal battery value | Estimated value of energy remaining beyond the horizon | Report separately. Not a cash receipt or invoice credit |
-| Cost objective | Economic cost incorporating the agreed terminal treatment | Not automatically the amount paid to the supplier |
+| Cost objective | Economic cost incorporating the agreed terminal treatment and the optional EV switching penalty | Not automatically the amount paid to the supplier |
 | Consumption objective | Gross import plus terminal stock replacement kWh first, financial cost second | Never label its primary objective as EUR |
 
-Hard constraints remain hard in both scenarios. The attachment's soft reserve/comfort penalties, peak tariffs and startup-cost examples are illustrative, not additional accepted first-release features. Reserve recovery below the minimum follows the existing explicit rule, not a penalty permitting further discharge. Optional device capabilities can lead to different permitted actions in the two policies. The reference still does not perform price-driven PV curtailment, net charging or battery export.
+Hard constraints remain hard in both scenarios. The attachment's soft reserve/comfort penalties and peak tariffs are illustrative, not additional accepted first-release features. The accepted EV switching penalty is limited to configured charge-point on/off transitions. Reserve recovery below the minimum follows the existing explicit rule, not a penalty permitting further discharge. Optional device capabilities can lead to different permitted actions in the two policies. The reference still does not perform price-driven PV curtailment, net charging or battery export.
 
 For retrospective evaluation, use actual EMS energy volumes and applicable prices, and simulate the reference under the same observed external conditions, retaining estimated available PV where required. Do not subtract forecast EMS costs from retrospective reference costs. For example, reference net cost EUR 7.80 and actual EMS net cost EUR 6.62 give a net-cost difference of EUR 1.18. A forecast EMS cost of EUR 6.35 does not change that difference to EUR 1.45. These amounts are illustrative and exclude wear/inventory adjustments. The reference remains a counterfactual simulation, so the result is a calculated comparison rather than measured proof of what would have happened.
 

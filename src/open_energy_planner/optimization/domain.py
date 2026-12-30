@@ -143,10 +143,12 @@ class Battery:
 
 @dataclass(frozen=True, slots=True)
 class Costs:
-    """Separate currency-valued grid cash flow, wear and terminal battery value.
+    """Separate currency-valued grid cash flow, wear, switching and terminal battery value.
 
     Cash cost is imports minus exports and bonuses plus wear. The minimized
-    objective subtracts terminal value and estimated ERE income from cash cost.
+    objective subtracts terminal value and estimated ERE income from cash cost
+    and adds the charge-point switching penalty. Switching cost stays out of
+    cash cost so measured savings keep their grid-cash meaning.
     """
 
     import_cost: float
@@ -157,6 +159,7 @@ class Costs:
     terminal_value: float
     objective: float
     ere_income: float = 0
+    ev_switch_cost: float = 0
 
 
 class Status(StrEnum):

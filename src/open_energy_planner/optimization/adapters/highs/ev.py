@@ -8,6 +8,7 @@ import highspy
 
 from open_energy_planner.appliances.ev.model import (
     EV_ENERGY_TOLERANCE_KWH,
+    EV_SWITCH_ACTIVITY_W,
     EVFlow,
     delivered_power,
     tail_options,
@@ -47,6 +48,9 @@ def full_power(context, work):
         stored.append(slope * band_power + intercept * choice)
     native.addConstr(sum(selected) == on)
     native.addConstr(power == sum(powers))
+    if work.switch_cost > 0:
+        # A zero command must read as off so switching avoidance cannot hide behind an idle selection.
+        native.addConstr(power >= EV_SWITCH_ACTIVITY_W * on)
     return on, power, sum(stored)
 
 
@@ -69,6 +73,27 @@ def _declare_windows(context, work, intervals):
     if tail_choices:
         native.addConstr(sum(tail_choices) <= 1)
     return controls
+
+
+def _window_activity(controls):
+    """Return each window's binary charging state, whether by a full command or one final pulse."""
+    return [
+        full_on + sum(choice for _power, _seconds, choice in tails)
+        for _window, full_on, _power, _stored, tails in controls
+    ]
+
+
+def switching_penalty(native, controls, switch_cost):
+    """Charge a monetary penalty for every on/off transition between adjacent charging windows."""
+    if switch_cost <= 0:
+        return 0
+    transitions = []
+    for previous, current in pairwise(_window_activity(controls)):
+        start, stop = native.addBinary(), native.addBinary()
+        native.addConstr(start >= current - previous)
+        native.addConstr(stop >= previous - current)
+        transitions.append(start + stop)
+    return switch_cost * sum(transitions)
 
 
 def _interval_ports(step, work, controls):
@@ -112,10 +137,12 @@ def declare(context, problem):
                 stored=(0,) * len(problem.intervals),
                 power=(0,) * len(problem.intervals),
                 on=(0,) * len(problem.intervals),
+                switch_penalty=0,
             )
             continue
         controls = _declare_windows(context, work, problem.intervals)
         binding.ports["controls"] = tuple(controls)
+        binding.ports["switch_penalty"] = switching_penalty(native, controls, work.switch_cost)
         ac_rows, stored_rows, power_rows, on_rows = [], [], [], []
         for step in problem.intervals:
             ac, stored, power, on = _interval_ports(step, work, controls)
@@ -135,6 +162,13 @@ def energy(context, problem, interval_index):
     return sum(
         context.binding("ev:" + work.session_id).ports["ac"][interval_index]
         for work in problem.ev_work
+    )
+
+
+def switch_penalty(context, problem):
+    """Sum each session's configured on/off switching penalty exactly once."""
+    return sum(
+        context.binding("ev:" + work.session_id).ports["switch_penalty"] for work in problem.ev_work
     )
 
 

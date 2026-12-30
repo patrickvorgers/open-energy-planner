@@ -64,6 +64,7 @@ PUBLIC_VALIDATION_MESSAGES = (
     "Invalid EV observation report",
     "Invalid EV physical quantity",
     "Invalid EV reading fields",
+    "Invalid EV switch cost",
     "Invalid Home Assistant entity",
     "Invalid SoC sample timestamp attribute",
     "Invalid charge-point control mode",

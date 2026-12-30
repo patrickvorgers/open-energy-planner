@@ -561,8 +561,19 @@ class _PlanValidation:
             for curve in problem.terminal_valuations
         )
         ere_income = credit_income(problem, plan.flows)
+        from open_energy_planner.appliances.ev.validation import switch_penalty as ev_switch_penalty
+
+        switch = ev_switch_penalty(problem, plan)
         costs = Costs(
-            purchase, sale, revenue, wear, cash, terminal, cash - terminal - ere_income, ere_income
+            purchase,
+            sale,
+            revenue,
+            wear,
+            cash,
+            terminal,
+            cash - terminal - ere_income + switch,
+            ere_income,
+            switch,
         )
         _validate_financial_totals(costs, plan.costs, self.close)
         return costs

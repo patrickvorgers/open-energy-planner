@@ -104,6 +104,7 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
     page.get_by_label("Control capability", exact=True).select_option("variable")
     page.get_by_label("Minimum active charging power (kW)", exact=True).fill("1.4")
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
+    page.get_by_label("Switch cost (per switch)", exact=True).fill("0.5")
     page.get_by_role("checkbox", name="Car A", exact=True).check()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     Path("results/ci").mkdir(parents=True, exist_ok=True)
@@ -118,6 +119,7 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
     assert saved[0]["energy_entity"] == "sensor.charger_energy"
     assert saved[0]["power_entity"] == "sensor.charger_power"
     assert saved[0]["connected_entity"] == "binary_sensor.charger_connected"
+    assert saved[0]["switch_cost"] == 0.5
     publish_choices(
         page,
         url,

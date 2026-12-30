@@ -351,7 +351,9 @@ that relies on that forecasted completion.
 in EUR for the selected plan, with zero when the round has no ERE proceeds.
 `cash_cost` retains supplier purchase, sale and export bonus amounts and
 battery wear. The optimized `objective` subtracts terminal inventory value
-and estimated ERE income from `cash_cost`.
+and estimated ERE income from `cash_cost` and adds the EV switching penalty.
+`independent_costs.ev_switch_cost` records that penalty in the contract
+currency, with zero when no charge point configures a switch cost.
 
 Plans with an ERE projection include `ere.periods`, an array of booking
 `start` and exclusive `end` instants and eligible session IDs in `sessions`.
@@ -1414,7 +1416,9 @@ bindings `connected_entity`, `charging_entity` and `location_entity`. Point reco
 `power_entity`, binary `connected_entity`, active `minimum_w`/`maximum_w`,
 `control` capability and allowed `vehicle_ids`. The optional `ere` object holds the
 Dutch booking `period` (`quarter` or `year`) and the net EUR-per-kWh `rate`.
-Absent settings leave ERE off. Current scheduling requires the
+An optional contract-currency `switch_cost` holds the monetary penalty per
+charge-point on/off transition. An absent or zero value leaves switching avoidance
+off and is omitted from the canonical document. Absent settings leave ERE off. Current scheduling requires the
 point's meter/power pair to match Home Assistant Energy. Retained archives may
 contain a former pair and are never rewritten to match current Energy.
 `minimum_w` is the variable-control lower bound. On/off work uses the lower
@@ -1458,7 +1462,8 @@ and technical logs are excluded. This unreleased request format has no converter
 
 Original plan JSON adds `input_snapshot.ev_revision`, `ev_evidence` and typed
 `problem.ev_work`. It freezes session/point/vehicle IDs, aware readiness/departure,
-usable capacity, measured/target SoC and physical power/control limits.
+usable capacity, measured/target SoC, physical power/control limits and the
+optional per-point `switch_cost` (omitted when zero, like an unassigned phase).
 EV evidence also freezes the SoC source entity, optional device timestamp
 attribute, original sample/report timestamps and the versioned delivered-power
 loss curve. It also retains the labelled SoC estimate, recognition decision and

@@ -135,7 +135,7 @@ def encode(value):
 
 
 def _omit_unassigned_phase_evidence(problem):
-    """Keep earlier plan evidence readable without inventing phase assignments or caps."""
+    """Keep earlier plan evidence readable without inventing phase assignments, caps or switch costs."""
     if problem["connection_phases"] is None:
         problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
@@ -143,6 +143,9 @@ def _omit_unassigned_phase_evidence(problem):
     for row in (*problem["inverters"], *problem["ev_work"]):
         if not row["phase"]:
             row.pop("phase")
+    for row in problem["ev_work"]:
+        if not row.get("switch_cost"):
+            row.pop("switch_cost", None)
 
 
 class _SnapshotRecordMixin:
