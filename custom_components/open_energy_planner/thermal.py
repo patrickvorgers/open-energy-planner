@@ -46,7 +46,7 @@ def _active_room_mode(coordinator, identity, now):
         return None
     if "buffer" in binding:
         request = buffer_command(coordinator, identity, now)
-        return request[0] if request and (request[1] > 0 or request[2] > 0) else None
+        return request[0] if request and (request[1] or request[2]) else None
     room = room_command(coordinator, identity, now)
     return "direct_heating" if room and room[0] else None
 
@@ -126,7 +126,8 @@ def buffer_command(coordinator, identity, now=None):
             return None
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        boundary = _buffer_permission_boundary(coordinator, now, mode, buffer)
+        expires = _thermal_evidence_expiry(reading, frozen, now)
+        boundary = _buffer_permission_boundary(coordinator, now, mode, buffer, expires)
         return mode, target.power_w, target.buffer_delivery_w, buffer["maximum_c"], boundary
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
@@ -153,14 +154,21 @@ def _planned_thermal_target(coordinator, identity, now):
     return next(row for row in projected.command.devices if row.device_id == identity)
 
 
-def _buffer_permission_boundary(coordinator, now, mode, buffer):
-    """Bound direct heating by the plan and water modes by the current buffer report expiry."""
-    boundary = coordinator.schedule.next_boundary(now)
-    if mode == "direct_heating":
-        return boundary
-    state = coordinator.hass.states.get(buffer["temperature_entity"])
-    expires = state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
-    return min(boundary, expires) if boundary else expires
+def _buffer_permission_boundary(coordinator, now, mode, buffer, thermostat_expiry):
+    """Bound the published deadline by the plan and all currently required evidence."""
+    boundaries = [coordinator.schedule.next_boundary(now), thermostat_expiry]
+    if mode != "direct_heating":
+        state = coordinator.hass.states.get(buffer["temperature_entity"])
+        boundaries.append(state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS))
+    return min((boundary for boundary in boundaries if boundary is not None), default=None)
+
+
+def _thermal_evidence_expiry(reading, frozen, now):
+    """Use thermostat expiry only while permission depends on continuing heat."""
+    if not reading or not _before_new_start(frozen, now):
+        return None
+    expires = timestamp(reading["observed_at"]) + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
+    return expires if now < expires < timestamp(frozen["continuation_until"]) else None
 
 
 def next_thermal_boundary(coordinator, now):
@@ -169,25 +177,24 @@ def next_thermal_boundary(coordinator, now):
     for binding in coordinator.thermal.get("climate_bindings", []):
         if "buffer" in binding:
             request = buffer_command(coordinator, binding["id"], now)
-            if request and request[0] != "direct_heating":
+            if request and request[-1] is not None:
                 expiries.append(request[-1])
-        expiry = _continuation_expiry(coordinator, binding, now)
-        if expiry is not None:
-            expiries.append(expiry)
+        transition = _continuation_refresh(coordinator, binding, now)
+        if transition is not None:
+            expiries.append(transition)
     return min(expiries, default=None)
 
 
-def _continuation_expiry(coordinator, binding, now):
-    """Schedule an early request's thermostat expiry even without a new HA state event."""
+def _continuation_refresh(coordinator, binding, now):
+    """Refresh after old evidence expires or when the ordinary start rules resume."""
     try:
         frozen = _frozen_room_binding(coordinator, coordinator.thermal, binding)
         if frozen is None or not _before_new_start(frozen, now):
             return None
         reading = read_climate(coordinator.hass, binding, now)
-        if reading and _thermostat_evidence_fresh(reading, now):
-            return timestamp(reading["observed_at"]) + timedelta(
-                seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS
-            )
+        return _thermal_evidence_expiry(reading, frozen, now) or timestamp(
+            frozen["continuation_until"]
+        )
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
 

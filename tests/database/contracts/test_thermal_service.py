@@ -316,13 +316,21 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
         (20, NOW, plan_id, NOW),
     ):
         observe(target, NOW, previous, observed_at=report, active_plan_id=reported_plan)
-        replacement = service.prepare(snapshot(), live, NOW, "Europe/Amsterdam")
+        replacement = service.prepare(
+            snapshot(), live, NOW, "Europe/Amsterdam", current_plan=previous
+        )
         (replacement_work,) = replacement.problem.thermal_work
         assert replacement_work.ready_at == expected_ready
         assert replacement_work.initially_heating is (expected_ready == NOW)
         replaced = sum(step.load_kwh for step in replacement.problem.intervals)
         assert replaced == pytest.approx(0.8 + 0.2 * (expected_ready - NOW).total_seconds() / 3600)
 
+    for current in (None, {**previous, "plan_id": str(uuid4())}, {**previous, "steps": []}):
+        scoped = service.prepare(snapshot(), live, NOW, "Europe/Amsterdam", current_plan=current)
+        (scoped_work,) = scoped.problem.thermal_work
+        assert scoped_work.ready_at == work.ready_at
+        assert not scoped_work.initially_heating
+    assert service.fresh_climate(ROOM, NOW)["active_plan_id"] == plan_id
     observe(20.2, NOW + timedelta(seconds=10))
     assert service.revision != prepared.thermal_revision
     observe(
@@ -1065,7 +1073,7 @@ def _assert_buffer_replacement(service, current, demand, incoming, prepared):
     }
     reading = {**incoming["climate"][0], "active_mode": "use_buffer", "active_plan_id": plan_id}
     service.receive({**incoming, "climate": [reading]}, NOW, previous)
-    replacement = service.prepare(current, demand, NOW, "Europe/Amsterdam")
+    replacement = service.prepare(current, demand, NOW, "Europe/Amsterdam", current_plan=previous)
     (work,) = replacement.problem.thermal_work
     assert work.ready_at == NOW
     assert work.continuation_mode == "use_buffer"

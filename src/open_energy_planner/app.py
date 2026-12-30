@@ -1299,6 +1299,8 @@ def _restore_app_live_inputs(
     publish_plan_status,
 ):
     """Restore live configuration while leaving command authority suspended until fresh reports."""
+    from .home_assistant.plan_api import command_mode
+
     if source != "home_assistant":
         return None
     # Recovery always needs fresh reports. Retained plans are history, not commands.
@@ -1316,6 +1318,7 @@ def _restore_app_live_inputs(
             ev=ev,
             demand=demand,
             context=get_appliance_context(),
+            current_plan=command_mode(repository, live)[2],
         )
     )
     _restore_live_configuration(live, installation, repository)
@@ -1332,6 +1335,7 @@ class _LiveAppliancePreparation:
     ev: object
     demand: object
     context: object
+    current_plan: dict | None = None
 
 
 def _prepare_live_appliances(preparation):
@@ -1342,6 +1346,7 @@ def _prepare_live_appliances(preparation):
         preparation.demand,
         preparation.now,
         (catalogue or {}).get("timezone", "UTC"),
+        current_plan=preparation.current_plan,
     )
     if not prepared.problem.ev_work or not contract or contract.currency != "EUR":
         return prepared

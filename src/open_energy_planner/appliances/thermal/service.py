@@ -558,7 +558,7 @@ class ThermalService:
             return now, mode
         return ready, None
 
-    def room_candidates(self, problem, demand, now, ready):
+    def room_candidates(self, problem, demand, now, ready, current_plan):
         """Admit a single identified heater per room, with an exclusive physical meter."""
         if (
             not isinstance(problem, InstallationProblem)
@@ -577,11 +577,20 @@ class ThermalService:
                 continue
             if forecast is None:
                 forecast = RoomForecast(outdoor, refine(problem, ready).intervals, now, ready)
-            application, reading, model, _meter = candidate
+            application, reading, model, meter = candidate
+            reading = self._current_room_evidence(application["id"], reading, current_plan, now)
             room_ready, _mode = self._room_dispatch(reading, now, ready)
             if room_work(application, reading, model, replace(forecast, ready=room_ready)):
-                candidates.append(candidate)
+                candidates.append((application, reading, model, meter))
         return tuple(candidates), outdoor
+
+    def _current_room_evidence(self, identity, reading, plan, now):
+        """Recheck the active room grant at preparation without mutating the capture."""
+        if not reading.get("active_mode"):
+            return reading
+        checked = dict(reading)
+        self._retain_confirmed_room_modes({identity: checked}, plan, now)
+        return checked
 
     @staticmethod
     def _exclusive_heating_source(application, exclusive_meters):
@@ -681,11 +690,11 @@ class ThermalService:
             return None
         return cached
 
-    def prepare(self, snapshot, demand, now, timezone):
+    def prepare(self, snapshot, demand, now, timezone, *, current_plan=None):
         """Replace controlled baselines once, then attach refined heat and frozen provenance."""
         rows = self.eligible(now)
         ready = dispatch_ready(now, snapshot.additional_solver_time_s)
-        rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready)
+        rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready, current_plan)
         if snapshot.island_mode:
             rows, rooms = _permitted_island_thermal_work(snapshot, rows, rooms)
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}

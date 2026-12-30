@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.open_energy_planner.ev_controls import EVTarget
 from custom_components.open_energy_planner.protocol import validate_thermal_context
 from custom_components.open_energy_planner.thermal import (
+    buffer_command,
     capture,
     command,
     next_thermal_boundary,
@@ -1374,6 +1375,8 @@ def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
                 mode = "use_buffer" if buffered else "direct_heating"
                 assert reported["active_mode"] == mode
                 assert reported["active_plan_id"] == original["plan_id"]
+                if buffered:
+                    _assert_idle_buffer_capture(data, fixture.target, captured_at)
 
                 replacement = deepcopy(original)
                 replacement["plan_id"] = "replacement"
@@ -1390,6 +1393,14 @@ def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
             await hass.async_stop()
 
     asyncio.run(verify())
+
+
+def _assert_idle_buffer_capture(data, target, captured_at):
+    """Report the thermostat for an idle command with no delivery field."""
+    target.buffer_mode, target.buffer_delivery_w = "direct_heating", None
+    (reported,) = capture(data, data.thermal, captured_at)["climate"]
+    assert "active_mode" not in reported and "active_plan_id" not in reported
+    target.buffer_mode, target.buffer_delivery_w = "use_buffer", 1250
 
 
 def _assert_continuation_withdrawal(hass, data, frozen, captured_at, result, expected):
@@ -1411,6 +1422,8 @@ def _assert_continuation_withdrawal(hass, data, frozen, captured_at, result, exp
     assert result() == expected
     expiry = captured_at + timedelta(minutes=1)
     assert next_thermal_boundary(data, captured_at) == expiry
+    if "buffer" in frozen:
+        assert buffer_command(data, frozen["id"], captured_at)[-1] == expiry
     with patch(
         "custom_components.open_energy_planner.thermal.dt_util.utcnow",
         return_value=expiry,
