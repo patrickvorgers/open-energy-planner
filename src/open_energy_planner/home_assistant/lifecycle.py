@@ -36,22 +36,22 @@ class HomeAssistantLifecycle:
             state = body.get("state") if isinstance(body, dict) else None
             if not isinstance(state, str) or state not in (*SHUTDOWN_TITLES, "started"):
                 raise web.HTTPBadRequest(text="Invalid Home Assistant lifecycle hint")
-            now = self._clock()
             if state == "started":
-                recent_shutdown = (
-                    self._shutdown is not None and now < self._shutdown[1] + HINT_LIFETIME
-                )
-                if (
-                    body.get("core_started") is True or recent_shutdown
-                ) and not self.sensor_grace_active():
-                    self._sensor_grace_until = now + SENSOR_STARTUP_GRACE
-                self._shutdown = None
+                self._started(core_started=body.get("core_started") is True)
             else:
-                self._shutdown = state, now
+                self._shutdown = state, self._clock()
                 self._sensor_grace_until = None
             return web.json_response({"accepted": True})
 
         app.router.add_post("/v1/ha/lifecycle", update)
+
+    def _started(self, *, core_started):
+        """Recognize a Core event or a recently observed shutdown and startup pair."""
+        now = self._clock()
+        recent_shutdown = self._shutdown is not None and now < self._shutdown[1] + HINT_LIFETIME
+        if (core_started or recent_shutdown) and not self.sensor_grace_active():
+            self._sensor_grace_until = now + SENSOR_STARTUP_GRACE
+        self._shutdown = None
 
     def sensor_grace_active(self):
         """Defer new sensor outages while Core integrations restore their readings."""
