@@ -126,8 +126,12 @@ def buffer_command(coordinator, identity, now=None):
             return None
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        expires = _thermal_evidence_expiry(reading, frozen, now)
-        boundary = _buffer_permission_boundary(coordinator, now, mode, buffer, expires)
+        boundaries = (
+            coordinator.schedule.next_boundary(now),
+            _thermal_evidence_expiry(reading, frozen, now),
+            _buffer_water_expiry(coordinator.hass, mode, buffer),
+        )
+        boundary = min(filter(None, boundaries), default=None)
         return mode, target.power_w, target.buffer_delivery_w, buffer["maximum_c"], boundary
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
@@ -154,13 +158,12 @@ def _planned_thermal_target(coordinator, identity, now):
     return next(row for row in projected.command.devices if row.device_id == identity)
 
 
-def _buffer_permission_boundary(coordinator, now, mode, buffer, thermostat_expiry):
-    """Bound the published deadline by the plan and all currently required evidence."""
-    boundaries = [coordinator.schedule.next_boundary(now), thermostat_expiry]
-    if mode != "direct_heating":
-        state = coordinator.hass.states.get(buffer["temperature_entity"])
-        boundaries.append(state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS))
-    return min((boundary for boundary in boundaries if boundary is not None), default=None)
+def _buffer_water_expiry(hass, mode, buffer):
+    """Require a fresh water report while the buffer supplies or receives heat."""
+    if mode == "direct_heating":
+        return None
+    state = hass.states.get(buffer["temperature_entity"])
+    return state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
 
 
 def _thermal_evidence_expiry(reading, frozen, now):
