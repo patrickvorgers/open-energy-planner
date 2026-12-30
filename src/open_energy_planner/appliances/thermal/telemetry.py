@@ -67,16 +67,6 @@ def _validate_climate_observation(row, captured):
 def _admit_buffer_observation(row, configuration):
     """Validate measurements only from enabled and explicitly configured buffer inputs."""
     buffer = configuration.get("buffer", {})
-    mode = row.get("active_mode")
-    plan_id = row.get("active_plan_id")
-    if ("active_mode" in row or "active_plan_id" in row) and (
-        mode not in tuple(BufferMode)
-        or (mode != BufferMode.DIRECT and buffer.get("enabled") is not True)
-        or row.get("heat_mode") is not True
-        or not isinstance(plan_id, str)
-        or not 1 <= len(plan_id) <= 128
-    ):
-        raise ValueError("Invalid thermal continuation evidence")
     if "buffer_temperature_c" in row:
         if buffer.get("enabled") is not True:
             raise ValueError("Invalid thermal reading identity")
@@ -86,6 +76,18 @@ def _admit_buffer_observation(row, configuration):
             if buffer.get("enabled") is not True or not buffer.get(f"{field}_entity"):
                 raise ValueError("Invalid thermal reading identity")
             number(row[field], *BUFFER_COP_BOUNDS)
+
+
+def _validate_continuation_evidence(row, buffer_enabled):
+    """Require an accepted-plan reference and an active mode for the configured heating source."""
+    if "active_mode" not in row and "active_plan_id" not in row:
+        return
+    plan_id = row.get("active_plan_id")
+    if row["heat_mode"] is not True or not isinstance(plan_id, str):
+        raise ValueError("Invalid thermal continuation evidence")
+    allowed_modes = tuple(BufferMode) if buffer_enabled else (BufferMode.DIRECT,)
+    if not 1 <= len(plan_id) <= 128 or row.get("active_mode") not in allowed_modes:
+        raise ValueError("Invalid thermal continuation evidence")
 
 
 def admit_climate(applications, rows, captured):
@@ -98,7 +100,9 @@ def admit_climate(applications, rows, captured):
         if not _valid_climate_shape(row) or not _matches_climate_binding(row, allowed, admitted):
             raise ValueError("Invalid thermal reading identity")
         _validate_climate_observation(row, captured)
-        _admit_buffer_observation(row, allowed[row["id"]])
+        configuration = allowed[row["id"]]
+        _validate_continuation_evidence(row, configuration.get("buffer", {}).get("enabled") is True)
+        _admit_buffer_observation(row, configuration)
         admitted[row["id"]] = {**row, "captured_at": captured.isoformat()}
     return admitted
 

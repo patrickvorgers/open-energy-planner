@@ -643,13 +643,17 @@ def _validate_thermal_dispatch(start, command, row, buffer_mode):
         return
     if start < timestamp(row["ready_at"]):
         raise ValueError("Space heating command precedes its dispatch boundary")
-    until = row.get("continuation_until")
-    if (
-        until
-        and start < timestamp(until)
-        and (buffer_mode or "direct_heating") != row["continuation_mode"]
-    ):
+    mode = buffer_mode or "direct_heating"
+    if _changes_opening_mode(row, start, mode):
         raise ValueError("Space heating command changes mode before its dispatch boundary")
+
+
+def _changes_opening_mode(row, start, mode):
+    """Allow only the previously active mode before ordinary dispatch."""
+    until = row.get("continuation_until")
+    if until is None or start >= timestamp(until):
+        return False
+    return mode != row["continuation_mode"]
 
 
 def _validate_thermal_command(start, command, row):
@@ -770,14 +774,16 @@ def validate_space_heating_context(row, by_id, seen):
 
 def _validate_space_heating_continuation(row, ready):
     """Require a bounded opening mode from the same configured heat source."""
-    mode = row.get("continuation_mode")
-    if (
-        mode not in ("direct_heating", "charge_buffer", "use_buffer")
-        or (mode != "direct_heating" and "buffer" not in row)
-        or "continuation_until" not in row
-        or timestamp(row["continuation_until"]) <= ready
-    ):
+    modes = (
+        ("direct_heating", "charge_buffer", "use_buffer")
+        if "buffer" in row
+        else ("direct_heating",)
+    )
+    until = row.get("continuation_until")
+    if row.get("continuation_mode") not in modes or until is None:
         raise ValueError("Invalid thermal continuation context")
+    if timestamp(until) <= ready:
+        raise ValueError("Invalid thermal continuation boundary")
 
 
 BUFFER_COP_BOUNDS = (1, 8)

@@ -772,7 +772,12 @@ class ThermalService:
                     ),
                 )
             if mode:
-                work = replace(work, continuation_mode=mode, continuation_until=window.ready)
+                work = replace(
+                    work,
+                    initially_heating=True,
+                    continuation_mode=mode,
+                    continuation_until=window.ready,
+                )
             works.append(work)
             evidence.append(
                 {

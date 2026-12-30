@@ -29,17 +29,26 @@ def _quarter(native, work, controls, start):
         return _Quarter(0, 0, 0, 0)
     key = int(start.timestamp()) // (FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE)
     if key not in controls:
-        direct, charge, use = (native.addBinary() for _ in range(3))
-        delivery = native.addVariable(lb=0, ub=work.buffer.delivery_w)
-        native.addConstr(direct + charge + use <= 1)
-        native.addConstr(delivery <= work.buffer.delivery_w * use)
-        native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
-        if work.continuation_until is not None and start < work.continuation_until:
-            for mode, control in zip(BufferMode, (direct, charge, use), strict=True):
-                if mode != work.continuation_mode:
-                    native.addConstr(control == 0)
-        controls[key] = _Quarter(direct, charge, use, delivery)
+        controls[key] = _new_quarter(native, work, start)
     return controls[key]
+
+
+def _new_quarter(native, work, start):
+    """Declare one control group and constrain early actuation to the accepted mode."""
+    direct, charge, use = (native.addBinary() for _ in BufferMode)
+    delivery = native.addVariable(lb=0, ub=work.buffer.delivery_w)
+    native.addConstr(direct + charge + use <= 1)
+    native.addConstr(delivery <= work.buffer.delivery_w * use)
+    native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
+    allowed = work.continuation_mode
+    if work.continuation_until is not None and start < work.continuation_until:
+        other_controls = (
+            control
+            for mode, control in zip(BufferMode, (direct, charge, use), strict=True)
+            if mode != allowed
+        )
+        native.addConstr(sum(other_controls) == 0)
+    return _Quarter(direct, charge, use, delivery)
 
 
 @dataclass(frozen=True)

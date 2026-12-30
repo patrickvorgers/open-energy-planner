@@ -122,8 +122,7 @@ def buffer_command(coordinator, identity, now=None):
             return None
         target = _planned_thermal_target(coordinator, identity, now)
         mode = target.buffer_mode
-        active = target.power_w or target.buffer_delivery_w
-        if active and _before_new_start(frozen, now) and mode != frozen["continuation_mode"]:
+        if _changes_active_buffer_mode(target, frozen, now):
             return None
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
@@ -131,6 +130,13 @@ def buffer_command(coordinator, identity, now=None):
         return mode, target.power_w, target.buffer_delivery_w, buffer["maximum_c"], boundary
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _changes_active_buffer_mode(target, frozen, now):
+    """Keep the original hydraulic mode while bypassing the fresh-start boundary."""
+    if not _before_new_start(frozen, now) or target.buffer_mode == frozen["continuation_mode"]:
+        return False
+    return bool(target.power_w or target.buffer_delivery_w)
 
 
 def _current_buffer_binding(coordinator, identity):

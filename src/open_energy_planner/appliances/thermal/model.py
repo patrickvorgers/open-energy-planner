@@ -163,15 +163,13 @@ class ThermalWork:
         mode = self.continuation_mode
         if until is None and mode is None:
             return
-        if (
-            not isinstance(until, datetime)
-            or until.utcoffset() is None
-            or until <= self.ready_at
-            or not self.initially_heating
-            or mode not in tuple(BufferMode)
-            or (self.buffer is None and mode != BufferMode.DIRECT)
-        ):
-            raise ValueError("Invalid thermal continuation")
+        if not isinstance(until, datetime) or until.utcoffset() is None:
+            raise ValueError("Thermal continuation needs an aware end")
+        if until <= self.ready_at or not self.initially_heating:
+            raise ValueError("Thermal continuation needs an active opening interval")
+        allowed_modes = tuple(BufferMode) if self.buffer is not None else (BufferMode.DIRECT,)
+        if mode not in allowed_modes:
+            raise ValueError("Invalid thermal continuation mode")
 
     def _validate_state_admission(self):
         """Admit an optional aware state at or before the dispatch boundary."""
