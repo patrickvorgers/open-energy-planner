@@ -16,6 +16,7 @@ from open_energy_planner.demand.calculation.model import (
     ForecastModel,
     digest,
 )
+from open_energy_planner.storage.document_reference import quality_candidate_references
 from open_energy_planner.weather.model import TemperatureHour
 
 from .evaluation import DecisionComparison, compare, evaluation_cutoffs
@@ -337,16 +338,14 @@ def _archive_quality_candidates(documents, forecast, alternatives, separated):
     baseline, candidate = alternatives
     path = "quality-candidates-" + forecast.version + ".json"
     if not documents.exists(path):
-        documents.write(
-            path,
-            {
-                "forecasts": [
-                    {"version": alternative.version, "model": alternative.model}
-                    for alternative in (baseline, candidate)
-                    if alternative is not None and not (alternative is candidate and separated)
-                ]
-            },
-        )
+        body = {
+            "forecasts": [
+                {"version": alternative.version, "model": alternative.model}
+                for alternative in (baseline, candidate)
+                if alternative is not None and not (alternative is candidate and separated)
+            ]
+        }
+        documents.write(path, body, references=quality_candidate_references("demand", body))
 
 
 def _consumer_feature_family(consumer_version, consumer_result):

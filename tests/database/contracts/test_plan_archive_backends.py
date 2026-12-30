@@ -26,6 +26,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
 )
+from open_energy_planner.storage.document_reference import versioned_document
 from tests.database.support.backends import BACKENDS
 from tests.database.support.plan_identity import plan_key
 from tests.database.support.query_evidence import executed_sql
@@ -205,13 +206,22 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import digest
 
     repository, engine, _root = archive
-    references = {f"reference_{index}": f"{index:064x}" for index in range(reference_count)}
-    first = {**plan(), **references}
-    second = {**plan("plan-b", minute="15"), **references, "reference_0": "f" * 64}
-    owner = digest(references["reference_0"])
+    demand = [{"forecast_version": f"{index:064x}"} for index in range(1, reference_count)]
+    solar_original = [{"forecast_version": "0" * 64}]
+    solar_changed = [{"forecast_version": "f" * 64}]
+    first = {**plan(), "demand_evidence": demand, "solar_evidence": solar_original}
+    second = {
+        **plan("plan-b", minute="15"),
+        "demand_evidence": demand,
+        "solar_evidence": solar_changed,
+    }
+    owner = digest(solar_original)
     stale = "a" * 64
     document_namespace = "savings-bonus-counters"
-    SqlDocuments(engine, document_namespace).write(owner, stale)
+    declared = versioned_document("solar", "forecast", stale)
+    SqlDocuments(engine, document_namespace).write(
+        owner, {"checksum": stale}, references=(declared,)
+    )
 
     statements = []
 
@@ -247,9 +257,18 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
                 )
             ).all()
         )
-    expected_links = {("value", "", digest(ref), ref) for ref in references.values()}
-    expected_links.add(("value", "", digest("f" * 64), "f" * 64))
-    expected_links.add(("document", document_namespace, owner, stale))
+    expected_links = {
+        ("value", "", digest(rows), target.index_key())
+        for namespace, rows in (
+            ("demand", demand),
+            ("solar", solar_original),
+            ("solar", solar_changed),
+        )
+        for target in (
+            versioned_document(namespace, "forecast", row["forecast_version"]) for row in rows
+        )
+    }
+    expected_links.add(("document", document_namespace, owner, declared.index_key()))
     assert {
         (kind, ns, name or digest, target) for kind, ns, name, digest, target in links
     } == expected_links
@@ -309,7 +328,7 @@ def test_plan_projection_omits_unselected_payloads_and_rechecks_selected_content
 
     repository, engine, _root = archive
     original = plan()
-    original["solar_evidence"] = {"training": list(range(100))}
+    original["solar_evidence"] = [{"forecast_version": "a" * 64, "training": list(range(100))}]
     repository.state["plan"] = original
     repository.save()
     options = {

@@ -30,13 +30,10 @@ def fixed_dispatch(power_w, routes, *, grid_connected):
     )
 
 
-def grid_dispatch(battery, *, signed_cap_w=None):
-    """Publish directional ceilings, using negative mapped watts for charging."""
+def grid_dispatch(battery):
+    """Publish independent terminal ceilings for local correction in either direction."""
     charge_w = floor(battery.charge_limit_w)
     discharge_w = floor(battery.discharge_limit_w)
-    if signed_cap_w is not None:
-        charge_w = min(charge_w, max(0, -signed_cap_w))
-        discharge_w = min(discharge_w, max(0, signed_cap_w))
     return _dispatch(
         "dynamic_power",
         "follow_grid_target",

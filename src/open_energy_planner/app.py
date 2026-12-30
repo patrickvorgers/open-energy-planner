@@ -883,6 +883,8 @@ async def _publish_candidate(
             if notice is not None:
                 repository.state["monthly_peak_notice"] = notice
             await save_state()
+            if live is not None:
+                live.command_offer_withheld = False
             if cancellation is not None:
                 raise cancellation
         except Exception:
@@ -1297,6 +1299,8 @@ def _restore_app_live_inputs(
     publish_plan_status,
 ):
     """Restore live configuration while leaving command authority suspended until fresh reports."""
+    from .home_assistant.plan_api import command_mode
+
     if source != "home_assistant":
         return None
     # Recovery always needs fresh reports. Retained plans are history, not commands.
@@ -1314,6 +1318,7 @@ def _restore_app_live_inputs(
             ev=ev,
             demand=demand,
             context=get_appliance_context(),
+            current_plan=command_mode(repository, live)[2],
         )
     )
     _restore_live_configuration(live, installation, repository)
@@ -1330,6 +1335,7 @@ class _LiveAppliancePreparation:
     ev: object
     demand: object
     context: object
+    current_plan: dict | None = None
 
 
 def _prepare_live_appliances(preparation):
@@ -1340,6 +1346,7 @@ def _prepare_live_appliances(preparation):
         preparation.demand,
         preparation.now,
         (catalogue or {}).get("timezone", "UTC"),
+        current_plan=preparation.current_plan,
     )
     if not prepared.problem.ev_work or not contract or contract.currency != "EUR":
         return prepared
@@ -1657,7 +1664,7 @@ def create_app(
     savings_mutation_lock = asyncio.Lock()
     planner = None
     live = None
-    from .home_assistant.plan_api import command_mode
+    from .home_assistant.plan_api import command_mode, retain_local_commands
     from .home_assistant.plan_status_watch import PlanStatusWatch
 
     plan_watch = PlanStatusWatch()
@@ -1672,6 +1679,7 @@ def create_app(
                 revision,
                 bool(live and live.configuration),
                 plan["plan_id"] if plan else None,
+                retain_local_commands(state, revision, plan),
                 None if plan else (planner.status, planner.reason),
             )
         )

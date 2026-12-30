@@ -19,6 +19,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     PRICE_VERSIONS,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+    SCHEMA_CONVERSION,
     SCHEMA_PROGRESS,
     SchemaPhase,
 )
@@ -46,6 +47,7 @@ BLOCKS = [(18, b"[0]"), (27, b'["' + b"x" * 2048 + b'"]')]
 DOCUMENT = {"name": "café " * 2048}
 TIMES = ("2026-10-25T02:45:00+02:00", "2026-10-25T02:45:00+01:00")
 VERSIONS = ("a" * 64, "version-" + "é" * 11 + "x")
+APPLIANCE = {"devices": {"sensor.washer": {"shiftable": False}}, "tasks": {}}
 PLAN = {"plan_id": "original-plan", "generated_at": TIMES[0], "input_snapshot": {"mode": "legacy"}}
 
 
@@ -71,6 +73,14 @@ def _seed(connection):
         namespace="demand",
         name="original.json",
         payload=_legacy_document(),
+    )
+    _insert(
+        connection,
+        "documents",
+        id=2,
+        namespace="planning",
+        name="appliance-state.json",
+        payload=canonical(APPLIANCE),
     )
     for identifier, original in BLOCKS:
         payload = original if identifier == 18 else gzip.compress(original)
@@ -172,8 +182,33 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
             assert read_schema_version(connection) == (2 if switched else 1)
             if not switched:
                 legacy_documents = LEGACY.tables["oep_documents"]
-                assert connection.scalar(select(legacy_documents.c.payload)) == _legacy_document()
+                assert (
+                    connection.scalar(
+                        select(legacy_documents.c.payload).where(legacy_documents.c.id == 1)
+                    )
+                    == _legacy_document()
+                )
 
+    steps = set()
+
+    def record_step(*_):
+        """Capture the ordered steps announced by the real upgrade."""
+        if conversion := SCHEMA_CONVERSION.get():
+            steps.add((conversion.step, conversion.total))
+
+    token = SCHEMA_PROGRESS.set(record_step)
+    try:
+        with closing(SqlPlanRepository(root, engine=engine)):
+            pass
+    finally:
+        SCHEMA_PROGRESS.reset(token)
+    already_switched = interrupt == SchemaPhase.INDEXING and engine.dialect.name in {
+        "mariadb",
+        "mysql",
+    }
+    assert steps == (
+        {(1, 3), (2, 3), (3, 3)} if already_switched else {(1, 4), (2, 4), (3, 4), (4, 4)}
+    )
     for _ in range(2):
         with closing(SqlPlanRepository(root, engine=engine)) as repository:
             assert repository.get_plan(PLAN["plan_id"]) == PLAN
@@ -181,6 +216,7 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
                 "plan_id": PLAN["plan_id"]
             }
             assert SqlDocuments(engine, "demand").read("original.json") == DOCUMENT
+            assert SqlDocuments(engine, "planning").read("appliance-state.json") == APPLIANCE
 
         with engine.connect() as connection:
             assert read_schema_version(connection) == SCHEMA_VERSION
@@ -218,7 +254,7 @@ def test_sqlite_storage_release_resumes_after_interruption(tmp_path, monkeypatch
             _insert(
                 connection,
                 "documents",
-                id=2,
+                id=3,
                 namespace="demand",
                 name="large.json",
                 payload=canonical("a" * 800_000),

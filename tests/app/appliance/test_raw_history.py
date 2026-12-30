@@ -204,11 +204,11 @@ def test_failed_raw_commit_rolls_back_originals_model_and_cache_then_retries(ser
         service.documents.write,
     )
 
-    def fail(name, value):
+    def fail(name, value, **kwargs):
         """Reject the final model pointer within the existing atomic archive transaction."""
         if name == "appliance-state.json":
             raise OSError("Synthetic raw archive outage")
-        write(name, value)
+        write(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail)
     with pytest.raises(OSError):

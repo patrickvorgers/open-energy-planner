@@ -15,6 +15,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENTS,
     PLANS,
 )
+from open_energy_planner.storage.document_reference import versioned_document, versioned_references
 from tests.database.support.backends import BACKENDS
 from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.document_retention import seed_orphan_plan_values
@@ -107,7 +108,11 @@ def seed_sqlite_expiry_page(engine, solar, old, young, protected):
     for index in range(256):
         identity = f"{index:064x}"
         solar.write(f"forecast-{identity}.json", {"version": identity})
-    solar.write("quality-day-frozen.json", {"references": protected})
+    solar.write(
+        "quality-day-frozen.json",
+        {},
+        references=versioned_references("solar", "forecast", protected),
+    )
     with engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.update()
@@ -341,7 +346,7 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
 def test_collecting_a_full_leaf_page_releases_links_in_one_statement(settlement):
     """Garbage collection releases every owner in a page without per-leaf deletes."""
     _runtime, _store, maintenance, engine, _plans = settlement
-    seed_orphan_plan_values(engine, 128, {"reference": "a" * 64})
+    seed_orphan_plan_values(engine, 128, (versioned_document("solar", "forecast", "a" * 64),))
 
     deletes = []
 

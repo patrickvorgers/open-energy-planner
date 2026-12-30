@@ -1,6 +1,5 @@
 """Index conservative immutable-document references beside their owning database writes."""
 
-import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,7 +31,10 @@ EXPIRING_KINDS = (
     "historical-assessment",
     "model-parameters",
     "daily-models",
+    "appliance-device-version",
+    "appliance-task-version",
 )
+APPLIANCE_VERSION_KINDS = frozenset({"appliance-device-version", "appliance-task-version"})
 EXPIRING_NAMESPACES = frozenset({"solar", "demand"})
 
 
@@ -43,32 +45,19 @@ def utc_stamp(instant):
     return instant.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-def reference_hashes(value):
-    """Conservatively protect SHA-256 references in JSON strings, including mapping keys.
-
-    The index intentionally admits unrelated hash-shaped strings. False positives
-    retain extra evidence instead of permitting an unsafe deletion. Following
-    every live owner's links also protects transitive dependencies without
-    repeatedly reconstructing large retained forecast documents.
-    """
-    references, pending = set(), [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, str):
-            references.update(REFERENCE_PATTERN.findall(item))
-        elif isinstance(item, dict):
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif isinstance(item, (list, tuple)):
-            pending.extend(item)
-    return references
+def reference_keys(references):
+    """Deduplicate explicit document addresses independently of JSON content."""
+    return {reference.index_key() for reference in references}
 
 
 def archive_family(namespace, name):
     """Recognize only explicitly admitted hash-addressed forecast and diagnostic families."""
-    if namespace not in EXPIRING_NAMESPACES or not name.endswith(".json"):
+    if not name.endswith(".json"):
         return None, None
     kind, _separator, identity = name.removesuffix(".json").rpartition("-")
+    namespaces = {"planning"} if kind in APPLIANCE_VERSION_KINDS else EXPIRING_NAMESPACES
+    if namespace not in namespaces:
+        return None, None
     if kind not in EXPIRING_KINDS or not REFERENCE_PATTERN.fullmatch(identity):
         return None, None
     return kind, identity
@@ -192,6 +181,7 @@ class DocumentIndexRequest:
     namespace: str
     name: str
     value: object
+    references: tuple = ()
     now: object = None
     document_id: int | None = None
     metadata_exists: bool | None = None
@@ -240,17 +230,22 @@ def index_document(connection, request):
     _replace_links(
         connection,
         DOCUMENT_LINK_OWNERS.c.document_id,
-        {document_id: reference_hashes(request.value)},
+        {document_id: reference_keys(request.references)},
     )
 
 
-def index_plan_values(connection, values):
+def index_plan_values(connection, values, *, extend=False):
     """Replace links in bounded owner batches inside the plan publication transaction."""
     for owners in batched(values, VALUE_REFERENCE_BATCH_ROWS):
+        expected = {value_id: reference_keys(references) for value_id, references in owners}
+        if extend:
+            previous = _owner_index(connection, DOCUMENT_LINK_OWNERS.c.value_id, expected)
+            for value_id, (_, stored) in previous.items():
+                expected[value_id].update(stored)
         _replace_links(
             connection,
             DOCUMENT_LINK_OWNERS.c.value_id,
-            {value_id: reference_hashes(json.loads(payload)) for value_id, payload in owners},
+            expected,
         )
 
 

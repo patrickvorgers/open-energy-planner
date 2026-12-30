@@ -596,7 +596,13 @@ def test_revised_replay_policy_preserves_separate_upgrade_and_rollback_evidence(
         store = SelectionStore(documents)
         assert store.issue is None
         assert store.state["families"] == {}
-        new_capture = {"policy": "financial-shadow-v2", "original_plan_id": "next"}
+        new_capture = {
+            "policy": "financial-shadow-v2",
+            "original_plan_id": "next",
+            "kind": "demand",
+            "baseline": {"forecast_version": "a" * 64},
+            "candidate": {"forecast_version": "b" * 64},
+        }
         new_family = {"windows": [], "pending": version(new_capture)}
         store.commit("household", new_family, capture=new_capture)
 
@@ -619,7 +625,12 @@ def test_corrupt_model_evidence_cannot_restore_a_learned_preference(tmp_path):
     try:
         documents = SqlDocuments(repository.engine, "planning")
         store = SelectionStore(documents)
-        capture = {"original_plan_id": "retained"}
+        capture = {
+            "original_plan_id": "retained",
+            "kind": "solar",
+            "baseline": {"forecast_version": "a" * 64},
+            "candidate": {"forecast_version": "b" * 64},
+        }
         reference = version(capture)
         store.commit("family", {"windows": [], "pending": reference}, capture=capture)
         documents.write(f"model-capture-{reference}.json", {"original_plan_id": "corrupt"})

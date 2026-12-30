@@ -355,6 +355,21 @@ def _read_manifest(payload):
         raise ValueError("Stored forecast blocks are invalid or missing") from None
 
 
+def dependency_manifest(payload):
+    """Read the fields used for archive document links without loading forecast rows."""
+    if not payload.startswith(FORECAST_PAYLOAD_PREFIX):
+        return json.loads(payload)
+    manifest, series, _ = _read_manifest(payload)
+    for path, _ in series:
+        if (
+            tuple(path) != ("run_references",)
+            and not _selection_path(path)
+            and (not path or path[-1] not in SERIES_FIELDS)
+        ):
+            raise ValueError("Unsupported forecast block path during document link conversion")
+    return manifest
+
+
 def _load_blocks(connection, block_ids):
     """Fetch each block once per page, bounding SQL parameters across all supported engines."""
     table = FORECAST_BLOCKS

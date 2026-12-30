@@ -35,6 +35,10 @@ from open_energy_planner.solar.learning import (
     unrestricted_interval,
 )
 from open_energy_planner.solar.model_policy import MIN_ABSOLUTE_GAIN_KWH, MIN_RELATIVE_GAIN
+from open_energy_planner.storage.document_reference import (
+    versioned_document,
+    versioned_references,
+)
 from open_energy_planner.weather.run import (
     FORECAST_WEATHER_MODEL,
     FORECAST_WEATHER_POLICY,
@@ -712,6 +716,17 @@ def assess_forecasts(
     body = document(report)
     reference = version(body)
     with store.transaction():
-        store.archive("historical-assessment", reference, body)
-        store.documents.write(pointer, reference)
+        store.archive(
+            "historical-assessment",
+            reference,
+            body,
+            references=versioned_references(
+                "solar", "historical-fit", (window.training_reference for window in windows)
+            ),
+        )
+        store.documents.write(
+            pointer,
+            reference,
+            references=(versioned_document("solar", "historical-assessment", reference),),
+        )
     return report

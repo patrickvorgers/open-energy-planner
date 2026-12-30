@@ -8,6 +8,10 @@ from re import fullmatch
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.storage.document_reference import (
+    solar_training_references,
+    solar_training_report_references,
+)
 from open_energy_planner.weather.run import FORECAST_WEATHER_POLICY
 
 from .boosting import (
@@ -266,7 +270,7 @@ class DailySolarTraining:
         token["inputs"] = self._completed_input_version(evidence, boundary)
         if self._same_training_inputs(pointer, previous, token):
             if pointer["day"] != day:
-                self.store.documents.write(token["name"], {**pointer, "day": day})
+                self._write_pointer(token["name"], {**pointer, "day": day})
             return self.usable(pointer, previous), token
         return None, token
 
@@ -274,6 +278,10 @@ class DailySolarTraining:
         """Reuse the last same-binding fit while full Recorder inputs are unavailable."""
         previous, token, _ = self._training_checkpoint(context)
         return self.usable(token["previous"], previous) if previous is not None else None
+
+    def _write_pointer(self, name, pointer):
+        """Point to the latest report and the usable report without indexing other fields."""
+        self.store.documents.write(name, pointer, references=solar_training_references(pointer))
 
     def _training_checkpoint(self, context):
         """Read and validate the admitted model independently of current meter rows."""
@@ -386,8 +394,13 @@ class DailySolarTraining:
             else None,
         }
         with self.store.transaction():
-            self.store.archive("ml-training", reference, record)
-            self.store.documents.write(token["name"], pointer)
+            self.store.archive(
+                "ml-training",
+                reference,
+                record,
+                references=solar_training_report_references(record),
+            )
+            self._write_pointer(token["name"], pointer)
         result = replace(result, archive_reference=reference)
         if len(self.results) >= MAX_CACHED_TRAINING_RESULTS:
             self.results.pop(next(iter(self.results)))

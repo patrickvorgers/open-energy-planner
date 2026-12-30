@@ -273,11 +273,11 @@ def test_explicit_model_write_failure_rolls_back_archive_cache_and_keeps_frozen_
     before = deepcopy(service.state)
     original = service.documents.write
 
-    def fail(name, value):
+    def fail(name, value, **kwargs):
         """Reject the state pointer after the transaction has attempted to archive the explicit run."""
         if name == "appliance-state.json":
             raise OSError("Synthetic explicit model outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail)
     with pytest.raises(OSError):
@@ -432,11 +432,11 @@ def test_failed_source_withdrawal_keeps_state_and_cache_until_explicit_only_rebu
     before, cache = deepcopy(service.state), deepcopy(service._cycle_records)
     original = service.documents.write
 
-    def fail_state(name, value):
+    def fail_state(name, value, **kwargs):
         """Reject the atomic withdrawal pointer before cache invalidation."""
         if name == "appliance-state.json":
             raise OSError("Synthetic source withdrawal outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail_state)
     with pytest.raises(OSError):

@@ -9,14 +9,14 @@ from open_energy_planner.installation.forecast_policy import FORECAST_MAX_AGE_MI
 from open_energy_planner.solar.calculation.model import horizon, version
 
 from ..demand.basis import DemandEvidence
-from ..demand.basis import forecast_usable as demand_forecast_usable
 from ..optimization.domain import Interval
 from ..runtime.diagnostics.input_expiry import future_input_notice
-from ..solar.basis import SolarEvidence, forecast_usable, solar_forecast_deadline
+from ..solar.basis import SolarEvidence, matching_forecast_deadline, solar_forecast_deadline
 from .calibration import CALIBRATION_PLANNING_WINDOW
 from .model import BatteryState, InstallationProblem, PVUnit, island_problem
 
 COVERAGE_TOLERANCE_HOURS = 1e-08
+SOLAR_EXPIRY_SOURCE = "Solar production forecast"
 
 
 class EnergySeries:
@@ -134,7 +134,7 @@ def _forecast_deadline(load, pv, source_ids):
     maximum_age = timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
     deadlines = [(load.freshness_at + maximum_age, "Household demand forecast")]
     if source_ids:
-        deadlines.append((solar_forecast_deadline(pv), "Solar production forecast"))
+        deadlines.append((solar_forecast_deadline(pv), SOLAR_EXPIRY_SOURCE))
     if load.weather_valid_until is not None:
         deadlines.append((load.weather_valid_until, "Weather forecast used for household demand"))
     return min(deadlines, key=lambda evidence: evidence[0])
@@ -162,16 +162,18 @@ def _basis_version(settings, load, solar_version, states):
     )
 
 
-def _future_demand_notice(demand, load, now, expiry):
-    """Explain an expired forecast when its configured inputs are already current."""
-    deadline, source = expiry
-    if (
-        load.configuration_version != demand.configuration.version
-        or load.freshness_at > now
-        or deadline > now
-    ):
-        return None
-    return future_input_notice(source, deadline)
+def _current_forecast_deadline(load, pv, sources, now):
+    """Report expiration only after the installation has admitted both forecast identities."""
+    deadline, source = _forecast_deadline(load, pv, sources)
+    if deadline <= now:
+        if source == SOLAR_EXPIRY_SOURCE:
+            raise InputsUnavailable("solar_forecast_unavailable", retains_commands=True)
+        raise InputsUnavailable(
+            "demand_forecast_expired",
+            block_text=future_input_notice(source, deadline),
+            retains_commands=True,
+        )
+    return deadline, source
 
 
 class InstallationBasisSource:
@@ -214,35 +216,30 @@ class InstallationBasisSource:
         return states
 
     def _demand_forecast(self, now):
-        """Require cached demand to match the configured residual household and freshness policy."""
-        load = self._usable_demand_forecast(now)
-        if load.scope != "residual_household" or load.excluded_devices:
-            raise InputsUnavailable("separate_load_planning_not_configured")
-        return load
-
-    def _usable_demand_forecast(self, now):
-        """Return the cached forecast or raise when it is missing or expired."""
+        """Require a matching cached forecast for the configured residual household."""
         demand = self.demand
         if demand.store.issue or demand.configuration is None or demand.forecast is None:
             raise InputsUnavailable("demand_forecast_pending")
         load = demand.forecast
-        if not demand_forecast_usable(demand.configuration, load, now):
-            expiry = _forecast_deadline(load, None, ())
-            raise InputsUnavailable(
-                "demand_forecast_expired",
-                block_text=_future_demand_notice(demand, load, now, expiry),
-            )
+        if load.configuration_version != demand.configuration.version or load.freshness_at > now:
+            raise InputsUnavailable("demand_forecast_expired")
+        if load.scope != "residual_household" or load.excluded_devices:
+            raise InputsUnavailable("separate_load_planning_not_configured")
         return load
 
     def _solar_forecast(self, report, now):
-        """Require source-bound current PV evidence only when the installation has PV."""
+        """Require a matching forecast for the configured PV and installation location."""
         solar = self.solar
-        if solar.store.issue or solar.configuration is None:
+        configuration = solar.configuration
+        if solar.store.issue or configuration is None:
             raise InputsUnavailable("solar_configuration_required")
-        pv = solar.forecast
-        if not forecast_usable(solar.configuration, pv, report.location, now):
+        forecast = solar.forecast
+        if (
+            configuration.sources
+            and matching_forecast_deadline(configuration, forecast, report.location, now) is None
+        ):
             raise InputsUnavailable("solar_forecast_unavailable")
-        return solar.configuration, pv
+        return configuration, forecast
 
     def _peak_policy(self, settings, report, now, island_mode):
         """Use the billing peak only for an opted-in, grid-connected installation."""
@@ -263,6 +260,7 @@ class InstallationBasisSource:
         solar, pv = self._solar_forecast(report, now)
         converters = _configured_converters(settings, solar)
         states = self._battery_states(settings, _BatteryObservations(configuration, report), now)
+        deadline, expiry_source = _current_forecast_deadline(load, pv, solar.sources, now)
         intervals, source_ids = _forecast_intervals(load, pv, solar.sources, now)
         problem = InstallationProblem(
             intervals,
@@ -291,7 +289,6 @@ class InstallationBasisSource:
             if source_ids
             else ()
         )
-        deadline, expiry_source = _forecast_deadline(load, pv, source_ids)
         return PlanningBasis(
             configuration.revision,
             _basis_version(settings, load, pv.version if source_ids else solar.version, states),

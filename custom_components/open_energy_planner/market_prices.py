@@ -3,14 +3,14 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from http import HTTPStatus
-from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError, ClientResponseError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 PRICE_RETRY = timedelta(minutes=30)
 ACTION_TIMEOUT_SECONDS = 25
@@ -36,7 +36,7 @@ def _market_identity(area, currency):
     return area, currency
 
 
-def _price_request(request, now):
+def _price_request(request, local):
     """Validate requested Nord Pool days in the market's local calendar."""
     if not isinstance(request, dict) or set(request) != {"market_area", "currency", "days"}:
         raise ValueError("Invalid market price request")
@@ -45,7 +45,6 @@ def _price_request(request, now):
     if not isinstance(days, list) or len(days) > MAX_REQUEST_DAYS:
         raise ValueError("Invalid market price days")
     requests = _requested_days(days)
-    local = now.astimezone(ZoneInfo("Europe/Oslo"))
     if any(not 0 <= (day - local.date()).days <= 1 for day in requests):
         raise ValueError("Market price days outside the supported window")
     return _PriceRequest(area, currency, local, requests)
@@ -110,7 +109,7 @@ class MarketPriceBridge:
     async def transfer(self, request, client):
         """Keep retryable replies and retire acknowledged or permanently rejected payloads."""
         try:
-            report = await self.capture(request, datetime.now(ZoneInfo("Europe/Oslo")))
+            report = await self.capture(request, datetime.now(UTC))
             await client.request("POST", "/v1/ha/market-prices", report)
             self.replies.clear()
         except ClientResponseError as error:
@@ -133,7 +132,10 @@ class MarketPriceBridge:
 
     async def capture(self, request, now):
         """Discover Nord Pool and return an explicit report without unrequested network calls."""
-        accepted = _price_request(request, now)
+        zone = await dt_util.async_get_time_zone("Europe/Oslo")
+        if zone is None:
+            raise ValueError("Nord Pool market timezone is unavailable")
+        accepted = _price_request(request, now.astimezone(zone))
         entry, reason = self._price_source(accepted.area, accepted.currency)
         identity = (accepted.area, accepted.currency, entry.entry_id if entry is not None else None)
         if identity != self.identity:

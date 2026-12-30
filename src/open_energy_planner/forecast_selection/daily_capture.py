@@ -10,6 +10,7 @@ from open_energy_planner.forecast_selection.calculation.accuracy import (
     MAX_ACCURACY_LOOKBACK_DAYS,
     comparison_hours,
 )
+from open_energy_planner.storage.document_reference import accuracy_capture_references
 
 
 class DailyCaptureArchive:
@@ -40,7 +41,7 @@ class DailyCaptureArchive:
             "predictions": predictions,
             "forecasts": forecasts,
         }
-        self.documents.write(self.pointer, {"capture": capture, "version": digest(capture)})
+        self._write(self.pointer, {"capture": capture, "version": digest(capture)})
         return end.isoformat()
 
     def _freeze_pending(self, today):
@@ -53,7 +54,11 @@ class DailyCaptureArchive:
         if day <= today:
             target = self.prefix + day.isoformat() + ".json"
             if not self.documents.exists(target):
-                self.documents.write(target, pending)
+                self._write(target, pending)
+
+    def _write(self, target, envelope):
+        """Publish the comparison and its declared original forecasts in the same write."""
+        self.documents.write(target, envelope, references=accuracy_capture_references(envelope))
 
     def _checked_capture(self, envelope, day):
         """Check evidence identity before admitting its forecasts to scoring."""

@@ -18,6 +18,7 @@ from tests.custom_component.support.chain import (
     app_write,
     configure_energy,
     find,
+    replan_isolated,
     running_chain,
     setup_energy,
 )
@@ -793,6 +794,9 @@ def test_disappearing_measurement_configuration_clears_old_bridge_and_revision(l
         """Replace configured live input and verify the old bridge and revision are discarded."""
         async with running_chain(live=live) as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
+            old = coordinator.schedule.plan
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
             hass.states.async_set("sensor.old_grid", "0", {"unit_of_measurement": "W"})
             coordinator.observation_bridge = ObservationBridge(
                 hass.states,
@@ -812,12 +816,18 @@ def test_disappearing_measurement_configuration_clears_old_bridge_and_revision(l
                 },
             )
             coordinator.schedule.config_revision = "old-live"
-            coordinator.schedule.plan = coordinator.schedule.document = None
             await coordinator.sync()
             assert coordinator.observation_bridge is None
             assert coordinator.schedule.config_revision == "demo-1"
-            assert (coordinator.schedule.plan is not None) is (not live)
+            assert coordinator.schedule.plan is None
             if not live:
+                assert old is not None
+                assert coordinator.schedule.invalidated_generation == old.generated_at
+                assert (await coordinator.client.plan_status())["acknowledged_plan"] == old.plan_id
+                assert find(hass, "battery_power_target").state == "unavailable"
+                await replan_isolated(coordinator.client, initial_kwh=0.5)
+                assert await coordinator.sync_plan()
+                assert coordinator.schedule.plan.plan_id != old.plan_id
                 assert find(hass, "battery_power_target").state == "-1000"
 
     asyncio.run(scenario())

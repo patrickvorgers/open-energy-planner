@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from open_energy_planner.appliances.ev.ere import credit_income
+from open_energy_planner.core.electrical import THREE_PHASE_ASSIGNMENT
 from open_energy_planner.core.units import WATTS_PER_KW
 
 from ....installation.model import (
@@ -236,8 +237,8 @@ class InstallationModelFactory:
 
         balanced_phase_budget = (
             problem.phase_import_limit_w is not None
-            and all(inverter.phase == "3" for inverter in problem.inverters)
-            and all(work.phase == "3" for work in problem.ev_work)
+            and all(inverter.phase == THREE_PHASE_ASSIGNMENT for inverter in problem.inverters)
+            and all(work.phase == THREE_PHASE_ASSIGNMENT for work in problem.ev_work)
         )
         couple_idle_directions = not (problem.thermal_work or balanced_phase_budget)
         components = [BusGrid(problem)]

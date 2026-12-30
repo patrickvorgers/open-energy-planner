@@ -1,6 +1,6 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
 import {onBrowserSignOut} from "./browser-session-events.js";
-import {effectiveChargingPhases, phaseCountLabel, phaseLabel, phaseOptions} from "./grid-phases.js";
+import {effectiveChargingPhases, phaseCountLabel, phaseLabel, phaseOptions, SUPPORTED_PHASE_COUNTS} from "./grid-phases.js";
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
@@ -177,7 +177,7 @@ function singlePhaseCurveNote() {
 function chargingEfficiency(card, row) {
     const phases = select(card, row, {key: "charging_phases", label: "AC charging phases",
         help: "A three-phase vehicle can also charge on one phase. The connection and charge point determine the effective charging phases.",
-        options: [["1", phaseCountLabel(1)], ["3", phaseCountLabel(3)]]});
+        options: SUPPORTED_PHASE_COUNTS.map(count => [String(count), phaseCountLabel(count)])});
     phases.options[0].textContent = message("Not set (total limit only)");
     phases.required = false;
     const group = node("fieldset");

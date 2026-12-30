@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from custom_components.open_energy_planner.protocol import Plan, RevokedPlan, Schedule
-from tests.ha_contract.support.commands import command_plan
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 NOW = datetime(2026, 10, 19, tzinfo=UTC)
 
@@ -15,22 +15,22 @@ def test_invalidation_rejects_same_and_older_generations_until_a_new_plan_arrive
     """Revoke a plan repeatedly. Reject equal/older generations under any ID and activate only a newer valid plan."""
     schedule = Schedule()
     original = command_plan(NOW)
-    schedule.accept(original, NOW)
+    accept_fixture(schedule, original, NOW)
     schedule.invalidate()
     schedule.invalidate()
     for document in (original, command_plan(NOW), command_plan(NOW - timedelta(seconds=1))):
         with pytest.raises(ValueError, match="cannot be reactivated"):
-            schedule.accept(document, NOW)
+            accept_fixture(schedule, document, NOW)
         assert schedule.project(NOW).command is None
     later = NOW + timedelta(seconds=1)
-    assert schedule.accept(command_plan(later), later)
+    assert accept_fixture(schedule, command_plan(later), later)
     assert schedule.project(later).status == "active"
 
 
 def test_exact_boundaries_and_distinct_zero_unknown():
     """Advance a fixed clock across steps. Require half-open boundaries and distinct fixed-zero/grid-following values."""
     schedule_item = Schedule()
-    schedule_item.accept(command_plan(NOW), NOW)
+    accept_fixture(schedule_item, command_plan(NOW), NOW)
     assert schedule_item.project(NOW).command.devices[0].power_w == -1000
     follow = schedule_item.project(NOW + timedelta(seconds=30)).command
     assert follow.devices[0].mode == "follow_grid_target" and follow.devices[0].power_w is None
@@ -50,7 +50,7 @@ def test_invalid_battery_soc_does_not_discard_valid_commands(bad_percent):
             "percent": {"battery": bad_percent},
         }
     schedule = Schedule()
-    assert schedule.accept(plan, NOW)
+    assert accept_fixture(schedule, plan, NOW)
     assert schedule.plan.battery_soc is None
     assert schedule.project(NOW).command.devices[0].power_w == -1000
 
@@ -73,7 +73,7 @@ def test_invalid_battery_soc_boundaries_or_identity_keep_commands(invalid):
     else:
         forecast["percent"] = {"other": [0, 40, 100]}
     schedule = Schedule()
-    assert schedule.accept(plan, NOW)
+    assert accept_fixture(schedule, plan, NOW)
     assert schedule.plan.battery_soc is None
     assert schedule.project(NOW).command.devices[0].power_w == -1000
 
@@ -85,7 +85,7 @@ def test_battery_soc_boundary_inside_command_updates_only_forecast():
     ends = [boundary.isoformat(), plan["steps"][-1]["end"]]
     plan["battery_soc"] = {"ends": ends, "percent": {"battery": [0, 100]}}
     schedule = Schedule()
-    assert schedule.accept(plan, NOW)
+    assert accept_fixture(schedule, plan, NOW)
     assert schedule.plan.battery_soc.percent["battery"] == (0, 100)
     assert schedule.next_boundary(NOW) == boundary
     first = schedule.project(NOW)
@@ -98,32 +98,38 @@ def test_battery_soc_boundary_inside_command_updates_only_forecast():
 def test_replacement_removes_old_future_transitions():
     """Accept a replacement before an old boundary. Project only the new schedule after that boundary."""
     schedule_item = Schedule()
-    schedule_item.accept(command_plan(NOW), NOW)
+    accept_fixture(schedule_item, command_plan(NOW), NOW)
     observed_at = NOW + timedelta(seconds=10)
-    schedule_item.accept(command_plan(observed_at, powers=(250, 250, 250), seconds=50), observed_at)
+    accept_fixture(
+        schedule_item, command_plan(observed_at, powers=(250, 250, 250), seconds=50), observed_at
+    )
     assert schedule_item.project(NOW + timedelta(seconds=31)).command.devices[0].power_w == 250
 
 
 def test_identical_command_is_equal_despite_new_plan():
     """Replace a plan with identical current values. Require equal projection so plan identity alone causes no command change."""
     schedule_item = Schedule()
-    schedule_item.accept(command_plan(NOW), NOW)
+    accept_fixture(schedule_item, command_plan(NOW), NOW)
     old = schedule_item.project(NOW)
     observed_at = NOW + timedelta(seconds=1)
-    schedule_item.accept(command_plan(observed_at), observed_at)
+    accept_fixture(schedule_item, command_plan(observed_at), observed_at)
     assert old == schedule_item.project(observed_at)
 
 
 def test_pause_insight_and_fresh_resume():
     """Pause while accepting insight updates. Keep commands disabled until explicit resume receives a newer plan."""
     schedule_item = Schedule()
-    schedule_item.accept(command_plan(NOW), NOW)
+    accept_fixture(schedule_item, command_plan(NOW), NOW)
     schedule_item.pause(NOW + timedelta(seconds=1))
-    schedule_item.accept(command_plan(NOW + timedelta(seconds=2)), NOW + timedelta(seconds=2))
+    accept_fixture(
+        schedule_item, command_plan(NOW + timedelta(seconds=2)), NOW + timedelta(seconds=2)
+    )
     assert schedule_item.project(NOW + timedelta(seconds=3)).status == "paused"
     schedule_item.resume(NOW + timedelta(seconds=4))
     assert schedule_item.project(NOW + timedelta(seconds=4)).status == "waiting_for_new_plan"
-    schedule_item.accept(command_plan(NOW + timedelta(seconds=5)), NOW + timedelta(seconds=5))
+    accept_fixture(
+        schedule_item, command_plan(NOW + timedelta(seconds=5)), NOW + timedelta(seconds=5)
+    )
     assert schedule_item.project(NOW + timedelta(seconds=5)).status == "active"
 
 
@@ -153,7 +159,7 @@ def test_bad_document_does_not_replace_good_plan(mutation):
     """Reject corrupted wire fields without replacing a valid plan or treating malformed data as normal revoked-plan recovery."""
     schedule_item = Schedule()
     good = command_plan(NOW)
-    schedule_item.accept(good, NOW)
+    accept_fixture(schedule_item, good, NOW)
     bad = deepcopy(good)
     if mutation == "release":
         bad["release"] = "different"
@@ -190,11 +196,11 @@ def test_bad_document_does_not_replace_good_plan(mutation):
     else:
         bad["steps"] = []
     with pytest.raises(ValueError):
-        schedule_item.accept(bad, NOW)
+        accept_fixture(schedule_item, bad, NOW)
     assert schedule_item.document == good and schedule_item.project(NOW).status == "active"
     schedule_item.invalidate()
     with pytest.raises(ValueError) as failure:
-        schedule_item.accept(bad, NOW)
+        accept_fixture(schedule_item, bad, NOW)
     assert not isinstance(failure.value, RevokedPlan)
 
 
@@ -220,12 +226,12 @@ def test_invalid_device_target_does_not_replace_the_accepted_schedule(target, re
     """Check command shape and bounds before a malformed plan can replace active commands."""
     schedule = Schedule()
     accepted = command_plan(NOW)
-    schedule.accept(accepted, NOW)
+    accept_fixture(schedule, accepted, NOW)
     proposed = command_plan(NOW + timedelta(seconds=1))
     proposed["steps"][0]["devices"]["probe"] = target
 
     with pytest.raises(ValueError, match=reason):
-        schedule.accept(proposed, NOW + timedelta(seconds=1))
+        accept_fixture(schedule, proposed, NOW + timedelta(seconds=1))
     assert schedule.document == accepted
     assert schedule.project(NOW + timedelta(seconds=1)).command.devices[0].power_w == -1000
 
@@ -234,12 +240,12 @@ def test_duplicate_id_is_idempotent_but_modified_id_is_rejected():
     """Replay an identical ID/document harmlessly. Reject the same ID with changed command contents."""
     schedule_item = Schedule()
     plan_document = command_plan(NOW)
-    schedule_item.accept(plan_document, NOW)
-    assert not schedule_item.accept(plan_document, NOW)
+    accept_fixture(schedule_item, plan_document, NOW)
+    assert not accept_fixture(schedule_item, plan_document, NOW)
     bad = deepcopy(plan_document)
     bad["steps"][0]["devices"]["battery"]["power_w"] = 100
     with pytest.raises(ValueError):
-        schedule_item.accept(bad, NOW)
+        accept_fixture(schedule_item, bad, NOW)
 
 
 def test_delayed_plan_cannot_restore_old_schedule():
@@ -247,29 +253,18 @@ def test_delayed_plan_cannot_restore_old_schedule():
     schedule_item = Schedule()
     old = command_plan(NOW)
     observed_at = NOW + timedelta(seconds=2)
-    schedule_item.accept(command_plan(observed_at), observed_at)
+    accept_fixture(schedule_item, command_plan(observed_at), observed_at)
     with pytest.raises(ValueError):
-        schedule_item.accept(old, observed_at)
+        accept_fixture(schedule_item, old, observed_at)
 
 
-def test_age_expiry_separate_from_horizon():
-    """Use a short freshness limit inside a longer plan. Become stale at the age deadline before horizon expiry."""
-    schedule_item = Schedule(max_age_seconds=10)
-    schedule_item.accept(command_plan(NOW), NOW)
-    assert schedule_item.next_boundary(NOW) == NOW + timedelta(seconds=10)
-    assert schedule_item.project(NOW + timedelta(seconds=10)).status == "stale"
-
-
-def test_candidate_at_age_limit_is_valid_but_does_not_project_a_command():
-    """Keep admission and command freshness boundaries distinct at the exact age limit."""
-    schedule = Schedule(max_age_seconds=10)
-    document = command_plan(NOW)
-    boundary = NOW + timedelta(seconds=10)
-    candidate = schedule.validate_candidate(document, boundary)
-    assert schedule.install_candidate(candidate, document, boundary)
-    assert schedule.project(boundary).status == "stale"
-    with pytest.raises(ValueError, match="Candidate too old"):
-        schedule.install_candidate(candidate, document, boundary + timedelta(microseconds=1))
+def test_old_offer_does_not_replace_active_commands():
+    """The live admission path rejects an offer without the agreed execution window."""
+    schedule = Schedule()
+    accept_fixture(schedule, command_plan(NOW), NOW)
+    with pytest.raises(ValueError, match="Missing bounded execution offer"):
+        schedule.validate_candidate(command_plan(NOW), NOW)
+    assert schedule.project(NOW).status == "active"
 
 
 def test_wrong_configuration_rejected():
@@ -284,24 +279,23 @@ def test_initial_not_ready_and_future_plan_start():
     assert schedule_item.project(NOW).status == "not_ready"
     plan_document = command_plan(NOW)
     plan_document["steps"][0]["start"] = (NOW + timedelta(seconds=1)).isoformat()
-    schedule_item.accept(plan_document, NOW)
+    accept_fixture(schedule_item, plan_document, NOW)
     assert schedule_item.project(NOW).status == "not_ready"
 
 
-def test_resume_and_validity_reasons_keep_precedence_over_staleness():
-    """Keep control unavailable until a newer plan and diagnose expiry before staleness."""
-    schedule = Schedule(max_age_seconds=30)
-    schedule.accept(command_plan(NOW), NOW)
-    stale = NOW + timedelta(seconds=30)
-    assert schedule.project(stale).status == "stale"
+def test_pause_and_resume_take_precedence_after_expiry():
+    """Keep control unavailable until a newer plan is received after explicit resume."""
+    schedule = Schedule()
+    accept_fixture(schedule, command_plan(NOW), NOW)
+    resume_at = NOW + timedelta(seconds=30)
     assert schedule.project(NOW + timedelta(seconds=90)).status == "expired"
 
-    schedule.pause(stale)
+    schedule.pause(resume_at)
     assert schedule.project(NOW + timedelta(seconds=90)).status == "paused"
-    schedule.resume(stale)
+    schedule.resume(resume_at)
     assert schedule.project(NOW + timedelta(seconds=90)).status == "waiting_for_new_plan"
-    newer = stale + timedelta(seconds=1)
-    schedule.accept(command_plan(newer), newer)
+    newer = resume_at + timedelta(seconds=1)
+    accept_fixture(schedule, command_plan(newer), newer)
     assert schedule.project(newer).status == "active"
 
 
@@ -323,7 +317,7 @@ def test_invalid_grid_forecast_keeps_valid_commands(watts, invalid_horizon):
         ends[-1] = (NOW + timedelta(seconds=80)).isoformat()
     plan["grid_power"] = {"ends": ends, "watts": watts}
     schedule = Schedule()
-    assert schedule.accept(plan, NOW)
+    assert accept_fixture(schedule, plan, NOW)
     assert schedule.project(NOW).grid_power_w is None
     assert schedule.project(NOW).command.devices[0].power_w == -1000
 
@@ -339,8 +333,8 @@ def test_grid_forecast_advances_inside_one_command():
     schedule = Schedule()
     assert schedule.next_refresh_boundary(NOW) is None
     with pytest.raises(ValueError, match="Unsupported plan schema"):
-        schedule.accept({**plan, "schema": 0}, NOW)
-    assert schedule.accept(plan, NOW)
+        accept_fixture(schedule, {**plan, "schema": 0}, NOW)
+    assert accept_fixture(schedule, plan, NOW)
     # The thermal buffer uses the command deadline, not the intervening grid forecast boundary.
     assert schedule.next_boundary(NOW) == NOW + timedelta(seconds=60)
     assert schedule.next_refresh_boundary(NOW) == midpoint

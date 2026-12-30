@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from open_energy_planner.solar.calculation.model import version
+from open_energy_planner.storage.document_reference import selection_capture_references
 
 from .policy import SELECTION_POLICY
 
@@ -58,6 +59,8 @@ class SelectionStore:
                 if self.documents.exists(key):
                     if self.read(kind, reference) != value:
                         raise ValueError("Model selection archive conflict")
+                elif kind == "capture":
+                    self.documents.write(key, value, references=selection_capture_references(value))
                 else:
                     self.documents.write(key, value)
             updated["families"][family_id] = deepcopy(family)

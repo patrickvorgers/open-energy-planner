@@ -16,8 +16,8 @@ from custom_components.open_energy_planner.const import DOMAIN
 from custom_components.open_energy_planner.service_projection import service_devices
 from open_energy_planner.installation.api import catalogue
 from open_energy_planner.installation.model import InstalledBattery
-from tests.custom_component.support.chain import running_chain
-from tests.ha_contract.support.commands import command_plan
+from tests.custom_component.support.chain import replan_isolated, running_chain
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 
 @pytest.mark.parametrize("surplus", (False, True))
@@ -54,7 +54,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surp
             )
             now = utcnow()
             command, expected_mode = _following_plan(now, surplus)
-            coordinator.schedule.accept(command, now)
+            accept_fixture(coordinator.schedule, command, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             registry = er.async_get(hass)
@@ -165,7 +165,7 @@ def test_explicit_battery_sensors_and_event_are_published_and_withdrawn(
                 "zero_grid" if objective == "follow_grid_target" else "inactive"
             )
             step["devices"]["battery"].update(instruction)
-            coordinator.schedule.accept(document, now)
+            accept_fixture(coordinator.schedule, document, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
 
@@ -226,7 +226,7 @@ def _assert_following_authority(hass, entry, mode, surplus):
 
 
 def test_matching_updates_use_the_explicit_contract_without_a_local_option():
-    """Expose the current command immediately after a matched app and HA update."""
+    """Expose a fresh command after a matched app and HA update without renewing an old receipt."""
 
     async def scenario():
         """Verify the real default route after loading the entry in Dutch."""
@@ -236,6 +236,9 @@ def test_matching_updates_use_the_explicit_contract_without_a_local_option():
             assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()
             coordinator = entry.runtime_data
+            assert not await coordinator.sync_plan()
+            assert coordinator.schedule.plan is None
+            await replan_isolated(coordinator.client)
             assert await coordinator.sync_plan()
             assert coordinator.schedule.plan.steps[0].command.devices[0].dispatch is not None
             registry = er.async_get(hass)
@@ -265,6 +268,7 @@ def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch, o
             await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
             coordinator.schedule.plan = None
             coordinator.schedule.document = None
+            await replan_isolated(coordinator.client)
             request = coordinator.client.plan
 
             async def missing_dispatch(plan_id):

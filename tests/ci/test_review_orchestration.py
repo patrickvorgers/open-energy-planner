@@ -2378,6 +2378,30 @@ def test_fork_author_can_start_and_resume_an_upstream_review_without_write(expli
     assert client.state()["publisher_id"] == 4242
 
 
+@pytest.mark.parametrize("evidence", ["missing", "actions-job", "other-head", "pending"])
+def test_fork_review_requires_successful_code_scanning_on_its_head(evidence):
+    """Only a completed, same-head check from the GitHub code scanning app admits a fork review."""
+    client = GitHubEvidence()
+    client.current["user"] = {"type": "User", "login": "developer", "id": 99}
+    client.current["head"]["repo"]["full_name"] = "contributor/oep-fork"
+    client.command["author_association"] = "FIRST_TIMER"
+    client.permission = "read"
+    codeql = next(row for row in client.checks if row["name"] == "CodeQL")
+    if evidence == "missing":
+        client.checks.remove(codeql)
+    elif evidence == "actions-job":
+        codeql["app"] = {"id": 15368}
+    elif evidence == "other-head":
+        codeql["head_sha"] = "c" * 40
+    else:
+        codeql.update(status="in_progress", conclusion=None)
+
+    with pytest.raises(VerificationError):
+        client.run(explicit=True)
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == []
+
+
 @pytest.mark.parametrize("permission", ["admin", "maintain", "write"])
 def test_upstream_writers_can_request_review_for_another_author(permission):
     """Each documented upstream writer role may review a PR belonging to another GitHub user."""
@@ -3789,6 +3813,8 @@ def test_unrecognized_coderabbit_plan_acknowledgement_cannot_select_review(answe
         "range",
         "wrong-unit",
         "trailing-text",
+        "indented-code",
+        "html-quote",
     ],
 )
 def test_coderabbit_plan_limit_requires_exact_fresh_unambiguous_metadata(change):
@@ -3812,6 +3838,8 @@ def test_coderabbit_plan_limit_requires_exact_fresh_unambiguous_metadata(change)
         "range": NEW_PLAN_QUOTA.format(minutes="5/30"),
         "wrong-unit": exact.replace("minutes", "hours"),
         "trailing-text": exact + " Review findings follow.",
+        "indented-code": exact.replace("\nYour [plan]", "\n    Your [plan]"),
+        "html-quote": exact.replace("\nYour [plan]", "\n<blockquote>Your [plan]") + "</blockquote>",
     }
     if change == "wrong-bot":
         client.comment(exact, "unrelated-provider[bot]")
@@ -3866,6 +3894,96 @@ def learnings_quota_reply(sentence, learning):
     )
 
 
+@pytest.mark.parametrize(
+    ("fixture", "minutes"), [("quota-learning-blockquotes.md", 39), ("quota-open-learning.md", 21)]
+)
+def test_coderabbit_quota_with_analysis_and_multiple_learnings(fixture, minutes):
+    """Use the outer status of either layout and ignore example intervals in its panels."""
+    body = (Path(__file__).parent / "fixtures" / "coderabbit" / fixture).read_text(encoding="utf-8")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(body)
+    client.run()
+    client.run()
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@greptileai review this draft",
+    ]
+    assert client.state()["resume"] == (NOW + timedelta(minutes=minutes)).isoformat()
+
+
+@pytest.mark.parametrize("fixture", ["quota-learning-blockquotes.md", "quota-open-learning.md"])
+def test_coderabbit_panel_examples_cannot_authorize_fallback(fixture):
+    """With no outer status, review examples inside panels cannot select a provider."""
+    body = (Path(__file__).parent / "fixtures" / "coderabbit" / fixture).read_text(encoding="utf-8")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(body.rstrip().rsplit("\n", 1)[0])
+    client.run(minutes=16)
+    assert client.provider_commands() == ["@coderabbitai rate limit"]
+    assert client.state()["phase"] == "blocked"
+
+
+def test_coderabbit_quota_with_html_status():
+    """Read the numeric status from an HTML paragraph with inline links and emphasis."""
+    body = NEW_PLAN_QUOTA.split("Your [plan]", 1)[0] + (
+        '<p dir="auto">Your <a href="https://example.invalid/plan" rel="nofollow">plan</a> '
+        'includes PR reviews subject to <a href="https://example.invalid/limits">rate limits</a>. '
+        "<strong>Reviews will be available in 21 minutes.</strong></p>"
+    )
+    assert review.quota_reply(body, NOW) == ("limited", NOW + timedelta(minutes=21))
+
+
+def test_coderabbit_quota_ignores_changing_panel_names_and_notices():
+    """Only the final visible numeric quota sentence determines the wait."""
+    header = NEW_PLAN_QUOTA.split("Your [plan]", 1)[0]
+    body = header + (
+        "A different introduction.\n\n"
+        '<details class="new-layout" open><summary>Updated panel name</summary>\n\n'
+        "More reviews will be available in 3 minutes.\n\n"
+        "</details>\n\n> More reviews will be available in 7 minutes.\n\n"
+        "A different description. More reviews will be available in 21 minutes.\n"
+    )
+    assert review.quota_reply(body, NOW) == ("limited", NOW + timedelta(minutes=21))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "> Example response:\nMore reviews will be available in 21 minutes.",
+        "> Partial\n> findings are already posted.\n\nMore reviews will be available in 21 minutes.",
+        "<blockquote>Partial findings</blockquote>\n\nMore reviews will be available in 21 minutes.",
+        "    <!-- Example -->More reviews will be available in 21 minutes.",
+        "```text\n    ```\nMore reviews will be available in 21 minutes.\n```",
+        "More reviews will be available in 21 minutes.\n```\nIncomplete example",
+    ],
+)
+def test_coderabbit_does_not_promote_examples_or_hide_review_warnings(body):
+    """Quote continuations, indentation and incomplete fences never supply quota evidence."""
+    header = NEW_PLAN_QUOTA.split("Your [plan]", 1)[0]
+    assert review.quota_reply(header + body, NOW) == ("unknown", None)
+
+
+def test_coderabbit_ignores_html_tags_in_inline_code():
+    """A code span showing a panel tag cannot hide a real status below it."""
+    header = NEW_PLAN_QUOTA.split("Your [plan]", 1)[0]
+    body = header + "Example tag: `<details>`.\n\nMore reviews will be available in 21 minutes."
+    assert review.quota_reply(body, NOW) == ("limited", NOW + timedelta(minutes=21))
+
+
+@pytest.mark.parametrize(
+    "phrase", ["Review limit reached", "You've used all free OSS reviews for now"]
+)
+@pytest.mark.parametrize("trailing", ["", "\n\nReviews are available now."])
+def test_coderabbit_preserves_visible_legacy_exhaustion_in_marked_reply(phrase, trailing):
+    """Honor a visible legacy exhaustion notice even when capacity text contradicts it."""
+    header = NEW_PLAN_QUOTA.split("Your [plan]", 1)[0]
+    assert review.quota_reply(f"{header}{phrase}. Please wait 5 minutes.{trailing}", NOW) == (
+        "limited",
+        NOW + timedelta(minutes=5),
+    )
+
+
 @pytest.mark.parametrize("line_breaks", ["\n", "\r\n"], ids=["LF", "CRLF"])
 @pytest.mark.parametrize(
     ("status", "command"),
@@ -3901,7 +4019,7 @@ def test_coderabbit_learnings_uses_only_the_outer_plan_status(
         "unclosed-fence",
         "trailing-text",
         "duplicate-outside",
-        "unknown-panel",
+        "unclosed-panel",
         "missing-modern-header",
     ],
 )
@@ -3921,7 +4039,7 @@ def test_coderabbit_learning_text_cannot_supply_or_obscure_quota_evidence(mutati
     elif mutation == "missing-modern-header":
         answer = answer.removeprefix("<!-- coderabbit-ai-generated:v1 -->\n\n")
     else:
-        answer = answer.replace("<summary>Learnings added</summary>", "<summary>Other</summary>")
+        answer = answer.replace("\n</details>\n", "\n", 1)
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(answer.replace("\n", line_breaks))

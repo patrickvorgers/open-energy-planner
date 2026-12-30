@@ -20,6 +20,7 @@ from .wire_limits import MAX_API_RESPONSE_BYTES, validate_projection_size
 MAX_EV_POWER_W = 100000
 MAX_EV_CAPACITY_KWH = 1000
 EV_CONTINUATION_TOLERANCE_W = 500
+MIN_VARIABLE_CONTINUATION_POWER_W = 500
 SAMPLE_TIME_ATTRIBUTES = ("Last updated", "sampled_at", "sample_time", "last_updated")
 
 
@@ -124,7 +125,7 @@ def _soc_withdrawals(coordinator, vehicle_ids):
 
 
 def _continuation_withdrawals(coordinator, point_ids):
-    """Withdraw early positive on/off grants once the observed charger stops matching them."""
+    """Withdraw early charging permission once the observed session stops qualifying."""
     for point in coordinator.ev.get("points", []):
         if point["id"] not in point_ids:
             continue
@@ -158,7 +159,7 @@ def watch_inputs(coordinator):
         sorted(
             (point["power_entity"], point["id"])
             for point in coordinator.ev.get("points", [])
-            if point.get("control") == "on_off" and point.get("power_entity")
+            if point.get("control") in ("on_off", "variable") and point.get("power_entity")
         )
     )
     sources = (connections, soc_sources, power_sources)
@@ -236,9 +237,17 @@ def _point_observation(coordinator, point, now):
         "id": point["id"],
         **session,
         "power_w": measured.value if measured else None,
+        **_variable_power_evidence(point, state, measured, now),
         "energy_kwh": energy.value if energy else None,
         "energy_observed_at": energy.observed_at.isoformat() if energy else None,
     }
+
+
+def _variable_power_evidence(point, connection, measured, now):
+    """Report a fresh variable-power sample from this physical connection."""
+    if point.get("control") != "variable" or not _power_from_connection(connection, measured, now):
+        return {}
+    return {"power_reported_at": measured.reported_at.isoformat()}
 
 
 def capture(coordinator, projection, now):
@@ -595,7 +604,7 @@ def _continuation_allowed(coordinator, point, target, now):
     blocks = coordinator.ev_continuation_blocks
     if blocks.get(point["id"]) == identity:
         return False
-    if _continuation_power_matches(coordinator, point, target, now):
+    if _continuation_power_matches(coordinator, point, work, now):
         return True
     blocks[point["id"]] = identity
     return False
@@ -631,7 +640,7 @@ def _active_continuation_expiry(coordinator, point, now):
 
 
 def _recent_power_evidence(measured, now):
-    """Require a recent HA power report specifically for on/off continuation evidence."""
+    """Require a recent HA power report before granting continuation."""
     return bool(
         measured
         and measured.reported_at is not None
@@ -639,15 +648,33 @@ def _recent_power_evidence(measured, now):
     )
 
 
-def _continuation_power_matches(coordinator, point, target, now):
-    """Require a recent positive matching AC reading from the locally configured meter."""
-    if point.get("control") != "on_off" or not point.get("power_entity"):
+def _power_from_connection(connection, measured, now):
+    """Exclude meter reports from before the currently connected session."""
+    return bool(
+        connection
+        and connection.state == "on"
+        and _recent_power_evidence(measured, now)
+        and measured.reported_at >= connection.last_changed
+    )
+
+
+def _continuation_power_matches(coordinator, point, work, now):
+    """Require recent metered charging without comparing variable power to the next target."""
+    if point.get("control") != work["control"] or not point.get("power_entity"):
         return False
     measured = power_reading(coordinator.hass, point, now)
+    if point["control"] == "variable":
+        connection = coordinator.hass.states.get(point["connected_entity"])
+        return (
+            _power_from_connection(connection, measured, now)
+            and max(work["minimum_w"], MIN_VARIABLE_CONTINUATION_POWER_W)
+            <= measured.value
+            <= work["maximum_w"]
+        )
     return bool(
         _recent_power_evidence(measured, now)
         and measured.value > 0
-        and abs(measured.value - target.power_w) < EV_CONTINUATION_TOLERANCE_W
+        and abs(measured.value - work["maximum_w"]) < EV_CONTINUATION_TOLERANCE_W
     )
 
 

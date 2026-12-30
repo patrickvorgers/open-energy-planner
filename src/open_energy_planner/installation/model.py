@@ -11,6 +11,7 @@ from open_energy_planner.appliances.thermal.model import (
     ThermalWork,
 )
 from open_energy_planner.core.electrical import (
+    SUPPORTED_PHASE_COUNTS,
     connection_phases,
     normalize_phase,
 )
@@ -270,7 +271,8 @@ class Installation:
     def _validate_phase_settings(self):
         """Accept legacy omissions and validate explicit wiring and optional electrical limits."""
         if self.connection_phases is not None and (
-            type(self.connection_phases) is not int or self.connection_phases not in (1, 3)
+            type(self.connection_phases) is not int
+            or self.connection_phases not in SUPPORTED_PHASE_COUNTS
         ):
             raise ValueError("Choose a single-phase or three-phase grid connection")
         if self.fuse_a is not None:
@@ -532,7 +534,8 @@ class InstallationProblem:
     def _validate_connection_phases(self):
         """Bound immutable electrical inputs before constructing native constraints."""
         if self.connection_phases is not None and (
-            type(self.connection_phases) is not int or self.connection_phases not in (1, 3)
+            type(self.connection_phases) is not int
+            or self.connection_phases not in SUPPORTED_PHASE_COUNTS
         ):
             raise ValueError("Choose a single-phase or three-phase grid connection")
         if type(self.ev_phase_configured) is not bool:

@@ -64,6 +64,21 @@ def test_period_simulation_keeps_prefix_and_moves_discharge():
     assert json.dumps(original) == original_bytes
 
 
+def test_simulated_solar_charge_keeps_zero_grid_mode():
+    """A solar-only alternative retains grid following without executable dispatch limits."""
+    unit = replace(storage("A"), can_follow_grid=True)
+    problem = network(slots((0.3,), (0,), pv=(0.3,)), (unit,))
+    result = solve_scenario(
+        recorded_plan(problem), Scenario(START, START + timedelta(minutes=15), "A", "charge", 1200)
+    )
+    alternative = result["plan"]
+    step = alternative["steps"][0]
+    assert step["grid_control_mode"] == "zero_grid"
+    assert step["devices"]["A"]["mode"] == "follow_grid_target"
+    assert "dispatch" not in step["devices"]["A"]
+    assert alternative["device_commands"] is False
+
+
 def test_fixed_power_on_split_quarter_counts_original_billing_durations():
     """At 2 kW, segments of five and ten minutes consume 1/6 and 1/3 kWh at DC."""
     original_quarter = slots((0.30, 0.30), (0, 0))

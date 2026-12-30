@@ -11,8 +11,9 @@ Connection credentials and private bootstrap/recovery files remain outside the d
 ### Database updates
 
 Some OEP upgrades convert the database on first startup. **Updating the database**
-shows the current stage and a processed-record count when that stage has a
-known total. When app language settings are available, the screen follows the
+shows the current phase, the active conversion and its position in the upgrade
+path. It shows a processed-record count when the total is known and an animated
+bar otherwise. When app language settings are available, the screen follows the
 same preference during startup. You can close or refresh the browser tab while
 OEP works. Keep the app running until the update and its checks finish. OEP reopens automatically
 after the runtime starts.
@@ -31,6 +32,28 @@ phase without converting the records again.
 On PostgreSQL, MariaDB and MySQL, OEP drops the old tables after verification.
 An InnoDB shared tablespace may keep the released space for reuse inside the
 database server.
+
+The update from schema 3 to 4 rebuilds the index that protects archived
+forecasts and model reports while other documents still need them. During
+**Building indexes**, OEP reads the archived documents in batches. It then
+indexes references from archived plans, replaces the old index, verifies the
+new references and saves the database update. The screen
+shows each step, whether OEP responds to status requests, and an animated bar
+while a step has no record count. The update keeps the original
+documents, measurements, forecasts and model results.
+If the app cannot determine an older document's dependencies, the update stops
+and keeps the prior index. The OEP app log identifies the affected archive area.
+
+Schema 5 converts existing appliance snapshots to shared versions of each
+appliance and task. Existing snapshots remain readable under the same identity
+with the same contents. An upgrade from schema 3 shows two conversions, while
+an upgrade from schema 4 shows only the appliance snapshot conversion.
+
+**Saving the database update**, **Releasing storage** and **Starting Open Energy
+Planner** appear separately when active. On SQLite, the upgrade compacts the
+file once after all conversions are saved. If there is insufficient free space or
+compaction is interrupted, free space if needed and restart Open Energy Planner.
+Startup resumes storage release from the already verified converted database.
 
 If the screen displays **Database update stopped**, read the OEP app log for
 the failure and check storage space and database connectivity before retrying

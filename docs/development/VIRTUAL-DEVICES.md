@@ -34,24 +34,32 @@ must permit following, start at or above its reserve and be outside calibration
 charging or hold. Configured SoC limits do not remove following eligibility.
 
 On a three-phase connection, the grid goal is the signed sum of L1, L2 and L3.
-On a single-phase connection, it is the reading on L1. A phase-mapped inverter
-can follow the whole meter when every segment of the control group has planned
-discharge. It can also follow while connected to the grid when every segment
-charges and the plan attributes the battery charge to solar without grid
-energy. This applies to single-phase and three-phase inverters. The smallest
-validated power magnitude in that direction caps the
-command, and live SoC limits can reduce it further. The opposite direction
-stays disabled. A group that changes direction or includes idle keeps its fixed
-commands. The local controller must enforce live phase limits.
+On a single-phase connection, it is the reading on L1. With grid following
+enabled and the grid connected, both mapped and unmapped batteries receive
+independent charge and discharge ceilings in whole DC watts at the battery
+terminals. OEP rounds the configured battery ratings down. It keeps both
+directions available throughout the qualifying control group even when the
+quarter forecast uses only one. Grid-funded charging, calibration restrictions
+and the existing reserve and 50 W eligibility checks still apply.
 
-A single-phase inverter on a three-phase connection can offset other phases
-through net metering. Its meter target does not prove that the inverter's own
-phase stays within its limits as actual load and generation vary. Enable this
-following capability only when the automation or local inverter controller
-enforces that phase's limits. The solver's per-phase import bounds remain in
-force when computing the plan. Forecast comparison applies the archived
-directional ceilings before optimizing reserve recovery against realized
-measurements, including when measured SoC starts below reserve.
+For a battery configured for 10 kW in each direction, the executable command
+has `objective: follow_grid_target`, `charge_limit_w: 10000`,
+`discharge_limit_w: 10000`, `charge_source: surplus_only` and
+`discharge_destination: self_consumption_only`. The Grid target is 0 W.
+These limits are concurrent permissions. The local controller chooses one
+physical direction from live measurements and respects the tighter live battery,
+converter, connection and phase limits. The setup permission assumes that the
+user has designed the electrical installation for that control and that its
+controller handles unavailable measurements safely.
+
+An aggregate meter reading cannot establish the remaining capacity on any
+individual phase. A single-phase inverter on a three-phase connection can
+offset other phases through net metering only within the protection provided by
+the local installation. The planner still checks configured phase bounds when
+computing and independently validating expected flows. Replay of a bidirectional
+phase-mapped command also prevents correction from taking energy from the grid,
+exporting battery energy or transferring between batteries. Legacy archived
+one-direction commands retain their original limits and replay semantics.
 
 The device catalogue carries the optional battery-only `soc_power_limits` object.
 Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds

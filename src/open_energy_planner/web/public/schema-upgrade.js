@@ -1,9 +1,13 @@
 const POLL_INTERVAL_MS = 1000;
+const STATUS_TIMEOUT_MS = 5000;
 const phases = {
     preparing: "Preparing the database",
     converting: "Converting stored data",
     indexing: "Building indexes",
+    indexing_plans: "Indexing archived plan references",
+    replacing_index: "Replacing the reference index",
     verifying: "Checking converted data",
+    saving: "Saving the database update",
     releasing: "Releasing storage",
     starting: "Starting Open Energy Planner",
 };
@@ -12,7 +16,9 @@ const endpoint = new URL("schema-upgrade/status", base);
 const phase = document.querySelector("#upgrade-phase");
 const meter = document.querySelector("#upgrade-meter");
 const count = document.querySelector("#upgrade-count");
+const step = document.querySelector("#upgrade-step");
 const error = document.querySelector("#upgrade-error");
+const contact = document.querySelector("#upgrade-contact");
 const number = new Intl.NumberFormat(navigator.language);
 
 const dutch = {
@@ -23,8 +29,17 @@ const dutch = {
     "Preparing the database": "Database voorbereiden",
     "Converting stored data": "Opgeslagen gegevens converteren",
     "Building indexes": "Indexen opbouwen",
+    "Indexing archived plan references": "Verwijzingen uit opgeslagen plannen indexeren",
+    "Replacing the reference index": "Verwijzingsindex vervangen",
+    "Connected": "Verbonden",
+    "Step {step} of {steps}": "Stap {step} van {steps}",
+    "Compact the archive": "Archief compacter opslaan",
+    "Check installation compatibility": "Installatiecompatibiliteit controleren",
+    "Update archive references": "Archiefverwijzingen bijwerken",
+    "Split appliance snapshots": "Apparaatsnapshots splitsen",
     "Checking converted data": "Geconverteerde gegevens controleren",
-    "Releasing storage": "Opslag vrijgeven",
+    "Saving the database update": "Databasewijzigingen opslaan",
+    "Releasing storage": "Schijfruimte vrijgeven",
     "Starting Open Energy Planner": "Open Energy Planner starten",
     "{done} of {total} records processed": "{done} van {total} records verwerkt",
     "Waiting to reconnect": "Wachten op verbinding",
@@ -59,12 +74,25 @@ function renderFailure() {
     document.querySelector("#upgrade-title").textContent = message("Database update stopped");
     document.querySelector("#upgrade-description").textContent = message("Planning will resume after a successful update.");
     phase.textContent = message("Recovery required");
-    meter.hidden = count.hidden = true;
+    meter.hidden = count.hidden = contact.hidden = step.hidden = true;
     error.textContent = message("Check the OEP app log for the update failure and follow the database recovery instructions before restarting.");
     error.hidden = false;
 }
 
+function renderStep(status) {
+    const {step: current, steps, conversion} = status;
+    const valid = [current, steps].every(Number.isSafeInteger) && current > 0
+        && current <= steps && typeof conversion === "string" && conversion.length > 0;
+    step.hidden = !valid;
+    if (!valid) return;
+    const title = message("Step {step} of {steps}")
+        .replace("{step}", number.format(current)).replace("{steps}", number.format(steps));
+    const label = title + ": " + message(conversion);
+    if (step.textContent !== label) step.textContent = label;
+}
+
 function render(status) {
+    renderStep(status);
     const label = message(phases[status.phase] ?? phases.preparing);
     if (phase.textContent !== label) phase.textContent = label;
     const {done, total} = status;
@@ -82,7 +110,10 @@ function render(status) {
 
 async function poll() {
     try {
-        const response = await fetch(endpoint, {cache: "no-store"});
+        const response = await fetch(endpoint, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+        });
         if (!response.ok) throw new Error("Status unavailable");
         const status = await response.json();
         if (status.state === "ready") {
@@ -94,10 +125,12 @@ async function poll() {
             return;
         }
         render(status);
+        contact.textContent = message("Connected");
+        contact.hidden = false;
     } catch {
         phase.textContent = message("Waiting to reconnect");
         meter.removeAttribute("value");
-        count.hidden = true;
+        count.hidden = contact.hidden = step.hidden = true;
     }
     setTimeout(poll, POLL_INTERVAL_MS);
 }

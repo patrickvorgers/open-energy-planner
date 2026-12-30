@@ -5,6 +5,10 @@ from dataclasses import asdict, dataclass, replace
 from typing import NamedTuple
 
 from open_energy_planner.runtime.diagnostics.logging import failure_trace
+from open_energy_planner.storage.document_reference import (
+    quality_candidate_references,
+    solar_forecast_references,
+)
 
 from .boosting import TrainingStatus
 from .calculation.model import ForecastSource, SolarForecast, version
@@ -170,15 +174,17 @@ class SolarForecastBuilder:
         """Record effective output, selected model names and alternate comparison references."""
         forecast = selection.forecast
         if forecast is not physical.baseline:
+            body = {
+                "forecast": forecast_document(forecast),
+                **physical.weather_provenance,
+                "source_selection": selection.statuses,
+                "ha_references": selection.ha_references,
+            }
             self.store.archive(
                 "forecast",
                 forecast.version,
-                {
-                    "forecast": forecast_document(forecast),
-                    **physical.weather_provenance,
-                    "source_selection": selection.statuses,
-                    "ha_references": selection.ha_references,
-                },
+                body,
+                references=solar_forecast_references(body),
             )
         self.store.archive(
             "source-choice",
@@ -394,10 +400,12 @@ class SolarForecastBuilder:
             alternatives.append(physical.candidate)
         if selection.ha:
             alternatives.append(self._archive_ha_alternative(inputs, physical.baseline, selection))
+        body = {"forecasts": [row.version for row in alternatives], **physical.weather_provenance}
         self.store.archive(
             "quality-candidates",
             selection.forecast.version,
-            {"forecasts": [row.version for row in alternatives], **physical.weather_provenance},
+            body,
+            references=quality_candidate_references("solar", body),
         )
 
     def _archive_ha_alternative(self, inputs, baseline, selection):

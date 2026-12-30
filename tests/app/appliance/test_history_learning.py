@@ -439,11 +439,11 @@ def test_failed_checkpoint_write_rolls_back_profile_and_archive(service, monkeyp
     begin(service, start, start + timedelta(hours=6))
     previous, original = deepcopy(service.state), service.documents.write
 
-    def fail_pointer(name, value):
+    def fail_pointer(name, value, **kwargs):
         """Reject the current pointer after cycle and state-version writes within the transaction."""
         if name == "appliance-state.json":
             raise OSError("Fixture database outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail_pointer)
     with pytest.raises(OSError):
@@ -463,11 +463,11 @@ def test_progress_only_updates_do_not_archive_models_and_failed_progress_stays_r
     stored = service.documents.read("appliance-progress.json")
     original = service.documents.write
 
-    def fail_progress(name, value):
+    def fail_progress(name, value, **kwargs):
         """Reject a progress-only write before any in-memory checkpoint can advance."""
         if name == "appliance-progress.json":
             raise OSError("Fixture progress outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail_progress)
     with pytest.raises(OSError):

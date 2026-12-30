@@ -876,7 +876,7 @@ def test_language_choice_applies_when_workspace_content_is_inaccessible(app_page
 def _open_access_workspace(app_page):
     """Use real ingress authentication and the real desktop/mobile workspace shell."""
     page, url = app_page
-    page.goto(url + "/workspace?page=%2Faccess")
+    page.goto(url + "/workspace?page=%2Fai-access")
     content = page.frame_locator("#workspace-content")
     expect(content.locator("#mcp-access")).to_be_visible()
     return page, content
@@ -890,7 +890,7 @@ def _apply_dutch(page):
 
 def _begin_access_language_change(page, content):
     _apply_dutch(page)
-    warning = content.get_by_role("alertdialog", name="Switch language and reload Access?")
+    warning = content.get_by_role("alertdialog", name="Switch language and reload AI access?")
     expect(warning).to_be_visible()
     return warning
 
@@ -915,6 +915,7 @@ def test_language_switch_asks_before_discarding_mcp_network_draft(app_page):
     page, url = app_page
     _enable_https_access_fixture(page, url)
     page, content = _open_access_workspace(app_page)
+    content.get_by_role("tab", name="Manage").click()
     scope = content.get_by_label("HTTPS network access")
     scope.select_option("local")
     networks = content.get_by_label("Allowed local networks")
@@ -926,13 +927,15 @@ def test_language_switch_asks_before_discarding_mcp_network_draft(app_page):
     expect(networks).to_have_value("192.168.11.0/24")
     warning = _begin_access_language_change(page, content)
     warning.get_by_role("button", name="Switch language", exact=True).click()
-    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+    expect(content.get_by_role("heading", name="AI-toegang", exact=True)).to_be_visible()
+    expect(content.get_by_role("heading", name="MCP", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_language_switch_protects_the_once_visible_mcp_token(app_page):
     """Cancel the language change without losing the one-time token display."""
     page, content = _open_access_workspace(app_page)
+    content.get_by_role("tab", name="Manual").click()
     content.get_by_role("button", name="Enable and create token").click()
     token = content.get_by_label("New read token")
     expect(token).to_be_visible()
@@ -983,7 +986,7 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
                 "Language: English",
                 "Nederlands",
                 "Apply",
-                "Switch language and reload Access?",
+                "Switch language and reload AI access?",
                 "OEP could not confirm that it will survive a restart.",
                 "Cancel",
                 "Share exact solver inputs via MCP",
@@ -999,7 +1002,7 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
                 "Taal: Nederlands",
                 "English",
                 "Toepassen",
-                "Taal wijzigen en Toegang herladen?",
+                "Taal wijzigen en AI-toegang herladen?",
                 "OEP kon niet bevestigen dat die na een herstart behouden blijft.",
                 "Annuleren",
                 "Exacte solver-invoer via MCP delen",
@@ -1046,6 +1049,7 @@ def test_language_switch_preserves_uncertain_access_policy_warning(
         save_label,
         status_text,
     ) = labels
+    content.get_by_role("tab", name="Beheren" if language == "nl" else "Manage").click()
     if policy == "solver-sharing":
         toggle = content.get_by_role("switch", name=sharing_label)
         expect(toggle).to_be_checked()
@@ -1085,12 +1089,21 @@ def test_language_switch_waits_for_mcp_disconnect_result(app_page):
         if route.request.method == "DELETE":
             hold(route)
         else:
-            route.fulfill(json={"has_grants": True, "clients": ["Example AI client"]})
+            route.fulfill(
+                json={
+                    "has_grants": True,
+                    "clients": [
+                        {"client_id": "a" * 43, "name": "Example AI client", "authorized_at": None}
+                    ],
+                }
+            )
 
     page.route(sharing, hold, times=1)
     page.route(url + "/v1/mcp-oauth/consent", consent)
     page, content = _open_access_workspace(app_page)
-    content.get_by_role("button", name="Disconnect all OAuth clients").click()
+    content.get_by_role("tab", name="Manage").click()
+    content.get_by_role("button", name="Disconnect Example AI client").click()
+    content.get_by_role("alertdialog").get_by_role("button", name="Disconnect", exact=True).click()
     expect(content.locator("html")).to_have_attribute("data-pendingdelete", "yes")
     _apply_dutch(page)
     status = content.locator("#access-language-wait")
@@ -1103,10 +1116,11 @@ def test_language_switch_waits_for_mcp_disconnect_result(app_page):
     pending["DELETE"].fulfill(status=503)
     expect(status).to_be_hidden()
     expect(content.locator("#mcp-clients-status")).to_have_text(
-        "Could not disconnect OAuth clients. Try again."
+        "Could not disconnect the assistant. Try again."
     )
     _apply_dutch(page)
-    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+    expect(content.get_by_role("heading", name="AI-toegang", exact=True)).to_be_visible()
+    expect(content.get_by_role("heading", name="MCP", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

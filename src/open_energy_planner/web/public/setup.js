@@ -5,7 +5,7 @@ import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantT
 import {guardNavigation, SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
-import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
+import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V, SINGLE_PHASE_COUNT} from "./grid-phases.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
@@ -255,7 +255,7 @@ function field(parent, title, key, value, options = {}) {
 /** Build a phase field within the existing inverter editor. */
 function addInverterPhase(settings, phase) {
     return field(settings, "Inverter phase", "phase", phase || "", {
-        choices: phaseOptions($("connection-phases").value === "1"),
+        choices: phaseOptions($("connection-phases").value === String(SINGLE_PHASE_COUNT)),
     });
 }
 
@@ -263,7 +263,7 @@ function addInverterPhase(settings, phase) {
 function updateInverterPhaseOptions() {
     for (const control of document.querySelectorAll('[data-key="phase"]')) {
         const previous = control.value;
-        const choices = phaseOptions($("connection-phases").value === "1");
+        const choices = phaseOptions($("connection-phases").value === String(SINGLE_PHASE_COUNT));
         control.replaceChildren();
         appendOptions(control, choices);
         control.value = choices.some(([value]) => value === previous) ? previous : "";

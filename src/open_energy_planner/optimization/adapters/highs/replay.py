@@ -41,9 +41,7 @@ def dispatch(problem, step, stored, commands):
     native = model.context.native
     _configure_native(native, physical, DEFAULT_REPLAY_TIME_LIMIT_SECONDS)
     deadline = perf_counter() + DEFAULT_REPLAY_TIME_LIMIT_SECONDS
-    deviations, following = _battery_deviations(
-        model.context, physical.batteries, commands, step.duration_h
-    )
+    deviations, following = _battery_deviations(model.context, physical, commands, step.duration_h)
     _lock_pv_commands(model.context, physical.pv_sources, commands)
     issue = prioritize_reserve(model, physical, deadline)
     if issue == "reserve_recovery_time_limit":
@@ -76,27 +74,42 @@ def _lock_pv_commands(context, sources, commands):
             )
 
 
-def _battery_deviations(context, batteries, commands, duration_h):
-    """Collect native deviations for fixed power and identify admitted grid-following units."""
-    native = context.native
+def _battery_deviations(context, problem, commands, duration_h):
+    """Separate fixed-target deviation from local correction before optimizing either."""
     deviations, following = [], False
-    for unit in batteries:
+    mapped_inverters = _phase_limited_inverters(problem)
+    for unit in problem.batteries:
         command = commands[unit.device_id]
         if command["mode"] == "follow_grid_target" and unit.can_follow_grid:
-            _limit_replay_following(context, unit.device_id, command, duration_h)
+            caps = _limit_replay_following(context, unit.device_id, command, duration_h)
+            # Retained one-direction commands keep their original replay semantics.
+            if caps and min(caps.values()) > 0 and unit.inverter_id in mapped_inverters:
+                _guard_local_replay(context, unit.device_id, problem, caps)
             following = True
-            continue
-        if command["mode"] != "fixed_power":
-            raise ValueError("Replay battery command mode is unsupported")
-        target = command["power_w"] * duration_h / WATTS_PER_KW
-        variables = context.binding("bat:" + unit.device_id).variables
-        signed = variables["discharge"][0] - variables["charge"][0]
-        deviation = native.addVariable(lb=0)
-        native.addConstr(deviation >= signed - target)
-        native.addConstr(deviation >= target - signed)
-        deviations.append(deviation)
-
+        else:
+            deviations.append(_fixed_replay_deviation(context, unit.device_id, command, duration_h))
     return deviations, following
+
+
+def _phase_limited_inverters(problem):
+    """Identify inverters whose replay must respect local-only correction."""
+    if problem.phase_import_limit_w is None:
+        return set()
+    return {inverter.inverter_id for inverter in problem.inverters if inverter.phase}
+
+
+def _fixed_replay_deviation(context, identity, command, duration_h):
+    """Measure deviation from the original signed fixed-power target."""
+    if command["mode"] != "fixed_power":
+        raise ValueError("Replay battery command mode is unsupported")
+    target = command["power_w"] * duration_h / WATTS_PER_KW
+    variables = context.binding("bat:" + identity).variables
+    signed = variables["discharge"][0] - variables["charge"][0]
+    native = context.native
+    deviation = native.addVariable(lb=0)
+    native.addConstr(deviation >= signed - target)
+    native.addConstr(deviation >= target - signed)
+    return deviation
 
 
 def _limit_replay_following(context, identity, command, duration_h):
@@ -108,10 +121,35 @@ def _limit_replay_following(context, identity, command, duration_h):
             direction: dispatch[f"{direction}_limit_w"] for direction in ("charge", "discharge")
         }
     else:
-        return
+        return None
     variables = context.binding("bat:" + identity).variables
-    for direction, cap_w in caps.items():
-        context.native.addConstr(variables[direction][0] <= cap_w * duration_h / WATTS_PER_KW)
+    energy_caps = {
+        direction: cap_w * duration_h / WATTS_PER_KW for direction, cap_w in caps.items()
+    }
+    for direction, cap in energy_caps.items():
+        context.native.addConstr(variables[direction][0] <= cap)
+    return energy_caps
+
+
+def _guard_local_replay(context, identity, problem, caps):
+    """Prevent local correction from drawing from the grid or transferring between batteries."""
+    native = context.native
+    variables = context.binding("bat:" + identity).variables
+    importing = context.binding("grid").variables["direction"][0]
+    native.addConstr(variables["charge"][0] <= caps["charge"] * (1 - importing))
+    native.addConstr(variables["discharge"][0] <= caps["discharge"] * importing)
+    others = [unit for unit in problem.batteries if unit.device_id != identity]
+    if not others:
+        return
+    hours_per_kw = problem.intervals[0].duration_h / WATTS_PER_KW
+    # An idle battery can have a forced direction below reserve.
+    for direction, opposite in (("charge", "discharge"), ("discharge", "charge")):
+        flowing = native.addBinary()
+        native.addConstr(variables[direction][0] <= caps[direction] * flowing)
+        for unit in others:
+            other = context.binding("bat:" + unit.device_id).variables[opposite][0]
+            other_cap = getattr(unit.battery, f"{opposite}_limit_w") * hours_per_kw
+            native.addConstr(other <= other_cap * (1 - flowing))
 
 
 def _prove_replay_objective(native, objective, deadline):

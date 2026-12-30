@@ -14,6 +14,7 @@ from homeassistant import bootstrap, loader
 from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.market_prices import MarketPriceBridge
 from tests.custom_component.support.chain import running_chain
@@ -138,6 +139,31 @@ def test_discovery_availability_retry_and_transfer_ownership(tmp_path):
         await hass.async_stop(force=True)
 
     asyncio.run(scenario())
+
+
+def test_transfer_loads_market_timezone_asynchronously():
+    """Use HA's async timezone loader before reporting market prices."""
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=Mock(return_value=[])))
+    bridge = MarketPriceBridge(hass)
+    request = {"market_area": "NL", "currency": "EUR", "days": []}
+    client = SimpleNamespace(request=AsyncMock())
+    load_zone = AsyncMock(wraps=dt_util.async_get_time_zone)
+
+    with patch.object(dt_util, "async_get_time_zone", load_zone):
+        asyncio.run(bridge.transfer(request, client))
+
+    load_zone.assert_awaited_once_with("Europe/Oslo")
+    client.request.assert_awaited_once_with(
+        "POST",
+        "/v1/ha/market-prices",
+        {
+            "market_area": "NL",
+            "currency": "EUR",
+            "available": False,
+            "reason": "not_configured",
+            "responses": [],
+        },
+    )
 
 
 def test_missing_diagnostic_uses_market_clock_and_close_cancels_work(tmp_path):

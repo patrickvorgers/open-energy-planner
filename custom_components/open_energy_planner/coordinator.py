@@ -94,7 +94,15 @@ def _plan_status_fields(status):
     if plan_id is not None:
         identifier(plan_id)
     suspended = _plan_status_suspension(status, enabled and plan_id is None)
+    _validate_command_retention(status, enabled and plan_id is None and not suspended)
     return enabled, revision, measurements_required, plan_id, suspended
+
+
+def _validate_command_retention(status, allowed):
+    """Permit retention only when the app is enabled and no offer is available."""
+    retain = status.get("retain_local_commands", False)
+    if type(retain) is not bool or (retain and not allowed):
+        raise ValueError("Invalid local command retention")
 
 
 def _plan_status_suspension(status, allowed):
@@ -134,6 +142,7 @@ class PlanCoordinator:
         """Initialize entry-local state, storage, listeners and the synchronization lock."""
         self.hass, self.entry, self.client = hass, entry, client
         self.schedule = Schedule()
+        self.pending_command_ack = None
         self.store = Store(hass, 1, f"{DOMAIN}.{projection_id(entry)}")
         self.listeners = []
         self.projection = self.schedule.project(dt_util.utcnow())
@@ -252,11 +261,11 @@ class PlanCoordinator:
             self.boundary_cancel()
             self.boundary_cancel = None
         from .ev import next_continuation_boundary
-        from .thermal import next_buffer_boundary
+        from .thermal import next_thermal_boundary
 
         boundaries = (
             self.schedule.next_refresh_boundary(now),
-            next_buffer_boundary(self, now),
+            next_thermal_boundary(self, now),
             next_continuation_boundary(self, now),
         )
         boundary = min((value for value in boundaries if value is not None), default=None)
@@ -529,7 +538,9 @@ class PlanCoordinator:
         except ClientResponseError as error:
             if error.status != HTTPStatus.CONFLICT:
                 raise
-            self.schedule.invalidate()
+            latest = await self.client.plan_status()
+            if self._same_intent(generation):
+                await self._apply_plan_status(latest)
             return False
 
     async def _publish_pending_plan_intent(self, generation):
@@ -601,15 +612,17 @@ class PlanCoordinator:
     ):
         """Confirm the candidate and current command authority before replacing the installed plan."""
         _, _, measurements_required, plan_id = authorization
+        if status.get("acknowledged_plan") == plan_id and self.pending_command_ack != plan_id:
+            return False
         reply = await self.client.plan(plan_id)
         if not self._same_observation_authority(generation, observation_generation):
             return False
         if reply.get("plan") is None:
-            self.schedule.invalidate()
             return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
         if not self._accepts_command_boundary(candidate, plan):
             return False
+        self.pending_command_ack = plan_id
         if not await self._confirm_received_plan(
             status, authorization, generation, observation_generation
         ):
@@ -618,6 +631,7 @@ class PlanCoordinator:
             self.revoke_observation_authority()
             return False
         self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
+        self.pending_command_ack = None
         self.schedule.suspended = False
         return True
 
@@ -665,7 +679,8 @@ class PlanCoordinator:
         enabled, revision, measurements_required, plan_id, suspended = _plan_status_fields(status)
 
         if revision != self.schedule.config_revision:
-            self.schedule.invalidate()
+            self.pending_command_ack = None
+            self.schedule.invalidate("configuration_changed")
             self.schedule.config_revision = revision
             self.refresh()
         self.planning_status = status.get("planning")
@@ -677,13 +692,21 @@ class PlanCoordinator:
             await self.save()
         elif enabled and not self.schedule.enabled:
             self.pending_enabled = False
+        self._apply_command_availability(status, plan_id, suspended)
+        return enabled, revision, measurements_required, plan_id
+
+    def _apply_command_availability(self, status, plan_id, suspended):
+        """Keep the active schedule unless the app withdraws command authority."""
         if suspended:
             self.schedule.suspended = True
             self.refresh()
+        elif status.get("retain_local_commands"):
+            self.schedule.suspended = False
         elif plan_id is None:
-            self.schedule.invalidate()
+            self.pending_command_ack = None
+            reason = (self.planning_status or {}).get("reason")
+            self.schedule.invalidate(reason or "command_withdrawn")
             self.refresh()
-        return enabled, revision, measurements_required, plan_id
 
     def _same_intent(self, generation):
         """Reject observations from a request that outlived a newer local action."""
@@ -837,7 +860,8 @@ class PlanCoordinator:
     def revoke_observation_authority(self):
         """Withdraw commands and prevent in-flight validation from bypassing a local source fault."""
         self.observation_generation += 1
-        self.schedule.invalidate()
+        self.pending_command_ack = None
+        self.schedule.invalidate("measurement_authority_changed")
         self.refresh()
 
     async def sync_observations(self, _now=None):

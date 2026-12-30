@@ -8,8 +8,7 @@
           "paused": "mdi:pause-circle-outline",
           "waiting_for_new_plan": "mdi:timer-sand",
           "not_ready": "mdi:alert-circle-outline",
-          "expired": "mdi:alert-circle-outline",
-          "stale": "mdi:alert-circle-outline"
+          "expired": "mdi:alert-circle-outline"
         }
       },
       "grid_mode": {

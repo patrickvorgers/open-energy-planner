@@ -45,7 +45,7 @@ MAX_REPOWISE_STATE_CHARACTERS = 10000
 MAX_PR_FILES = 150
 MAX_DOCUMENTATION_SCOPE_FILES = 20
 DOCUMENTATION_SCOPE_PATH = (
-    r"README\.md|CONTRIBUTING\.md|docs/index\.md|"
+    r"README\.md|CONTRIBUTING\.md|AGENTS\.md|docs/index\.md|"
     r"(?:docs/(?:users|development)|design)/(?!(?i:agents)\.md\Z)"
     r"[A-Za-z0-9][A-Za-z0-9_-]*\.md"
 )

@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict
 
 from open_energy_planner.demand.wire import forecast_document, parse_configuration
+from open_energy_planner.storage.document_reference import demand_component_references
 
 ARCHIVE_HASH_LENGTH = 64
 
@@ -57,7 +58,7 @@ class DemandStore:
                 "forecast-" + forecast.version + ".json", {"forecast": forecast_document(forecast)}
             )
 
-    def _archive(self, path, document):
+    def _archive(self, path, document, *, references=()):
         """Compare original predictions, leaving historical attachments untouched."""
         document = json.loads(json.dumps(document, default=str, allow_nan=False))
         if self.documents.exists(path):
@@ -70,7 +71,10 @@ class DemandStore:
             if previous != document:
                 raise ValueError("Existing demand forecast archive differs")
         else:
-            self.documents.write(path, document)
+            if references:
+                self.documents.write(path, document, references=references)
+            else:
+                self.documents.write(path, document)
 
     def archive_composite(self, forecast, components):
         """Retain the exact aggregate forecast and its original component predictions."""
@@ -91,4 +95,8 @@ class DemandStore:
                 if composite is not None
                 else {"selected": False, "components": components}
             )
-            self._archive("quality-components-" + forecast.version + ".json", component_reference)
+            self._archive(
+                "quality-components-" + forecast.version + ".json",
+                component_reference,
+                references=demand_component_references(component_reference),
+            )

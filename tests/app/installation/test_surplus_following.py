@@ -195,7 +195,10 @@ def test_http_plan_uses_one_charge_only_contract(monkeypatch):
             "plan": document,
         }
         repository = SimpleNamespace(committed_control_state=lambda: state)
-        live = SimpleNamespace(configuration=SimpleNamespace(revision="config"))
+        live = SimpleNamespace(
+            configuration=SimpleNamespace(revision="config"),
+            command_offer_withheld=False,
+        )
         app = web.Application()
         app.router.add_get(
             "/v1/ha/plan", plan_api.plan_handler(repository, live, asyncio.Lock(), dict)

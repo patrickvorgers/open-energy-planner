@@ -644,6 +644,9 @@ def _model_activity_evidence(store, events, operation):
         "end": NOW.isoformat(),
         "original_plan_id": "synthetic-plan",
         "contract_version": "synthetic-contract",
+        "kind": "demand",
+        "baseline": {"forecast_version": "a" * 64},
+        "candidate": {"forecast_version": "b" * 64},
     }
     original = {
         "valid_until": (NOW + timedelta(hours=1)).isoformat(),

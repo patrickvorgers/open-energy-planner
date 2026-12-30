@@ -114,6 +114,26 @@ def test_connected_vehicle_keeps_the_same_soc_series_without_charging_commands(a
     expect(legend).to_contain_text("Example EV: SoC")
 
 
+def inspect_optimizer_quarter(page, chart, hour):
+    """Point to the middle of a synthetic quarter using the rendered chart coordinates."""
+    chart.scroll_into_view_if_needed()
+    position = chart.evaluate(
+        """(canvas, hour) => {
+            const chart = Chart.getChart(canvas);
+            return {
+                x: chart.scales.x.getPixelForValue(Date.UTC(2026, 10, 4, hour, 7)),
+                y: (chart.chartArea.top + chart.chartArea.bottom) / 2,
+            };
+        }""",
+        hour,
+    )
+    if page.viewport_size["width"] == 390:
+        chart.tap(position=position)
+    else:
+        chart.hover(position=position)
+    return page.locator("#plan-chart-tooltip")
+
+
 @pytest.mark.parametrize("app_site", ["documentation_with_plan_history"], indirect=True)
 def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     """Exercise actual plan reads, aligned clipping, full period labels and responsive inspection."""
@@ -175,6 +195,13 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     assert blocks.count() > 1
     page.locator('[data-hours="0"]').click()
     assert blocks.count() > 1
+    quarter = inspect_optimizer_quarter(page, chart, 7)
+    expect(quarter.locator(".chart-tooltip-explanation")).to_have_text("Zero on the meter: Active")
+    destination = Path("results/ci/documentation-examples")
+    destination.mkdir(parents=True, exist_ok=True)
+    page.screenshot(
+        path=destination / f"planning-zero-grid-tooltip-{page.viewport_size['width']}.png"
+    )
     previous_tooltip = tooltip.element_handle()
     assert previous_tooltip is not None
     page.locator("#plan-version").select_option("documentation-inactive")
@@ -182,6 +209,8 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     expect(blocks).to_have_count(0)
     expect(tooltip).to_have_count(1)
     assert not previous_tooltip.evaluate("element => element.isConnected")
+    quarter = inspect_optimizer_quarter(page, chart, 7)
+    expect(quarter).to_contain_text("Zero on the meter: Inactive")
 
 
 def _publish_named_installation_example(page, url):

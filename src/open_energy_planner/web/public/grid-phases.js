@@ -3,27 +3,34 @@ import {message} from "./app-language.js";
 
 export const LEGACY_THREE_PHASE_ABOVE_W = 9200;
 export const DEFAULT_PHASE_VOLTAGE_V = 230;
-const PHASES = ["L1", "L2", "L3"];
+export const SINGLE_PHASE_COUNT = 1;
+export const THREE_PHASE_COUNT = 3;
+export const SUPPORTED_PHASE_COUNTS = [SINGLE_PHASE_COUNT, THREE_PHASE_COUNT];
+const THREE_PHASE_ASSIGNMENT = "3";
+const PHASE_L1 = "L1";
+const PHASES = [PHASE_L1, "L2", "L3"];
 
 export function inferredPhases(importLimitW) {
-    return importLimitW > LEGACY_THREE_PHASE_ABOVE_W ? 3 : 1;
+    return importLimitW > LEGACY_THREE_PHASE_ABOVE_W ? THREE_PHASE_COUNT : SINGLE_PHASE_COUNT;
 }
 
 export function phaseCountLabel(count) {
-    return message(count === 1 ? "Single-phase" : "Three-phase");
+    return message(count === SINGLE_PHASE_COUNT ? "Single-phase" : "Three-phase");
 }
 
 export function phaseLabel(value) {
     if (!value) return message("Not set (total limit only)");
-    if (value === "3") return message("Three-phase");
+    if (value === THREE_PHASE_ASSIGNMENT) return message("Three-phase");
     return message("Single-phase on {0}", value);
 }
 
 export function phaseOptions(singleInverter = false) {
-    return (singleInverter ? ["", "L1"] : ["", "3", ...PHASES]).map(value => [value, phaseLabel(value)]);
+    return (singleInverter ? ["", PHASE_L1] : ["", THREE_PHASE_ASSIGNMENT, ...PHASES]).map(value => [value, phaseLabel(value)]);
 }
 
 export function effectiveChargingPhases(capability, assignment, connection) {
-    if (![1, 3].includes(capability) || !["3", ...PHASES].includes(assignment)) return null;
-    return connection === 3 && assignment === "3" && capability === 3 ? 3 : 1;
+    if (!SUPPORTED_PHASE_COUNTS.includes(capability) || ![THREE_PHASE_ASSIGNMENT, ...PHASES].includes(assignment)) return null;
+    return connection === THREE_PHASE_COUNT
+        && assignment === THREE_PHASE_ASSIGNMENT
+        && capability === THREE_PHASE_COUNT ? THREE_PHASE_COUNT : SINGLE_PHASE_COUNT;
 }

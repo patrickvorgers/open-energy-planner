@@ -6,7 +6,9 @@ from datetime import timedelta
 import pytest
 
 from open_energy_planner.appliances.cycles import history
-from open_energy_planner.appliances.cycles.service import ApplianceService
+from open_energy_planner.appliances.cycles.service import ApplianceService, separate_progress
+from open_energy_planner.storage.adapters.lifecycle.schema import META
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.appliance.support import (
     ENTITY,
     NOW,
@@ -31,6 +33,27 @@ def test_first_complete_fine_cycle_is_usable_and_survives_restart(service):
     restored.configure(ENTITY, True)
     task = restored.submit(ENTITY, "first-cycle", NOW, NOW + timedelta(hours=4), NOW)
     assert task["profile"] == json.loads(json.dumps(row["profile"]))
+
+
+def test_migrated_cycle_and_task_keep_the_same_planning_inputs(service, tmp_path):
+    """Restart from a converted snapshot and reuse the original recorded cycle and task."""
+    service.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
+    service.configure(ENTITY, True)
+    task = service.submit(ENTITY, "existing-cycle", NOW, NOW + timedelta(hours=4), NOW)
+    old_revision = service.planning_revision
+    old_cycles = list(service.documents.iter_prefix("appliance-detected-"))
+    archived, _ = separate_progress(service.state)
+    service.documents.write("appliance-state.json", archived)
+    with service.documents.engine.begin() as writer:
+        writer.execute(META.update().where(META.c.id == 1).values(version=4))
+
+    SqlPlanRepository(tmp_path, engine=service.documents.engine)
+    restored = ApplianceService(service.documents, service.consumers)
+    assert restored.state["tasks"][ENTITY] == json.loads(json.dumps(task))
+    assert list(restored.documents.iter_prefix("appliance-detected-")) == old_cycles
+    assert restored.planning_revision == old_revision
+    restored.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
+    assert restored.document()["devices"][0]["profile"]["samples"] == 1
 
 
 def test_first_hourly_cycle_is_usable_before_the_backfill_finishes(service):
@@ -198,11 +221,11 @@ def test_failed_evidence_commit_cannot_advance_profile_or_cache(service, monkeyp
     """A failed SQL document write rolls back raw evidence and leaves a retry equivalent to a fresh import."""
     original = service.documents.write
 
-    def fail(name, value):
+    def fail(name, value, **kwargs):
         """Fail after raw evidence insertion to exercise transaction rollback."""
         if name == "appliance-state.json":
             raise OSError("Synthetic model write failure")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail)
     with pytest.raises(OSError):

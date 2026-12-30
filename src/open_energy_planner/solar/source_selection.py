@@ -45,6 +45,7 @@ from open_energy_planner.solar.learning import (
 )
 from open_energy_planner.solar.model_policy import MIN_ABSOLUTE_GAIN_KWH, MIN_RELATIVE_GAIN
 from open_energy_planner.solar.wire import document
+from open_energy_planner.storage.document_reference import solar_day_references
 from open_energy_planner.weather.run import FORECAST_WEATHER_POLICY
 
 HOUR = timedelta(hours=1)
@@ -551,7 +552,7 @@ def _save_comparison_capture(documents, prefix, capture, models):
             and not documents.exists(target)
             and ForecastSource.PVWATTS in capture.body["models"]
         ):
-            documents.write(target, capture.body)
+            documents.write(target, capture.body, references=solar_day_references(capture.body))
     except OSError:
         evidence_issue = "Solar accuracy evidence could not be saved"
     return evidence_issue

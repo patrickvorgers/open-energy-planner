@@ -642,6 +642,8 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     archive, monkeypatch
 ):
     """Each SQL backend verifies three batches and repairs incomplete rows transactionally."""
+    from open_energy_planner.storage.document_reference import DocumentReference
+
     engine, _root = archive
     documents = SqlDocuments(engine, "planning")
     references = {"a" * 64, "b" * 64}
@@ -650,6 +652,10 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
         f"archive-verification-{index}": value for index in range(2 * ARCHIVE_BATCH_ROWS + 3)
     }
     names = tuple(expected)
+    declared = {
+        name: tuple(DocumentReference("demand", ref) for ref in references) for name in names
+    }
+    wrong = tuple(DocumentReference("demand", ref) for ref in ("b" * 64, "c" * 64))
     missing, bad_payload = names[0], names[ARCHIVE_BATCH_ROWS]
     missing_metadata, wrong_links = names[-2:]
     damages = {missing, bad_payload, missing_metadata, wrong_links}
@@ -662,14 +668,14 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     with documents.transaction():
         for name in expected:
             if name != missing:
-                documents.write(name, {} if name == bad_payload else value)
+                documents.write(
+                    name, {} if name == bad_payload else value, references=declared[name]
+                )
         connection = documents.pending.connection
         connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
         index_document(
             connection,
-            DocumentIndexRequest(
-                documents.namespace, wrong_links, {"references": ["b" * 64, "c" * 64]}
-            ),
+            DocumentIndexRequest(documents.namespace, wrong_links, {}, references=wrong),
         )
 
     def index_state():
@@ -686,9 +692,9 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     writes, batch_sizes = [], []
     write, indexed_payloads = documents.write, documents._indexed_payloads
 
-    def track_writes(name, content):
+    def track_writes(name, content, **kwargs):
         writes.append(name)
-        return write(name, content)
+        return write(name, content, **kwargs)
 
     def track_batches(names):
         batch_sizes.append(len(names))
@@ -697,17 +703,20 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     monkeypatch.setattr(documents, "write", track_writes)
     monkeypatch.setattr(documents, "_indexed_payloads", track_batches)
     with pytest.raises(OSError, match="synthetic pointer failure"), documents.transaction():
-        documents.ensure_unchanged(expected)
+        documents.ensure_unchanged(expected, references=declared)
         raise OSError("synthetic pointer failure")
 
-    assert index_state() == (None, {"b" * 64, "c" * 64})
+    assert index_state() == (None, {target.index_key() for target in wrong})
     assert documents.read_many([missing, bad_payload]) == {bad_payload: {}}
     assert set(writes) == damages
     assert batch_sizes == [ARCHIVE_BATCH_ROWS, ARCHIVE_BATCH_ROWS, 3]
     writes.clear()
     batch_sizes.clear()
-    documents.ensure_unchanged(expected)
-    assert index_state() == (missing_metadata, references)
+    documents.ensure_unchanged(expected, references=declared)
+    assert index_state() == (
+        missing_metadata,
+        {target.index_key() for target in declared[wrong_links]},
+    )
     assert documents.read_many([missing, bad_payload]) == {missing: value, bad_payload: value}
     assert set(writes) == damages
     assert batch_sizes == [ARCHIVE_BATCH_ROWS, ARCHIVE_BATCH_ROWS, 3]
@@ -1030,6 +1039,9 @@ def test_model_decision_evidence_roundtrip_and_atomic_index(archive, monkeypatch
     store = SelectionStore(documents)
     capture = {
         "original_plan_id": "original",
+        "kind": "solar",
+        "baseline": {"forecast_version": "a" * 64},
+        "candidate": {"forecast_version": "b" * 64},
         "start": "2026-10-22T00:00:00+00:00",
         "end": "2026-10-24T00:00:00+00:00",
         "fraction": 0.12345678912345678,
@@ -1043,11 +1055,11 @@ def test_model_decision_evidence_roundtrip_and_atomic_index(archive, monkeypatch
     changed = {**capture, "original_plan_id": "replacement"}
     original_write = documents.write
 
-    def reject_pointer(name, value):
+    def reject_pointer(name, value, **kwargs):
         """Fail after the immutable insert but before its current-index pointer can commit."""
         if name == SELECTION_INDEX:
             raise OSError("fixture pointer outage")
-        original_write(name, value)
+        original_write(name, value, **kwargs)
 
     monkeypatch.setattr(documents, "write", reject_pointer)
     with pytest.raises(OSError):
@@ -1118,11 +1130,11 @@ def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(arch
     previous = deepcopy(reopened.state)
     original_write = reopened.documents.write
 
-    def fail_pointer(name, value):
+    def fail_pointer(name, value, **kwargs):
         """Fail after version/task writes to prove rollback and unchanged in-memory authority."""
         if name == STATE_KEY:
             raise OSError("fixture outage")
-        original_write(name, value)
+        original_write(name, value, **kwargs)
 
     monkeypatch.setattr(reopened.documents, "write", fail_pointer)
     with pytest.raises(OSError):
@@ -1160,11 +1172,11 @@ def test_cancelled_historical_feedback_is_atomic_and_cannot_replace_current_work
     previous = tasks.documents.read(canonical_key)
     original_write = tasks.documents.write
 
-    def fail_latest(key, value):
+    def fail_latest(key, value, **kwargs):
         """Fail the canonical write after the immutable feedback snapshot to prove transaction rollback."""
         if key == canonical_key:
             raise OSError("fixture archive outage")
-        original_write(key, value)
+        original_write(key, value, **kwargs)
 
     monkeypatch.setattr(tasks.documents, "write", fail_latest)
     end = now + timedelta(hours=2)
@@ -1765,3 +1777,25 @@ def test_concurrent_solar_series_writers_publish_one_complete_manifest(archive):
         restored.documents.read("block-" + item["block"] + ".json")["hours"] == [row]
         for item, row in zip(manifest["blocks"], rows, strict=True)
     )
+
+
+def test_snapshot_reader_rejects_missing_or_mismatched_version(archive):
+    """Distinguish a missing document from a version that no longer matches its content."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "planning")
+    snapshot = {"devices": {"sensor.washer": {"shiftable": True}}, "tasks": {}}
+    documents.write_appliance_snapshot("appliance-state.json", snapshot)
+    with engine.connect() as connection:
+        name = connection.scalar(
+            select(DOCUMENTS.c.name).where(DOCUMENTS.c.name.startswith("appliance-device-version-"))
+        )
+    assert documents.read(name) == {
+        "entity": "sensor.washer",
+        "state": {"shiftable": True},
+    }
+    documents.write(name, {"entity": "sensor.washer", "state": {"shiftable": False}})
+    with pytest.raises(ValueError, match="Invalid appliance snapshot version"):
+        documents.read("appliance-state.json")
+    documents.delete(name)
+    with pytest.raises(ValueError, match="Missing appliance snapshot version"):
+        documents.read_many(("appliance-state.json",))

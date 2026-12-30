@@ -1,4 +1,4 @@
-# MCP access
+# AI access
 
 MCP stands for Model Context Protocol. It lets a compatible AI assistant ask Open Energy Planner
 for live and historical energy data. For example, ask why the battery is
@@ -7,8 +7,8 @@ saved last week. The connection gives the assistant read access only.
 
 ## Connect over HTTPS
 
-1. Open Open Energy Planner from Home Assistant and go to **Settings → Access**.
-   Access checks whether the MCP server is reachable at the same HTTPS address.
+1. Open Open Energy Planner from Home Assistant and go to **Settings → AI access**.
+   In **Connect**, OEP checks whether the MCP server is reachable at the same HTTPS address.
 2. Select **Copy HTTPS URL** and add it as a Streamable HTTP MCP server in a
    client that supports OAuth with dynamic client registration and PKCE.
    **Copy HTTPS setup prompt** gives your assistant the URL and these instructions.
@@ -23,29 +23,36 @@ proxy configuration. It must route the MCP and OAuth API paths and both discover
 paths to Home Assistant. The client must be able to reach that address. The
 connection uses Home Assistant's existing TLS endpoint and certificate.
 
-The MCP server URL ends in **/api/open_energy_planner/mcp**. If Access reports
+The MCP server URL ends in **/api/open_energy_planner/mcp**. If **Connect** reports
 that HTTPS is unavailable, check the HTTPS address and the reverse proxy's
 routing for **/api/open_energy_planner/**,
 **/.well-known/oauth-protected-resource/api/open_energy_planner/mcp** and
 **/.well-known/oauth-authorization-server/api/open_energy_planner/oauth**. Leave the local MCP port off your
 router's forwarding rules.
 
-**Authorized clients** lists clients with a current OAuth grant by their registered
-names. Use **Disconnect all OAuth clients** in Access to revoke their access immediately.
+In **Manage**, **Authorized clients** lists current OAuth connections with their
+registered names and the authorization time when available. Choose **Disconnect**
+on a row and confirm to revoke that connection's access. Other connections keep
+working, including other registrations with the same name. To reconnect, start
+the OAuth sign-in again in that assistant.
 A previously connected client needs fresh consent to reconnect. Its registration
 expires 90 days after its last successful OAuth token exchange.
 
 ### Limit HTTPS to your local networks
 
-Under **Connect with HTTPS**, choose **Local networks only** in **HTTPS network access**.
-If you have no saved networks, Access can prefill the subnets detected on Home
-Assistant's primary network connection. Review the suggestion before saving.
-Separate private IPv4 or unique-local IPv6 subnets with commas, for example
-`192.168.1.0/24, 10.20.0.0/24`. Select **Save network access**.
-If an entry is invalid, correct it and save again. The last saved policy stays active.
+1. Open **Manage → Network and data sharing**.
+2. In **HTTPS network access**, choose **Local networks only**. This shows
+   **Allowed local networks**. If you have no saved networks, OEP can prefill the
+   subnets detected on Home Assistant's primary network connection.
+3. Review any suggested networks and enter the private IPv4 or unique-local IPv6
+   subnets to allow, separated by commas. For example, enter
+   `192.168.1.0/24, 10.20.0.0/24`.
+4. Select **Save network access** and confirm that **Network access saved.** appears.
+   If an entry is invalid, correct it and save again. The last saved policy stays active.
+
 The setting applies immediately, including to clients that already have a token.
 Existing installations start with **Allow local and remote connections**.
-If Access cannot load the saved network settings, choose the intended scope before selecting
+If OEP cannot load the saved network settings, choose the intended scope before selecting
 **Replace network access**.
 
 For a reverse proxy, configure Home Assistant to trust the proxy and receive the
@@ -56,7 +63,7 @@ it while at home. For clients on your home network, the same HTTPS URL can work
 with a local DNS override if your router changes the apparent source address.
 
 The setting covers HTTPS discovery, OAuth and MCP requests. You can still open
-Home Assistant and change Access settings through its existing sign-in. Manual
+Home Assistant and change AI access settings through its existing sign-in. Manual
 HTTP access keeps its separate setting and credential.
 
 ## Connect manually with HTTP
@@ -64,11 +71,11 @@ HTTP access keeps its separate setting and credential.
 Use this option on a trusted local network. Local HTTP sends the dedicated read
 token without encryption.
 
-1. In Home Assistant, open **Settings → Access** in Open Energy Planner. The
+1. In Home Assistant, open **Settings → AI access** in Open Energy Planner and select **Manual**. The
    host starts with the hostname from the current browser address. Edit it if
    your MCP client needs a local hostname or IP address.
 2. The read-only port comes from the app's Network settings in Home Assistant.
-   When a port is configured, Access shows the full URL. Select **Copy URL**
+   When a port is configured, **Manual** shows the full URL. Select **Copy URL**
    or **Copy setup prompt**. The prompt includes the URL and setup instructions.
 3. Select **Enable and create token**. Copy the read token while it is displayed
    and enter it privately in your client's credential settings.
@@ -85,7 +92,7 @@ url = "http://homeassistant.local:61531/mcp"
 bearer_token_env_var = "OEP_MCP_TOKEN"
 ```
 
-Restart Codex and use **/mcp** to verify the connection. In Access, use
+Restart Codex and use **/mcp** to verify the connection. In **Manual**, use
 **Replace token** to invalidate the previous manual token or **Revoke and
 disable** to turn off manual access.
 
@@ -95,7 +102,7 @@ disable** to turn off manual access.
 flowchart TD
     Client["MCP client"] -->|"HTTPS and OAuth token"| HA["Home Assistant HTTPS"]
     Client -->|"LAN HTTP and read token"| LAN["Supervisor port mapping"]
-    Browser["Consent browser"] -->|"Authenticated ingress"| Access["Settings → Access"]
+    Browser["Consent browser"] -->|"Authenticated ingress"| Access["Settings → AI access"]
     HA -->|"Client IP over paired, pinned TLS"| Policy["HTTPS network policy"]
     Policy --> OAuth["OAuth and read-only MCP"]
     Access -->|"Save allowed networks"| Policy
@@ -160,7 +167,7 @@ estimate (W/m²). Missing observations stay blank. Open the selected day in
 Ordinary MCP access includes solver diagnostics. A private capture can contain
 exact household forecasts, prices and configured device inputs. Export starts
 disabled. A Home Assistant administrator can turn on **Share exact solver
-inputs via MCP** directly below the HTTPS connection details. An existing
+inputs via MCP** under **Manage → Network and data sharing**. An existing
 administrator-authorized HTTPS OAuth connection can then download available
 captures. On first enablement, eligible connections from earlier versions are
 recognized automatically. Switching sharing off immediately blocks further

@@ -333,12 +333,12 @@ def _meter_problem(phase, maximum_w, *, connection=3):
 @pytest.mark.parametrize(
     ("phase", "maximum_w", "expected_mode", "charge_cap_w", "discharge_cap_w"),
     [
-        ("3", 3000, "zero_grid", 0, 2046),
-        ("3", 2026, "zero_grid", 0, 2026),
-        ("3", 2025, "zero_grid", 0, 2025),
-        ("L1", 3000, "zero_grid", 0, 2046),
-        ("L2", 3000, "zero_grid", 0, 2046),
-        ("L3", 3000, "zero_grid", 0, 2046),
+        ("3", 3000, "zero_grid", 3000, 3000),
+        ("3", 2026, "zero_grid", 3000, 2026),
+        ("3", 2025, "zero_grid", 3000, 2025),
+        ("L1", 3000, "zero_grid", 3000, 3000),
+        ("L2", 3000, "zero_grid", 3000, 3000),
+        ("L3", 3000, "zero_grid", 3000, 3000),
         ("", 3000, "zero_grid", 3000, 3000),
     ],
 )
@@ -367,7 +367,7 @@ def test_meter_following_uses_the_sum_of_three_phases(
 
 @pytest.mark.parametrize(
     ("phase", "charge_cap_w", "discharge_cap_w"),
-    [("", 3000, 3000), ("L1", 0, 2046)],
+    [("", 3000, 3000), ("L1", 3000, 3000)],
 )
 def test_one_phase_connection_follows_its_whole_meter(phase, charge_cap_w, discharge_cap_w):
     """Use the same L1 meter for both a mapped and a legacy installation."""
@@ -399,7 +399,7 @@ def test_one_phase_connection_follows_its_whole_meter(phase, charge_cap_w, disch
 def test_phase_grid_following_can_charge_from_solar_on_eligible_inverters(
     connection, phase, island_mode, expected_mode
 ):
-    """Publish a 1,200 W solar-only command where whole-meter charging is eligible."""
+    """Follow both directions with 3 kW caps when connected and keep the island charge fixed."""
     inputs = _meter_problem(phase, 3000, connection=connection)
     interval = replace(
         inputs.intervals[0],
@@ -440,21 +440,130 @@ def test_phase_grid_following_can_charge_from_solar_on_eligible_inverters(
     assert command.grid_control_mode == expected_mode
     assert target.power_w == (None if expected_mode == "zero_grid" else -1200)
     assert target.dispatch.charge_source == "surplus_only"
-    assert target.dispatch.charge_limit_w == 1200
-    assert target.dispatch.discharge_destination == "disabled"
-    assert target.dispatch.discharge_limit_w == 0
+    assert target.dispatch.charge_limit_w == (1200 if island_mode else 3000)
+    assert target.dispatch.discharge_destination == (
+        "disabled" if island_mode else "self_consumption_only"
+    )
+    assert target.dispatch.discharge_limit_w == (0 if island_mode else 3000)
 
     if expected_mode == "zero_grid":
         commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
         higher_solar = replace(interval, pv_kwh=0.75, pv_sources=(("roof", 0.75),))
         flow, _ = dispatch(inputs, higher_solar, {"battery": 5}, commands)
-        assert flow.batteries[0].charge_kwh == pytest.approx(0.30)
-        assert flow.grid_export == pytest.approx(0.20)
+        assert flow.batteries[0].charge_kwh == pytest.approx(0.50)
+        assert flow.grid_export == pytest.approx(0)
         no_solar = replace(interval, pv_kwh=0, pv_sources=(("roof", 0),))
         flow, _ = dispatch(inputs, no_solar, {"battery": 5}, commands)
         assert flow.batteries[0].charge_kwh == pytest.approx(0)
-        assert flow.batteries[0].discharge_kwh == pytest.approx(0)
-        assert flow.grid_import == pytest.approx(0.25)
+        assert flow.batteries[0].discharge_kwh == pytest.approx(0.25)
+        assert flow.grid_import == pytest.approx(0)
+
+
+def test_grid_following_cannot_widen_unattributed_charging(monkeypatch):
+    """Keep surplus charging directional when its validated route evidence cannot be projected."""
+    inputs = _meter_problem("3", 3000)
+    opening = replace(inputs.intervals[0], load_kwh=0.05)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, initial_kwh=5))
+    inputs = replace(inputs, intervals=(opening,), batteries=(unit,))
+    result = solve(inputs)
+    assert result.plan.flows[0].batteries[0].charge_kwh > 0
+    assert result.plan.flows[0].grid_import == pytest.approx(0)
+    monkeypatch.setattr(
+        "open_energy_planner.installation.commands.battery_flow_attribution", lambda *_args: []
+    )
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    assert packet.steps[0].command.grid_control_mode == "inactive"
+    assert packet.steps[0].command.devices[0].dispatch.discharge_limit_w == 0
+
+
+@pytest.mark.parametrize("inverter_phase", ["3", "L1"])
+@pytest.mark.parametrize("surplus_first", [True, False])
+def test_grid_following_reverses_within_one_quarter(surplus_first, inverter_phase):
+    """Cover 1.26 kW of net demand or absorb solar surplus with the same archived command."""
+    inputs = _meter_problem(inverter_phase, 3000)
+    opening = replace(
+        inputs.intervals[0], load_kwh=0.315, pv_kwh=0.55, pv_sources=(("roof", 0.55),)
+    )
+    unit = replace(
+        inputs.batteries[0],
+        battery=replace(inputs.batteries[0].battery, initial_kwh=5),
+    )
+    inputs = replace(
+        inputs,
+        intervals=(opening,),
+        inverters=(replace(inputs.inverters[0], hybrid=True),),
+        batteries=(unit,),
+        pv_sources=(replace(inputs.pv_sources[0], inverter_id="storage"),),
+    )
+    result = solve(inputs)
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    command = packet.steps[0].command
+    target = command.devices[0].dispatch
+    assert command.grid_control_mode == "zero_grid"
+    assert target.charge_source == "surplus_only"
+    assert target.charge_limit_w == 3000
+    assert target.discharge_limit_w == 3000
+    assert target.discharge_destination == "self_consumption_only"
+
+    commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
+    stored = {"battery": 5}
+    for index, surplus in enumerate((surplus_first, not surplus_first)):
+        # In 7.5 minutes 1.26 kW uses 0.1575 kWh and 2.2 kW of PV supplies 0.275 kWh.
+        solar_kwh = 0.275 if surplus else 0
+        realized = replace(
+            opening,
+            start=START + timedelta(minutes=7.5 * index),
+            duration_h=0.125,
+            load_kwh=0.1575,
+            pv_kwh=solar_kwh,
+            pv_sources=(("roof", solar_kwh),),
+        )
+        flow, _ = dispatch(inputs, realized, stored, commands)
+        battery_flow = flow.batteries[0]
+        assert flow.grid_import == pytest.approx(0)
+        assert flow.grid_export == pytest.approx(0)
+        assert battery_flow.charge_kwh == pytest.approx(0.1175 if surplus else 0)
+        assert battery_flow.discharge_kwh == pytest.approx(0 if surplus else 0.1575)
+        stored["battery"] = battery_flow.end_kwh
+
+
+@pytest.mark.parametrize("island_mode", [False, True])
+def test_grid_following_preserves_calibration_hold_and_island_permissions(island_mode):
+    """Even a zero-exchange interval cannot switch a held battery or enable island grid following."""
+    inputs = _meter_problem("3", 3000)
+    opening = replace(inputs.intervals[0], load_kwh=0.2385)
+    unit = inputs.batteries[0]
+    unit = replace(
+        unit,
+        battery=replace(unit.battery, initial_kwh=10),
+        calibration_hold_until=None if island_mode else START + timedelta(minutes=15),
+    )
+    inputs = replace(inputs, intervals=(opening,), batteries=(unit,))
+    if island_mode:
+        inputs = island_problem(inputs)
+    result = solve(inputs)
+    assert result.plan.flows[0].grid_import == pytest.approx(0)
+    assert result.plan.flows[0].grid_export == pytest.approx(0)
+    snapshot = InputSnapshot(
+        "phase",
+        "config",
+        START,
+        "measurement",
+        "forecast",
+        "prices",
+        inputs,
+        island_mode=island_mode,
+    )
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    command = packet.steps[0].command
+    assert command.grid_control_mode == "inactive"
+    assert command.devices[0].dispatch.discharge_limit_w == 0
 
 
 @pytest.mark.parametrize("second_segment_w", [0, 2046])
@@ -485,8 +594,8 @@ def test_phase_grid_following_uses_one_permission_across_billing_segments(second
     if second_segment_w:
         (step,) = packet.steps
         assert step.command.grid_control_mode == "zero_grid"
-        assert step.command.devices[0].dispatch.charge_limit_w == 0
-        assert step.command.devices[0].dispatch.discharge_limit_w == 2046
+        assert step.command.devices[0].dispatch.charge_limit_w == 3000
+        assert step.command.devices[0].dispatch.discharge_limit_w == 3000
     else:
         assert [step.command.grid_control_mode for step in packet.steps] == ["inactive", "inactive"]
         assert [step.command.devices[0].power_w for step in packet.steps] == [2046, 2046]
@@ -500,7 +609,7 @@ def test_phase_grid_following_uses_one_permission_across_billing_segments(second
 def test_forecast_replay_obeys_the_published_three_phase_dispatch(
     phase, stored_kwh, realized_load_w, grid_import_w, grid_export_w, discharge_w
 ):
-    """Replay the original directional permissions when measured load exceeds or falls below PV."""
+    """Preserve a legacy phase-mapped command that archived discharge only up to 2,046 W."""
     inputs = _meter_problem(phase, 3000)
     (battery,) = inputs.batteries
     restoring = replace(battery, battery=replace(battery.battery, recover_reserve=True))
@@ -509,6 +618,9 @@ def test_forecast_replay_obeys_the_published_three_phase_dispatch(
     result = solve(inputs)
     document = plan_document(snapshot, result, result.plan.costs, START)
     commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
+    commands["battery"]["dispatch"].update(
+        charge_source="disabled", charge_limit_w=0, discharge_limit_w=2046
+    )
     realized = replace(inputs.intervals[0], load_kwh=realized_load_w / 4000)
     flow, _ = dispatch(inputs, realized, {"battery": stored_kwh}, commands)
     assert flow.batteries[0].charge_kwh == 0

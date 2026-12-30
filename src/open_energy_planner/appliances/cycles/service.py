@@ -168,8 +168,7 @@ class ApplianceService:
                 self.documents.write(PROGRESS_KEY, progress)
             if archived != previous:
                 self._write_task_archives(archived["tasks"], previous["tasks"])
-                self.documents.write("appliance-state-" + digest(archived) + ".json", archived)
-                self.documents.write(STATE_KEY, archived)
+                self.documents.write_appliance_snapshot(STATE_KEY, archived)
         self.state = candidate
 
     def _write_task_archives(self, tasks, previous):

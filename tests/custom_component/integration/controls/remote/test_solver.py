@@ -30,11 +30,12 @@ def test_remote_real_solver_plan_reaches_actual_ha_entities():
             assert find(hass, "battery_power_target").state == "-4000"
             assert find(hass, "battery_control_mode").state == "fixed_power"
             assert find(hass, "open_energy_planner_status").state == "active"
-            plan = entry.runtime_data.schedule.document
-            assert (
-                datetime.fromisoformat(plan["steps"][-1]["end"])
-                - datetime.fromisoformat(plan["steps"][0]["start"])
-            ) == timedelta(hours=48)
+            schedule = entry.runtime_data.schedule
+            plan = schedule.document
+            assert plan["bounded_execution"] is True
+            accepted = schedule.plan
+            assert accepted.steps[-1].end == accepted.valid_until
+            assert (accepted.valid_until - accepted.steps[0].start) == timedelta(minutes=30)
             assert "independent_costs" not in plan
             async with (
                 ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
@@ -42,6 +43,10 @@ def test_remote_real_solver_plan_reaches_actual_ha_entities():
             ):
                 original = (await response.json())["plan"]
             assert original["plan_id"] == plan["plan_id"]
+            assert (
+                datetime.fromisoformat(original["steps"][-1]["end"])
+                - datetime.fromisoformat(original["steps"][0]["start"])
+            ) == timedelta(hours=48)
             assert original["independent_costs"]["objective"] == pytest.approx(-0.28)
             assert original["input_sha256"] == plan["input_sha256"]
             assert plan["input_sha256"]

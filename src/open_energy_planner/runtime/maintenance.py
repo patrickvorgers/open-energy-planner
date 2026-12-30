@@ -52,6 +52,7 @@ from open_energy_planner.storage.adapters.lifecycle.migration import (
     migrate_archive,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+    SCHEMA_CONVERSION,
     SCHEMA_PROGRESS,
     SchemaPhase,
 )
@@ -359,9 +360,13 @@ class MaintenanceHost:
             **(self.progress or {}),
         }
 
-    def update_schema_progress(self, phase, done, total):
+    def update_schema_progress(self, phase, done, total, conversion=None):
         """Keep the latest fixed conversion status on the gateway's event loop."""
         self.schema_progress = {"state": "running", "phase": phase, "done": done, "total": total}
+        if conversion is not None and phase not in {SchemaPhase.SAVING, SchemaPhase.RELEASING}:
+            self.schema_progress.update(
+                step=conversion.step, steps=conversion.total, conversion=conversion.label
+            )
         self.schema_started.set()
 
     async def _open_runtime_engine(self, url):
@@ -369,7 +374,7 @@ class MaintenanceHost:
         loop = asyncio.get_running_loop()
         context = SCHEMA_PROGRESS.set(
             lambda phase, done, total: loop.call_soon_threadsafe(
-                self.update_schema_progress, phase, done, total
+                self.update_schema_progress, phase, done, total, SCHEMA_CONVERSION.get()
             )
         )
 

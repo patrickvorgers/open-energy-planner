@@ -211,6 +211,11 @@ def restore_problem(record):
         rows = record[collection]
         if isinstance(rows, list):
             physical[collection] = [{"phase": "", **row} for row in rows]
+    thermal = record.get("thermal_work")
+    if isinstance(thermal, list):
+        physical["thermal_work"] = [
+            {"continuation_mode": None, "continuation_until": None, **row} for row in thermal
+        ]
     return _restore(physical, InstallationProblem)
 
 

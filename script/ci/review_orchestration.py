@@ -144,22 +144,22 @@ CODERABBIT_RATE_LIMIT_RETRY = (
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
 CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
-    r"@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I[’']ll (?:check|verify|look up) "
+    r"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{0,38}|`@[a-zA-Z0-9][a-zA-Z0-9-]{0,38}`) "
+    r"I[’']ll (?:check|verify|look up) "
     r"[a-zA-Z0-9][a-zA-Z0-9 ,’'-]{0,159}\."
-)
-CODERABBIT_NO_LEARNING = (
-    "> I couldn't check this conversation for new learnings, so no new learning was saved."
 )
 CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
 CODERABBIT_PLAN_INTRO = (
-    r"Your \[plan\]\([^)]+\) includes PR reviews "
-    r"subject to \[rate limits\]\([^)]+\)\. "
+    r"Your (?:plan|\[plan\]\([^)]+\)) includes PR reviews "
+    r"subject to (?:rate limits|\[rate limits\]\([^)]+\))\. "
 )
-CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will be available in"
+CODERABBIT_MODERN_STATUS_PHRASE = (
+    r"Reviews are available now|(?:More )?reviews will be available in"
+)
 CODERABBIT_QUOTA_STATUS = (
-    r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
+    r"(?:^|(?<=\. ))(?:More reviews|Reviews) will be available in ([1-9][0-9]{0,4}) (minutes)\.$"
 )
-CODERABBIT_QUOTA_LINE = rf"(?:{CODERABBIT_PLAN_INTRO})?(?:{CODERABBIT_QUOTA_STATUS})"
+CODERABBIT_AVAILABLE_LINE = rf"(?:{CODERABBIT_PLAN_INTRO})?Reviews are available now\."
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
     r"\[Add credits\]\(https://app\.greptile\.com/-/switch-tenant\?"
@@ -450,7 +450,17 @@ def _quota_retry_time(wait, created):
     return created + timedelta(seconds=seconds)
 
 
-LEARNING_CLOSURE = r"</?details(?:\s|>)"
+QUOTA_HIDDEN_HTML = (
+    r"(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)"
+    r"|<!--.*?(?:-->|\Z)|<(/?)(details|blockquote|pre|code)\b[^<>]*>"
+)
+QUOTA_MARKDOWN_QUOTE = r"(?m)^ {0,3}>[^\n]*(?:\n(?![ \t]*(?:$|<))[^\n]+)*"
+QUOTA_FINDINGS = r"\b(?:partial findings|review findings?)\b|\[p[0-9]+\]"
+QUOTA_NOTICE_EXCLUSIONS = (
+    rf"^[ \t]*(?:>|```|~~~|<|---)|{CODERABBIT_MODERN_STATUS_PHRASE}|rate limit exceeded|"
+    r"you're currently rate limited|you've used all free oss reviews for now|review limit reached|"
+    rf"{QUOTA_FINDINGS}"
+)
 
 
 def _next_learning_fence(marker, fence):
@@ -462,24 +472,74 @@ def _next_learning_fence(marker, fence):
     return fence
 
 
-def _closed_learning_content(content):
-    """Reject learning text that closes details outside a closed code fence."""
+def _quota_without_fences(message):
+    """Remove Markdown code blocks, preserving their paragraph boundaries."""
+    visible = []
     fence = None
-    for line in content.splitlines():
-        marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
+    for line in message.splitlines():
+        marker = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
         if marker is not None:
             fence = _next_learning_fence(marker, fence)
-        elif fence is None and re.search(LEARNING_CLOSURE, line, re.IGNORECASE):
-            return False
-    return fence is None
+        elif fence is None:
+            visible.append("" if re.match(r" {0,3}\t| {4}", line) else line)
+    return "\n".join(visible) if fence is None else None
 
 
-def _closed_quota_learning_details(note):
-    """Accept the learning envelope while treating fenced learning text as opaque."""
-    if not note.startswith(CODERABBIT_LEARNING_HEADER) or not note.endswith("\n</details>"):
+def _quota_quote(match):
+    """Pass complete Markdown quote paragraphs to the same filter as HTML quotes."""
+    paragraph = re.sub(r"(?m)^ {0,3}>[ ]?", "", match[0])
+    return "<blockquote>" + paragraph.replace("<", "&lt;") + "</blockquote>"
+
+
+def _quota_visible_html(message):
+    """Remove opaque HTML blocks and preserve standalone quoted review warnings."""
+    visible = []
+    blocks = []
+    offset = 0
+    for tag in re.finditer(QUOTA_HIDDEN_HTML, message, re.IGNORECASE | re.DOTALL):
+        if not blocks:
+            visible.append(message[offset : tag.start()])
+        offset = tag.end()
+        if not _quota_html_boundary(blocks, tag, visible, message):
+            return None
+    if blocks:
+        return None
+    visible.append(message[offset:])
+    return "".join(visible)
+
+
+def _quota_html_boundary(blocks, tag, visible, message):
+    """Track quote and code nesting without treating inline code as HTML."""
+    if tag[4] is None:
+        if tag[2] is not None and not blocks:
+            visible.append(tag[2] if re.fullmatch(r"@[\w-]+", tag[2]) else "…")
+        return True
+    if not tag[3]:
+        blocks.append((tag[4].lower(), tag.end()))
+        return True
+    return _quota_close_html_block(blocks, tag, message, visible)
+
+
+def _quota_close_html_block(blocks, tag, message, visible):
+    """Preserve a findings warning only when it is a standalone quote."""
+    name = tag[4].lower()
+    if not blocks or blocks[-1][0] != name:
         return False
-    content = note.removeprefix(CODERABBIT_LEARNING_HEADER).removesuffix("\n</details>")
-    return _closed_learning_content(content)
+    _, start = blocks.pop()
+    if name == "blockquote" and not blocks:
+        quote = re.sub(r"<[^<>]*>", " ", message[start : tag.start()])
+        if re.search(QUOTA_FINDINGS, " ".join(quote.split()), re.IGNORECASE):
+            visible.append("\nPartial findings\n")
+    return True
+
+
+def _quota_plan_message(message):
+    """Collect visible text without depending on the surrounding panel layout."""
+    without_code = _quota_without_fences(message)
+    if without_code is None:
+        return None
+    quotes = re.sub(QUOTA_MARKDOWN_QUOTE, _quota_quote, without_code)
+    return _quota_visible_html(re.sub(r"(?m)^[ \t]*---[ \t]*$", "", quotes))
 
 
 def _quota_plan_prefix(prefix):
@@ -496,26 +556,7 @@ def _quota_plan_prefix(prefix):
     note = note.strip("\n")
     if not note:
         return True
-    if note.startswith("---\n"):
-        divider, _, details = note.partition("\n")
-        details = details.strip("\n")
-        return divider == "---" and (
-            details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
-        )
-    return all(
-        not line.strip()
-        or (
-            not line.lstrip().startswith((">", "```", "~~~", "<", "---"))
-            and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
-            and not re.search(
-                r"rate limit exceeded|you're currently rate limited|"
-                r"you've used all free oss reviews for now|\breview finding\b|\[p[0-9]+\]",
-                line,
-                re.IGNORECASE,
-            )
-        )
-        for line in note.splitlines()
-    )
+    return re.search(QUOTA_NOTICE_EXCLUSIONS, note, re.IGNORECASE | re.MULTILINE) is None
 
 
 def _unmarked_quota_reply(body, message, created):
@@ -525,11 +566,15 @@ def _unmarked_quota_reply(body, message, created):
     return _legacy_quota_reply(body, created)
 
 
-def _observed_quota_reply(observed, created):
-    """Classify a matched final quota status line and bounded retry interval."""
-    if observed[1] is None:
-        return "available", None
-    return "limited", _quota_retry_time(observed, created)
+def _quota_status_line(line):
+    """Normalize the final visible paragraph without interpreting indented code as a status."""
+    if re.match(r" {0,3}\t| {4}", line):
+        return ""
+    line = line.strip()
+    paragraph = re.fullmatch(r'<p(?: dir="auto")?>(.*)</p>', line)
+    if paragraph is not None:
+        line = re.sub(r'</?(?:strong|em)>|</?a(?:\s+(?:href|rel)="[^"<>]*")*>', "", paragraph[1])
+    return line
 
 
 def _malformed_quota_message(message):
@@ -542,24 +587,42 @@ def _malformed_quota_message(message):
     )
 
 
+def _visible_quota_reply(visible, created):
+    """Classify the last visible status or a previously supported exhaustion notice."""
+    prefix, _, conclusion = visible.rstrip("\n").rpartition("\n")
+    status_line = _quota_status_line(conclusion)
+    wait = re.search(CODERABBIT_QUOTA_STATUS, status_line)
+    if wait is not None and not re.search(
+        QUOTA_NOTICE_EXCLUSIONS,
+        prefix + "\n" + status_line[: wait.start()],
+        re.IGNORECASE | re.MULTILINE,
+    ):
+        return "limited", _quota_retry_time(wait, created)
+    if _is_coderabbit_rate_limit(visible) and not re.search(QUOTA_FINDINGS, visible, re.IGNORECASE):
+        return _rate_limit_reply(visible, created)
+    if re.fullmatch(CODERABBIT_AVAILABLE_LINE, status_line) and _quota_plan_prefix(
+        prefix.strip("\n")
+    ):
+        return "available", None
+    return None
+
+
 def quota_reply(body, created):
     """Read the provider's final quota line outside the optional learning content."""
     body = body.replace("\r\n", "\n")
-    if _is_coderabbit_rate_limit(body):
-        return _rate_limit_reply(body, created)
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
     if message == body:
+        if _is_coderabbit_rate_limit(body):
+            return _rate_limit_reply(body, created)
         return _unmarked_quota_reply(body, message, created)
-    prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = re.fullmatch(CODERABBIT_QUOTA_LINE, conclusion.strip())
-    if (
-        observed is not None
-        and not conclusion.lstrip().startswith(">")
-        and _quota_plan_prefix(prefix.strip("\n"))
-    ):
-        return _observed_quota_reply(observed, created)
+    visible = _quota_plan_message(message)
+    if visible is None:
+        return "unknown", None
+    observed = _visible_quota_reply(visible, created)
+    if observed is not None:
+        return observed
     # A malformed plan reply must not acquire authority through legacy substring matching.
-    if _malformed_quota_message(message):
+    if visible.rstrip("\n") != message.rstrip("\n") or _malformed_quota_message(message):
         return "unknown", None
     return _legacy_quota_reply(body, created)
 

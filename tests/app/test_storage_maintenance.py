@@ -1265,7 +1265,11 @@ def test_schema_update_progress_is_reachable_before_runtime_start(tmp_path, monk
 
     previous = schema_versions.SCHEMA_VERSION
     monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", previous + 1)
-    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, previous, convert)
+    monkeypatch.setitem(
+        schema_versions.SCHEMA_CONVERSIONS,
+        previous,
+        schema_versions.SchemaConversion(convert, "Synthetic conversion"),
+    )
 
     async def scenario():
         """Exercise the versioned runner through authenticated and public gateway routes."""
@@ -1281,6 +1285,9 @@ def test_schema_update_progress_is_reachable_before_runtime_start(tmp_path, monk
                         "phase": "converting",
                         "done": 42,
                         "total": 94,
+                        "step": 1,
+                        "steps": 1,
+                        "conversion": "Synthetic conversion",
                     }
                 response = await client.get("/overview")
                 assert response.url.path == "/schema-upgrade"
@@ -1353,7 +1360,11 @@ def test_schema_upgrade_retains_journal_recovery_when_runtime_fails(tmp_path, mo
 
     previous = schema_versions.SCHEMA_VERSION
     monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", previous + 1)
-    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, previous, convert)
+    monkeypatch.setitem(
+        schema_versions.SCHEMA_CONVERSIONS,
+        previous,
+        schema_versions.SchemaConversion(convert, "Synthetic conversion"),
+    )
     startup = {"fail": True}
 
     def factory(*args, **kwargs):

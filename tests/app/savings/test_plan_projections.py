@@ -49,7 +49,9 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
         "plan_id": "projection-original",
         "generated_at": START.isoformat(),
         "reference_forecast": {"private_replay": "synthetic-large-archive"},
-        "solar_evidence": {"roof": {"training": list(range(1000))}},
+        "solar_evidence": [
+            {"source_id": "roof", "forecast_version": "a" * 64, "training": list(range(1000))}
+        ],
         "currency": "EUR",
     }
     before = deepcopy(plan)

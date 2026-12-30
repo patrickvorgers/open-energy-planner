@@ -54,6 +54,48 @@ function quarterErePrice(parts) {
     return energy > 0 ? {importRate: imports / energy, creditRate: credits / energy} : null;
 }
 
+/** Report a grid mode only when every covered fragment has recorded control evidence. */
+function quarterGridModeStatus(parts) {
+    const labels = new Map([["zero_grid", "Active"], ["inactive", "Inactive"], ["solar_surplus", "Inactive"]]);
+    const statuses = new Set(parts.map(({step}) => labels.get(step.gridControlMode)));
+    if (statuses.has(undefined)) return "Not recorded";
+    return statuses.size === 1 ? statuses.values().next().value : "Active for part of the interval";
+}
+
+/** Read only explicitly archived permissions from batteries following the selected meter target. */
+export function recordedGridDirection(command) {
+    if (command?.grid_control_mode !== "zero_grid") return null;
+    const followers = Object.values(command.devices ?? {}).filter(target => target.mode === "follow_grid_target");
+    if (!followers.length || followers.some(({dispatch}) =>
+        !validDirectionLimit(dispatch?.charge_limit_w) || !validDirectionLimit(dispatch?.discharge_limit_w)
+    )) return "Direction not recorded";
+    const charge = followers.some(({dispatch}) => dispatch.charge_limit_w > 0);
+    const discharge = followers.some(({dispatch}) => dispatch.discharge_limit_w > 0);
+    return gridDirectionLabel(charge, discharge);
+}
+
+/** Keep an absent, invalid or unsigned historical value distinct from a recorded zero. */
+function validDirectionLimit(watts) {
+    return Number.isInteger(watts) && watts >= 0;
+}
+
+/** Describe the combined permissions of the selected plan's grid-following batteries. */
+function gridDirectionLabel(charge, discharge) {
+    if (charge && discharge) return null;
+    if (charge) return "Charge only";
+    if (discharge) return "Discharge only";
+    return "Neither direction";
+}
+
+/** Retain one direction only when it applies throughout the active part of the quarter. */
+function quarterGridDirection(parts) {
+    const directions = new Set(parts.filter(({step}) => step.gridControlMode === "zero_grid")
+        .map(({step}) => step.gridDirection));
+    if (!directions.size) return null;
+    if (directions.has("Direction not recorded")) return "Direction not recorded";
+    return directions.size === 1 ? directions.values().next().value : "Varies within the interval";
+}
+
 /** Summarize only contiguous plan evidence, keeping an empty quarter readable. */
 function quarterReadout(start, parts) {
     const {start: coveredStart, step: firstStep} = parts[0];
@@ -66,7 +108,8 @@ function quarterReadout(start, parts) {
     const duration = coveredEnd - coveredStart;
     const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
     const ereNotes = [...new Set(parts.flatMap(({step}) => step.ereNotes || []))];
-    return {...quarter, includesBonus, ereNotes, erePrice: quarterErePrice(parts),
+    return {...quarter, gridModeStatus: quarterGridModeStatus(parts), gridDirection: quarterGridDirection(parts),
+        includesBonus, ereNotes, erePrice: quarterErePrice(parts),
         spotRate: meanRate(parts, step => step.spotRate, duration),
         buyRate: meanRate(parts, importRate, duration),
         sellRate: meanRate(parts, baseExportRate, duration),

@@ -8,6 +8,7 @@ from open_energy_planner.appliances.ev.model import (
     delivered_power,
     delivery_points,
 )
+from open_energy_planner.core.electrical import THREE_PHASE_COUNT
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR, WATTS_PER_KW
 
 TELEMETRY_KEY = "ev-telemetry.json"
@@ -186,7 +187,7 @@ def _advance_meter(checkpoint, previous, evidence, reading, car, charger, connec
         checkpoint["meter_connection_phases"] = baseline_connection
 
 
-def update_telemetry(previous, state, report, *, connection_phases=3):
+def update_telemetry(previous, state, report, *, connection_phases=THREE_PHASE_COUNT):
     """Apply each real sample or meter delta once, never a plan's predicted energy.
 
     New real SoC replaces the estimate. Only whole meter intervals after that sample count.

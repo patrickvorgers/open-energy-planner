@@ -123,6 +123,7 @@ class PlanningBasis:
             raise InputsUnavailable(
                 "forecast_or_prices_invalid",
                 block_text=future_input_notice(self.expiry_source, self.valid_until),
+                retains_commands=True,
             )
 
 
@@ -144,10 +145,13 @@ class BasisSource(Protocol):
 class InputsUnavailable(ValueError):
     """A safe, visible readiness reason rather than fabricated replacement data."""
 
-    def __init__(self, reason: str, *, block_text: NoticeText | None = None):
+    def __init__(
+        self, reason: str, *, block_text: NoticeText | None = None, retains_commands=False
+    ):
         """Carry the rejecting input's evidence when the boundary can identify it."""
         super().__init__(reason)
         self.block_text = block_text
+        self.retains_commands = retains_commands
 
 
 def capture_deadline(spec: SourceSpec, report: ObservationReport):

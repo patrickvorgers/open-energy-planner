@@ -10,7 +10,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.open_energy_planner.const import DOMAIN
 from tests.app.ev.support.devices import CAR, POINT, SESSION, settings
 from tests.custom_component.support.chain import find, running_chain
-from tests.ha_contract.support.commands import command_plan
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 REVISION = "synthetic-ev-revision"
 
@@ -72,7 +72,7 @@ def _install_ev_fixture(coordinator, now):
         "vehicle_id": CAR,
         "session_id": SESSION,
     }
-    assert coordinator.schedule.accept(plan, now)
+    assert accept_fixture(coordinator.schedule, plan, now)
     return snapshot, plan
 
 

@@ -7,7 +7,7 @@ import {money, configuredRate, when, dateLabel, localDate, localInstant, nextDat
 import {BATTERY_FLOW_GROUPS, batteryPlanSeries, batteryRouteValues, energyBalances, householdForecastEnergy, quarterBalanceSeries, balancePeriodEnergy, QUARTER_MILLISECONDS} from "./balance.js";
 import {createPlanningCosts} from "./planning-costs.js";
 import {bindBatterySimulation, simulationBands} from "./battery-simulation.js";
-import {planningQuarterReadouts} from "./planning-quarter.js";
+import {planningQuarterReadouts, recordedGridDirection} from "./planning-quarter.js";
 import {message} from "./app-language.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {gridModeStrip, GRID_MODE_STRIP_HEIGHT_PX, ZERO_GRID_LABEL} from "./grid-mode-strip.js";
@@ -336,8 +336,14 @@ function intervalTooltipTotals(instance, interval) {
     });
 }
 
-/** Attach only notes recorded for the linked planning quarter. */
-function planningQuarterNotes(start) { return planningQuarterAt(start)?.ereNotes || []; }
+/** Show the archived grid mode and any ERE notes for the covered quarter. */
+function planningQuarterNotes(start) {
+    const quarter = planningQuarterAt(start);
+    const status = quarter?.gridModeStatus ?? "Not recorded";
+    const direction = quarter?.gridDirection;
+    const mode = direction ? message("{0}: {1}", message(status), message(direction)) : message(status);
+    return [`${message(ZERO_GRID_LABEL)}: ${mode}`, ...(quarter?.ereNotes ?? [])];
+}
 
 /** Keep explanations specific to the selected flow interval and chart. */
 function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
@@ -2019,6 +2025,8 @@ function originalIntervalEvidence(plan, step, index, context) {
     );
     appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
     return {start: time, end,
+        gridControlMode: command?.grid_control_mode,
+        gridDirection: recordedGridDirection(command),
         gridImport: imported, gridExport: exported, currency,
         ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,

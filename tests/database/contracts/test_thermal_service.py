@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
 
 from open_energy_planner.appliances.cycles.service import ApplianceService
 from open_energy_planner.appliances.ev.service import EVService
@@ -25,38 +24,29 @@ from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.domain import Interval
 from open_energy_planner.planning import InputSnapshot
-from open_energy_planner.storage.adapters import documents as document_adapter
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from tests.app.ev.support.devices import planned_requests
 from tests.app.thermal.test_room_preheating import METER, ROOM, application, evidence
-from tests.database.support.backends import BACKENDS
+from tests.database.contracts.test_plan_archive_backends import archive, archive_location
 from tests.database.support.thermal import DEVICE, ENERGY, catalogue, settings
+
+__all__ = ["archive", "archive_location"]
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
 
 
-@pytest.fixture(params=BACKENDS, ids=[name for name, _ in BACKENDS])
-def service(request, monkeypatch):
-    """Exercise real SQL document transactions and the existing appliance/EV preparation chain."""
-    backend, url = request.param
-    engine = create_engine("sqlite://" if backend == "sqlite" else url)
-    SCHEMA.create_all(engine)
-    namespace = "thermal-test-" + uuid4().hex
-    monkeypatch.setattr(
-        document_adapter,
-        "DOCUMENT_NAMESPACES",
-        (*document_adapter.DOCUMENT_NAMESPACES, namespace, namespace + "-demand"),
-    )
-    documents = SqlDocuments(engine, namespace)
-    consumers = ConsumerForecasts(SqlDocuments(engine, namespace + "-demand"))
+@pytest.fixture
+def service(archive):
+    """Exercise real SQL transactions in the same namespaces used by app startup."""
+    _, engine, _ = archive
+    documents = SqlDocuments(engine, "planning")
+    consumers = ConsumerForecasts(SqlDocuments(engine, "demand"))
     consumers.sync(catalogue())
     appliances = ApplianceService(documents, consumers)
     ev = EVService(documents, consumers, appliances)
     app = ThermalService(documents, consumers, appliances, ev)
     app.configure(settings(), catalogue())
-    yield app
-    engine.dispose()
+    return app
 
 
 def report(service, *, observed=NOW, temperature=55, power=0):
@@ -266,7 +256,7 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
         live_weather_until=NOW + timedelta(hours=2),
     )
 
-    def observe(target, now, plan=None, *, observed_at=None):
+    def observe(target, now, plan=None, *, observed_at=None, active_plan_id=None):
         """Send a current room capture with independent thermostat provenance."""
         service.receive(
             {
@@ -281,6 +271,11 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
                         "target_c": target,
                         "heat_mode": True,
                         "observed_at": (observed_at or now).isoformat(),
+                        **(
+                            {"active_mode": "direct_heating", "active_plan_id": active_plan_id}
+                            if active_plan_id
+                            else {}
+                        ),
                     }
                 ],
             },
@@ -301,6 +296,7 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
     assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(
         0.8 + 0.2 * (work.ready_at - NOW).total_seconds() / 3600
     )
+    _assert_room_continuation(service, live, observe, prepared)
     observe(20.2, NOW + timedelta(seconds=10))
     assert service.revision != prepared.thermal_revision
     observe(
@@ -341,6 +337,47 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
     next_hour = NOW + timedelta(hours=1)
     observe(20, next_hour, observed_at=observed_at)
     assert next_hour not in service.room_history[service.room_history_id(room)]
+
+
+def _assert_room_continuation(service, live, observe, prepared):
+    """Replan only the accepted active command and replace exactly its forecast window."""
+    (work,) = prepared.problem.thermal_work
+    observed_at = datetime.fromisoformat(prepared.thermal_evidence[0]["reading"]["observed_at"])
+    plan_id = str(uuid4())
+    previous = {
+        "plan_id": plan_id,
+        "valid_until": (NOW + timedelta(minutes=15)).isoformat(),
+        "thermal_context": {"devices": [prepared.thermal_evidence[0]["configuration"]]},
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=15)).isoformat(),
+                "devices": {ROOM: {"power_w": work.heater_w}},
+            }
+        ],
+    }
+    for target, report, reported_plan, expected_ready in (
+        (20, NOW, str(uuid4()), work.ready_at),
+        (20, observed_at, plan_id, work.ready_at),
+        (20.2, NOW, plan_id, work.ready_at),
+        (20, NOW, plan_id, NOW),
+    ):
+        observe(target, NOW, previous, observed_at=report, active_plan_id=reported_plan)
+        replacement = service.prepare(
+            snapshot(), live, NOW, "Europe/Amsterdam", current_plan=previous
+        )
+        (replacement_work,) = replacement.problem.thermal_work
+        assert replacement_work.ready_at == expected_ready
+        assert replacement_work.initially_heating is (expected_ready == NOW)
+        replaced = sum(step.load_kwh for step in replacement.problem.intervals)
+        assert replaced == pytest.approx(0.8 + 0.2 * (expected_ready - NOW).total_seconds() / 3600)
+
+    for current in (None, {**previous, "plan_id": str(uuid4())}, {**previous, "steps": []}):
+        scoped = service.prepare(snapshot(), live, NOW, "Europe/Amsterdam", current_plan=current)
+        (scoped_work,) = scoped.problem.thermal_work
+        assert scoped_work.ready_at == work.ready_at
+        assert not scoped_work.initially_heating
+    assert service.fresh_climate(ROOM, NOW)["active_plan_id"] == plan_id
 
 
 def test_preparation_does_not_refine_when_no_room_can_be_scheduled(service, monkeypatch):
@@ -1023,6 +1060,45 @@ def _configure_buffer_service(service, metadata):
     return config, room
 
 
+def _assert_buffer_replacement(service, current, demand, incoming, prepared):
+    """Keep the original buffer mode through native solving and the HA execution contract."""
+    from custom_components.open_energy_planner.protocol import Plan
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+    plan_id = str(uuid4())
+    previous = {
+        "plan_id": plan_id,
+        "valid_until": (NOW + timedelta(minutes=15)).isoformat(),
+        "thermal_context": {"devices": [prepared.thermal_evidence[0]["configuration"]]},
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=15)).isoformat(),
+                "devices": {ROOM: {"buffer_mode": "use_buffer", "buffer_delivery_w": 1250}},
+            }
+        ],
+    }
+    reading = {**incoming["climate"][0], "active_mode": "use_buffer", "active_plan_id": plan_id}
+    service.receive({**incoming, "climate": [reading]}, NOW, previous)
+    replacement = service.prepare(current, demand, NOW, "Europe/Amsterdam", current_plan=previous)
+    (work,) = replacement.problem.thermal_work
+    assert work.ready_at == NOW
+    assert work.continuation_mode == "use_buffer"
+    solved = HighsSolver().solve(replacement.problem)
+    assert solved.plan is not None, solved.stop_reason
+    validated = validate(replacement.problem, solved.plan)
+    plan = plan_document(replacement, solved, validated, NOW)
+    decoded = Plan.parse(execution_document(plan), replacement.config_revision)
+    assert decoded.steps[0].start == NOW
+    command = next(
+        target for target in decoded.steps[0].command.devices if target.device_id == ROOM
+    )
+    assert command.power_w == 0
+    if command.buffer_mode != work.continuation_mode:
+        assert command.buffer_mode == "direct_heating"
+        assert command.buffer_delivery_w is None
+
+
 def _assert_buffer_observation_and_reload(service, metadata, config, room):
     """Publish buffer evidence, reload it and verify changed heater power."""
     indoor, outdoor, history = evidence()
@@ -1062,6 +1138,7 @@ def _assert_buffer_observation_and_reload(service, metadata, config, room):
     (work,) = prepared.problem.thermal_work
     assert (work.buffer.direct_cop, work.buffer.charge_cop) == (4.1, 2.5)
     _assert_published_buffer_plan(prepared, service, metadata)
+    _assert_buffer_replacement(service, current, demand, incoming, prepared)
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None

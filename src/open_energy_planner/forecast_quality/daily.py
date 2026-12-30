@@ -12,6 +12,7 @@ from open_energy_planner.core.calendar import calendar_day, day_window
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.forecast_quality.bindings import bindings_and_names
 from open_energy_planner.forecast_quality.policy import RECORDER_DELAY_MINUTES
+from open_energy_planner.storage.document_reference import forecast_evidence_references
 
 DAILY_CAPTURE_POLL_SECONDS = 5
 MAX_CAPTURE_GAP_SECONDS = DAILY_CAPTURE_POLL_SECONDS * 2
@@ -178,7 +179,10 @@ class DailyForecastArchive:
         created = False
         with self.documents.transaction():
             if not self.documents.exists(name):
-                self.documents.write(name, record)
+                snapshot = (record["context"] or {}).get("input_snapshot", {})
+                self.documents.write(
+                    name, record, references=forecast_evidence_references(snapshot)
+                )
                 index = self.documents.read(INDEX_NAME) if self.documents.exists(INDEX_NAME) else []
                 self.documents.write(INDEX_NAME, sorted(set(index) | {record["day"]}, reverse=True))
                 created = True

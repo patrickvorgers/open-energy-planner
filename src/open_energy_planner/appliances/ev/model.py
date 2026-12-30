@@ -5,7 +5,15 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite
 
-from open_energy_planner.core.electrical import PHASES, effective_charge_phases, normalize_phase
+from open_energy_planner.core.electrical import (
+    PHASE_L1,
+    PHASES,
+    SINGLE_PHASE_COUNT,
+    THREE_PHASE_ASSIGNMENT,
+    THREE_PHASE_COUNT,
+    effective_charge_phases,
+    normalize_phase,
+)
 from open_energy_planner.core.units import (
     FULL_SOC_PERCENT,
     MINUTES_PER_HOUR,
@@ -23,7 +31,10 @@ EV_LOSS_PROFILE_VERSION = "ac-default-2026-v1"
 VEHICLE_LOSS_PROFILE_VERSION = "ac-vehicle-2026-v1"
 MAX_EFFICIENCY_STAGES = 8
 # AC watts and battery efficiency (%). See docs/development/EV-CHARGING.md.
-AC_EFFICIENCY_DEFAULTS = {1: ((2300, 82), (3680, 85)), 3: ((4100, 87), (6900, 87), (11000, 90))}
+AC_EFFICIENCY_DEFAULTS = {
+    SINGLE_PHASE_COUNT: ((2300, 82), (3680, 85)),
+    THREE_PHASE_COUNT: ((4100, 87), (6900, 87), (11000, 90)),
+}
 # Rounded planning assumptions informed by ADAC's August 2026 AC measurements.
 # These are not manufacturer guarantees. Interpolate delivered power, not percentages.
 DELIVERED_POWER_POINTS = ((0, 0), (2300, 1840), (4100, 3485), (11000, 9900), (100000, 90000))
@@ -85,12 +96,14 @@ def charging_profile(vehicle, point, connection):
     point_phase = point.get("phase", "")
     phases, assignment = effective_charge_phases(capability, point_phase, connection)
     # A known single-phase circuit constrains draw even before a vehicle curve is selected.
-    if point_phase in PHASES or (connection == 1 and point_phase == "3"):
-        assignment = "L1" if connection == 1 else point_phase
+    if point_phase in PHASES or (
+        connection == SINGLE_PHASE_COUNT and point_phase == THREE_PHASE_ASSIGNMENT
+    ):
+        assignment = PHASE_L1 if connection == SINGLE_PHASE_COUNT else point_phase
     maximum = min(vehicle["maximum_w"], point["maximum_w"])
     stages = (
-        AC_EFFICIENCY_DEFAULTS[1]
-        if phases == 1 and capability == 3
+        AC_EFFICIENCY_DEFAULTS[SINGLE_PHASE_COUNT]
+        if phases == SINGLE_PHASE_COUNT and capability == THREE_PHASE_COUNT
         else vehicle_efficiency_stages(vehicle)
     )
     return maximum, stages, assignment

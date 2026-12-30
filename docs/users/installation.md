@@ -30,6 +30,8 @@ household loads and do not assume that PV will offset load on a particular
 phase. The phase limits are planning estimates. Local equipment remains
 responsible for fuse and current protection. Grid import and battery discharge
 use positive values in the installation diagram.
+**Can follow zero grid target** lets the local controller charge from measured solar surplus or discharge for measured net demand in the same quarter. Enable this only for an electrical installation designed for that control. Home Assistant or the controller must respect live battery, converter and per-phase limits and handle unavailable readings safely.
+
 The Savings reference checks the same phase budgets. If its schedule cannot
 deliver equivalent service within those limits, the estimated benefit is
 unavailable.

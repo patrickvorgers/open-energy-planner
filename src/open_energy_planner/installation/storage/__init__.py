@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime
 
+from open_energy_planner.core.electrical import SINGLE_PHASE_COUNT, THREE_PHASE_COUNT
 from open_energy_planner.core.wire import parse_setting_records
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.installation.calibration import BatteryCalibration
@@ -50,7 +51,10 @@ def parse(body, *, existing_batteries=None, record_context=None):
             if not isinstance(data[field], list):
                 raise ValueError("Grid sensors must be a list")
             data[field] = tuple(data[field])
-    if type(data.get("connection_phases")) is str and data["connection_phases"] in ("1", "3"):
+    if type(data.get("connection_phases")) is str and data["connection_phases"] in (
+        str(SINGLE_PHASE_COUNT),
+        str(THREE_PHASE_COUNT),
+    ):
         data["connection_phases"] = int(data["connection_phases"])
     settings = Installation(**data)
     sources(settings)

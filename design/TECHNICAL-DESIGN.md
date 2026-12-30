@@ -69,7 +69,11 @@ policy before every public OAuth or MCP operation. Local-only access denies a
 missing source and requires an explicit matching private subnet. The policy is
 persisted in the same private technical data directory as the OAuth verifiers.
 An unreadable saved policy prevents HTTPS authorization and MCP requests.
-Access confirms the HTTPS resource and its installation proof through browser discovery.
+AI access confirms the HTTPS resource and its installation proof through browser discovery.
+The Home Assistant ingress inventory identifies each public client registration by
+its OAuth client ID. Disconnecting a registration removes its access and refresh
+grants, pending consent and unused authorization codes while preserving the
+registration for a fresh sign-in.
 The app grants scope only after a Home Assistant ingress consent decision on that same origin.
 Authorization requests are short-lived and codes are single-use, with S256
 PKCE and exact registered callback binding. The app persists access and refresh
@@ -1194,7 +1198,7 @@ writes reuse stable identities and saved cycle evidence. No task is submitted.
 
 The [HA OS acceptance route](../docs/development/HAOS-ACCEPTANCE.md) uses matching app/integration artifacts from one verified source tree. Preserve their original numbered manifests and hashes. Home Assistant 2026.11 or newer installs the integration through Marketplace and the planner through the custom app repository after tested release publication. See the [user installation guide](../docs/users/install.md). Development-preview acceptance uses the matched integration ZIP and packaged app. The app never installs integration files.
 
-The [virtual-device contract](../docs/development/VIRTUAL-DEVICES.md) adds per-battery enum modes, an explicit grid mode and retained non-applicable power sensors. Optional `can_follow_grid` defaults false. Canonical omission of false preserves existing immutable configuration hashes/files. Only validated zero-import/export intervals can select this permission-gated execution mode. Nominal flows/costs remain unchanged. HA rejects follower commands without the configured capability or an active grid goal. Physical execution remains user-owned.
+The [virtual-device contract](../docs/development/VIRTUAL-DEVICES.md) adds per-battery enum modes, an explicit grid mode and retained non-applicable power sensors. Optional `can_follow_grid` defaults false. Canonical omission of false preserves existing immutable configuration hashes/files. The same configured permission covers both safe local directions on phase-mapped batteries. Independent validation of planned energy flows remains in place. Only validated zero-import/export intervals can select this permission-gated execution mode. Nominal flows/costs remain unchanged. HA rejects follower commands without the configured capability or an active grid goal. Physical execution remains user-owned.
 
 ### Energy discovery and missing evidence
 

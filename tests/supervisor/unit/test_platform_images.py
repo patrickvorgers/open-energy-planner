@@ -44,3 +44,21 @@ def test_supervisor_image_and_machine_follow_native_architecture(
     assert selected_machine == machine
     assert image.startswith(f"ghcr.io/home-assistant/{repository}-hassio-supervisor:")
     assert version == platform_pin("supervisor")[1]
+
+
+@pytest.mark.parametrize(
+    ("service", "architecture"), [("supervisor", "amd64"), ("supervisor-arm64", "aarch64")]
+)
+@pytest.mark.parametrize("invalid_pin", ["opposite-architecture", "incomplete-digest"])
+def test_supervisor_rejects_invalid_architecture_pins(tmp_path, service, architecture, invalid_pin):
+    """Reject copied cross-architecture pins and truncated digests before image provisioning."""
+    if invalid_pin == "opposite-architecture":
+        architecture = "aarch64" if architecture == "amd64" else "amd64"
+    digest = "a" * (63 if invalid_pin == "incomplete-digest" else 64)
+    recipe = tmp_path / "Dockerfile"
+    recipe.write_text(
+        f"FROM ghcr.io/home-assistant/{architecture}-hassio-supervisor:2026.1.1@sha256:{digest}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="official stable release and SHA256 digest"):
+        platform_pin(service, recipe)

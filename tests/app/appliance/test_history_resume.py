@@ -129,11 +129,11 @@ def test_fine_extension_and_batch_failures_keep_both_frontiers_and_real_coverage
     backward = service.state["devices"][ENTITY]["fine_import"]["cursor"]
     original = service.documents.write
 
-    def fail_progress(name, value):
+    def fail_progress(name, value, **kwargs):
         """Fail the durable checkpoint before publishing either frontier."""
         if name == "appliance-progress.json":
             raise OSError("Synthetic fine checkpoint outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     before = deepcopy(service.state)
     monkeypatch.setattr(service.documents, "write", fail_progress)
@@ -205,11 +205,11 @@ def test_failed_new_evidence_retries_refinement_without_poisoning_warm_cache(ser
     calls = trace_refinement(monkeypatch)
     original = service.documents.write
 
-    def fail_state(name, value):
+    def fail_state(name, value, **kwargs):
         """Reject the model pointer after attempted evidence insertion."""
         if name == "appliance-state.json":
             raise OSError("Synthetic model outage")
-        original(name, value)
+        original(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", fail_state)
     with pytest.raises(OSError):

@@ -22,13 +22,15 @@ class SeriesArchive:
         self.documents = documents
         self._writes = RLock()
 
-    def archive(self, kind, ref, value):
+    def archive(self, kind, ref, value, *, references=()):
         """Reuse exact immutable evidence. Never overwrite a conflicting saved version."""
         with self.transaction():
             target = f"{kind}-{ref}.json"
             if self.documents.exists(target):
                 if self.documents.read(target) != value:
                     raise ValueError("Evidence archive mismatch")
+            elif references:
+                self.documents.write(target, value, references=references)
             else:
                 self.documents.write(target, value)
 

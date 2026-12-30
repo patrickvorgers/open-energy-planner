@@ -287,22 +287,40 @@ def test_retry_confirmation_preserves_cancel_and_rejects_newer_recovery_state(ap
 UPGRADE_LABELS = {
     "en": {
         "title": "Updating the database",
+        "first_step": "Step 1 of 2: Update archive references",
+        "second_step": "Step 2 of 2: Split appliance snapshots",
+        "only_step": "Step 1 of 1: Split appliance snapshots",
         "conversion": "Converting stored data",
         "converted": "42 of 94 records processed",
         "verification": "Checking converted data",
         "verified": "74 of 94 records processed",
         "indexing": "Building indexes",
+        "indexing_plans": "Indexing archived plan references",
+        "replacing_index": "Replacing the reference index",
+        "saving": "Saving the database update",
+        "contact": "Connected",
+        "reconnecting": "Waiting to reconnect",
         "releasing": "Releasing storage",
+        "starting": "Starting Open Energy Planner",
         "failure": "Database update stopped",
     },
     "nl": {
         "title": "Database wordt bijgewerkt",
+        "first_step": "Stap 1 van 2: Archiefverwijzingen bijwerken",
+        "second_step": "Stap 2 van 2: Apparaatsnapshots splitsen",
+        "only_step": "Stap 1 van 1: Apparaatsnapshots splitsen",
         "conversion": "Opgeslagen gegevens converteren",
         "converted": "42 van 94 records verwerkt",
         "verification": "Geconverteerde gegevens controleren",
         "verified": "74 van 94 records verwerkt",
         "indexing": "Indexen opbouwen",
-        "releasing": "Opslag vrijgeven",
+        "indexing_plans": "Verwijzingen uit opgeslagen plannen indexeren",
+        "replacing_index": "Verwijzingsindex vervangen",
+        "saving": "Databasewijzigingen opslaan",
+        "contact": "Verbonden",
+        "reconnecting": "Wachten op verbinding",
+        "releasing": "Schijfruimte vrijgeven",
+        "starting": "Open Energy Planner starten",
         "failure": "Database-update gestopt",
     },
 }
@@ -318,8 +336,25 @@ UPGRADE_LABELS = {
 def test_startup_conversion_phase_count_and_recovery(app_page, requested_language):
     """The actual startup screen updates its count and exposes recovery without overflow."""
     page, url = app_page
-    state = {"state": "running", "phase": "converting", "done": 42, "total": 94}
-    page.route("**/schema-upgrade/status", lambda route: route.fulfill(json=state))
+    state = {
+        "state": "running",
+        "phase": "converting",
+        "done": 42,
+        "total": 94,
+        "step": 1,
+        "steps": 2,
+        "conversion": "Update archive references",
+    }
+    stall_next = False
+
+    def reply(route):
+        nonlocal stall_next
+        if stall_next:
+            stall_next = False
+            return
+        route.fulfill(json=state)
+
+    page.route("**/schema-upgrade/status", reply)
     page.add_init_script(
         f'localStorage.setItem("oep.app-language.standalone", "{requested_language}");'
     )
@@ -336,27 +371,62 @@ def test_startup_conversion_phase_count_and_recovery(app_page, requested_languag
     expect(phase).to_have_text(labels["conversion"])
     expect(count).to_have_text(labels["converted"])
     expect(meter).to_have_attribute("value", "42")
+    step = page.locator("#upgrade-step")
+    expect(step).to_have_text(labels["first_step"])
+    state.update(step=2, conversion="Split appliance snapshots")
+    expect(step).to_have_text(labels["second_step"])
     capture(page, "schema-conversion" + suffix)
+    state.update(step=1, steps=1)
+    page.reload()
+    expect(step).to_have_text(labels["only_step"])
 
     state.update(phase="verifying", done=74)
     expect(phase).to_have_text(labels["verification"])
     expect(count).to_have_text(labels["verified"])
     capture(page, "schema-verification" + suffix)
 
-    state.update(phase="indexing", done=None, total=None)
+    state.update(phase="indexing", done=94)
     expect(phase).to_have_text(labels["indexing"])
+    expect(meter).to_have_attribute("value", "94")
+
+    state.update(phase="indexing_plans", done=None, total=None)
+    expect(phase).to_have_text(labels["indexing_plans"])
     expect(count).to_be_hidden()
     assert meter.get_attribute("value") is None
+    contact = page.locator("#upgrade-contact")
+    expect(contact).to_have_text(labels["contact"])
+    capture(page, "schema-plan-indexing" + suffix)
 
+    stall_next = True
+    expect(phase).to_have_text(labels["reconnecting"], timeout=8000)
+    expect(contact).to_be_hidden()
+    expect(phase).to_have_text(labels["indexing_plans"])
+    expect(contact).to_be_visible()
+
+    state.update(phase="replacing_index")
+    expect(phase).to_have_text(labels["replacing_index"])
+    expect(count).to_be_hidden()
+
+    state.update(phase="saving", step=None, steps=None, conversion=None)
+    expect(phase).to_have_text(labels["saving"])
+    assert meter.get_attribute("value") is None
+
+    expect(step).to_be_hidden()
     state.update(phase="releasing")
+    page.reload()
     expect(phase).to_have_text(labels["releasing"])
     expect(count).to_be_hidden()
     assert meter.get_attribute("value") is None
     capture(page, "schema-storage-release" + suffix)
 
+    state.update(phase="starting")
+    expect(phase).to_have_text(labels["starting"])
+    expect(step).to_be_hidden()
+
     state["state"] = "failed"
     expect(page.get_by_role("heading", name=labels["failure"])).to_be_visible()
     expect(meter).to_be_hidden()
+    expect(contact).to_be_hidden()
     expect(page.locator("#upgrade-error")).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, "schema-recovery" + suffix)

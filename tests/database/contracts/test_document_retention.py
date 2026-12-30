@@ -17,6 +17,11 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     PLANS,
     VALUES,
 )
+from open_energy_planner.storage.document_reference import (
+    DocumentReference,
+    versioned_document,
+    versioned_references,
+)
 from tests.database.support.document_retention import (
     archived,
     seed_orphan_plan_values,
@@ -41,14 +46,22 @@ def test_rewriting_a_pointer_preserves_first_storage_age_and_replaces_its_links(
     first, second = "a" * 64, "b" * 64
     first_name = archived(demand, "forecast", first, {"version": first})
     second_name = archived(demand, "forecast", second, {"version": second})
-    demand.write("current-model.json", {"reference": first})
+    demand.write(
+        "current-model.json",
+        {"reference": first},
+        references=(DocumentReference("demand", first_name),),
+    )
     with engine.connect() as connection:
         original_age = connection.scalar(
             select(DOCUMENT_METADATA.c.created_at).where(
                 document_metadata_key("current-model.json", "demand")
             )
         )
-    demand.write("current-model.json", {"reference": second})
+    demand.write(
+        "current-model.json",
+        {"reference": second},
+        references=(DocumentReference("demand", second_name),),
+    )
     with engine.connect() as connection:
         assert (
             connection.scalar(
@@ -107,16 +120,36 @@ def test_daily_model_quality_and_original_plan_roots_protect_their_recursive_evi
     )
     first_name = archived(solar, "forecast", first, {"version": first, "alternative": alternative})
     alternative_name = archived(solar, "forecast", alternative, {"version": alternative})
-    companion = archived(solar, "quality-candidates", first, {"forecasts": [first, alternative]})
+    companion = archived(
+        solar,
+        "quality-candidates",
+        first,
+        {"forecasts": [first, alternative]},
+        references=(DocumentReference("solar", alternative_name),),
+    )
     parameter_name = archived(demand, "model-parameters", parameters, {"coefficient": 0.375})
-    daily_name = archived(demand, "daily-models", daily, {"model_parameters": parameters})
+    daily_name = archived(
+        demand,
+        "daily-models",
+        daily,
+        {"model_parameters": parameters},
+        references=(DocumentReference("demand", parameter_name),),
+    )
     plan_name = archived(solar, "forecast", plan_forecast, {"version": plan_forecast})
     orphan_name = archived(solar, "forecast", orphan, {"version": orphan})
-    solar.write("quality-day-2026-04-01.json", {"solar_evidence": {"version": first}})
-    demand.write("current-model.json", {"reference": daily})
+    solar.write(
+        "quality-day-2026-04-01.json",
+        {"solar_evidence": {"version": first}},
+        references=(DocumentReference("solar", first_name),),
+    )
+    demand.write(
+        "current-model.json",
+        {"reference": daily},
+        references=(DocumentReference("demand", daily_name),),
+    )
     original = plans.get_plan("original-plan")
     plan = {**deepcopy(original), "plan_id": "retention-reference-plan"}
-    plan["input_snapshot"]["solar_evidence"] = {"version": plan_forecast}
+    plan["input_snapshot"]["solar_evidence"] = [{"forecast_version": plan_forecast}]
     plans.state["plan"] = plan
     plans.save()
     assert maintain_documents(maintenance, NOW) == 1
@@ -193,11 +226,35 @@ def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_colle
     _runtime, _store, maintenance, engine, _plans = settlement
     solar = SqlDocuments(engine, "solar")
     first, second, pointer, assessment, fit = (character * 64 for character in "abcde")
-    first_name = archived(solar, "forecast", first, {"other": second})
-    second_name = archived(solar, "forecast", second, {"other": first})
+    first_name = archived(
+        solar,
+        "forecast",
+        first,
+        {"other": second},
+        references=(versioned_document("solar", "forecast", second),),
+    )
+    second_name = archived(
+        solar,
+        "forecast",
+        second,
+        {"other": first},
+        references=(versioned_document("solar", "forecast", first),),
+    )
     obsolete = [
-        archived(solar, "historical-assessment-current", pointer, assessment),
-        archived(solar, "historical-assessment", assessment, {"training_reference": fit}),
+        archived(
+            solar,
+            "historical-assessment-current",
+            pointer,
+            assessment,
+            references=(versioned_document("solar", "historical-assessment", assessment),),
+        ),
+        archived(
+            solar,
+            "historical-assessment",
+            assessment,
+            {"training_reference": fit},
+            references=(versioned_document("solar", "historical-fit", fit),),
+        ),
         archived(solar, "historical-fit", fit, {"mae_kwh": 0.125}),
     ]
     finish_collection(maintenance)
@@ -211,7 +268,13 @@ def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):
     _runtime, _store, maintenance, engine, _plans = settlement
     solar = SqlDocuments(engine, "solar")
     first_identity, second_identity = "a" * 64, "b" * 64
-    first = archived(solar, "forecast", first_identity, {"input": second_identity})
+    first = archived(
+        solar,
+        "forecast",
+        first_identity,
+        {"input": second_identity},
+        references=(versioned_document("solar", "forecast", second_identity),),
+    )
     second = archived(solar, "forecast", second_identity, {"estimate": 0.5})
 
     assert maintain_documents(maintenance, NOW) == 2
@@ -225,7 +288,13 @@ def test_same_hash_in_other_namespace_remains_an_external_owner_until_removed(se
     demand, solar = SqlDocuments(engine, "demand"), SqlDocuments(engine, "solar")
     identity = "f" * 64
     demand_name = archived(demand, "forecast", identity, {"kwh": 0.125})
-    solar_name = archived(solar, "forecast", identity, {"version": identity})
+    solar_name = archived(
+        solar,
+        "forecast",
+        identity,
+        {"version": identity},
+        references=(DocumentReference("demand", demand_name),),
+    )
 
     assert maintain_documents(maintenance, NOW) == 1
     assert demand.read(demand_name) == {"kwh": 0.125}
@@ -239,7 +308,10 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
     _runtime, _store, maintenance, engine, _plans = settlement
     solar = SqlDocuments(engine, "solar")
     identity = "f" * 64
-    name = archived(solar, "forecast", identity, {"version": identity, "kwh": 0.375})
+    target = versioned_document("solar", "forecast", identity)
+    name = archived(
+        solar, "forecast", identity, {"version": identity, "kwh": 0.375}, references=(target,)
+    )
     before = {"stage": "complete", "after": None}
     maintenance.write("archive-retention.json", before)
 
@@ -273,7 +345,7 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
                     LINK_ROWS.c.owner_name == name,
                 )
             )
-            == identity
+            == target.index_key()
         )
     assert maintain_documents(maintenance, NOW) == 1
 
@@ -288,7 +360,11 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
         protected.append(identity)
         archived(demand, "forecast", identity, {"version": identity}, age_days=33)
     root = "quality-day-frozen.json"
-    demand.write(root, {"references": protected})
+    demand.write(
+        root,
+        {"references": protected},
+        references=versioned_references("demand", "forecast", protected),
+    )
     next_name = archived(demand, "forecast", "a" * 64, {"kwh": 0.125}, age_days=33)
     next_namespace = archived(solar, "forecast", "b" * 64, {"kwh": 0.125}, age_days=33)
     solar_name = archived(solar, "forecast", "c" * 64, {"kwh": 0.25}, age_days=32)
@@ -338,7 +414,7 @@ def test_new_original_plan_immediately_protects_forecast(settlement):
     orphan_name = archived(solar, "forecast", orphan, {"version": orphan})
     original = plans.get_plan("original-plan")
     plan = {**deepcopy(original), "plan_id": "saved-in-current-schema"}
-    plan["input_snapshot"]["solar_evidence"] = {"version": protected}
+    plan["input_snapshot"]["solar_evidence"] = [{"forecast_version": protected}]
     plans.state["plan"] = plan
     plans.save()
     assert maintain_documents(maintenance, NOW) == 1
@@ -369,7 +445,7 @@ def test_plan_thinning_releases_only_superseded_forecast_roots(settlement):
             "generated_at": generated_at.isoformat(),
         }
         if reference is not None:
-            plan["input_snapshot"]["solar_evidence"] = {"version": reference}
+            plan["input_snapshot"]["solar_evidence"] = [{"forecast_version": reference}]
         plans.state["plan"] = plan
         plans.save()
     before = {
@@ -395,9 +471,10 @@ def test_leaf_collection_rolls_back_links_and_keeps_shared_targets(settlement):
     """Collect at most one leaf page, preserving incoming references and rolling back as a unit."""
     _runtime, _store, maintenance, engine, _plans = settlement
     solar = SqlDocuments(engine, "solar")
-    shared, orphan = "a" * 64, "b" * 64
-    solar.write("current-model.json", {"reference": shared})
+    shared, orphan = DocumentReference("solar", "one.json"), DocumentReference("solar", "two.json")
+    solar.write("current-model.json", {}, references=(shared,))
     identities = seed_orphan_plan_values(engine, 129, [shared, orphan])
+    shared, orphan = shared.index_key(), orphan.index_key()
 
     def fail_link_removal(statement, **_unused):
         """Interrupt collection after the selected value rows and their owner edges were removed."""

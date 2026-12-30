@@ -6,8 +6,9 @@ import pytest
 from sqlalchemy import event, select
 
 from open_energy_planner.appliances.cycles.service import ApplianceService
+from open_energy_planner.storage.adapters.lifecycle.document_references import _replace_links
 from open_energy_planner.storage.adapters.lifecycle.schema import (
-    DOCUMENT_LINKS,
+    DOCUMENT_LINK_OWNERS,
     DOCUMENT_METADATA,
     DOCUMENTS,
 )
@@ -58,12 +59,12 @@ def test_profile_edit_skips_unchanged_archives_with_complete_indices(service, ta
     calls, statements = [], []
     write = service.documents.write
 
-    def track(name, value):
+    def track(name, value, **kwargs):
         calls.append(name)
-        return write(name, value)
+        return write(name, value, **kwargs)
 
-    def sql(_connection, _cursor, statement, *_):
-        statements.append(statement.lower())
+    def sql(_connection, _cursor, statement, parameters, *_):
+        statements.append((statement.lower(), parameters))
 
     monkeypatch.setattr(service.documents, "write", track)
     event.listen(service.documents.engine, "before_cursor_execute", sql)
@@ -74,16 +75,15 @@ def test_profile_edit_skips_unchanged_archives_with_complete_indices(service, ta
 
     assert service.state["tasks"] == tasks
     assert not any(name.startswith("appliance-task-") for name in calls)
+    task_keys = {f"appliance-task-{task['id']}.json" for task in tasks.values()}
     archive_checks = [
         statement
-        for statement in statements
-        if statement.startswith("select")
-        and "left outer join oep_document_links" in statement
-        and "join oep_document_metadata" in statement
+        for statement, parameters in statements
+        if task_keys.intersection(parameters) and "left outer join oep_document_links" in statement
     ]
     assert len(archive_checks) == 1
-    # The single edited state can also allocate compact owner and target dictionary entries.
-    assert len(statements) <= 14
+    version_writes = [name for name in calls if name.startswith("appliance-device-version-")]
+    assert len(version_writes) == 1
     print(f"archive writes={len(calls)}, SQL statements={len(statements)}")
 
 
@@ -98,10 +98,10 @@ def test_learning_a_new_cycle_keeps_the_admitted_task_archive(service, monkeypat
     archive_writes = []
     archived = service.documents.read(key)
 
-    def track(name, value):
+    def track(name, value, **kwargs):
         if name == key:
             archive_writes.append(name)
-        return write(name, value)
+        return write(name, value, **kwargs)
 
     monkeypatch.setattr(service.documents, "write", track)
     service.learn_history(ENTITY, POWER, rows[45:72], False, NOW)
@@ -142,11 +142,8 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
             elif damage == "metadata":
                 connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
             else:
-                connection.execute(
-                    DOCUMENT_LINKS.delete().where(
-                        DOCUMENT_LINKS.c.owner_id.in_(select(LINK_ROWS.c.owner_id).where(link_key))
-                    )
-                )
+                owner = connection.scalar(select(DOCUMENTS.c.id).where(document_key))
+                _replace_links(connection, DOCUMENT_LINK_OWNERS.c.document_id, {owner: {REFERENCE}})
 
     def archive():
         with documents.engine.connect() as connection:
@@ -165,10 +162,10 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
     persisted = documents.read("appliance-state.json")
     write = documents.write
 
-    def fail_at_pointer(name, value):
+    def fail_at_pointer(name, value, **kwargs):
         if name == "appliance-state.json":
             raise OSError("synthetic pointer failure")
-        return write(name, value)
+        return write(name, value, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(documents, "write", fail_at_pointer)
@@ -180,4 +177,4 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
 
     service.set_manual_profile(entity, 60, 2, service.revision)
     assert documents.read(key) == archived
-    assert archive()[1:] == (key, [REFERENCE])
+    assert archive()[1:] == (key, [])

@@ -16,10 +16,10 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
 
-def archived(documents, kind, identity, value, *, age_days=31):
+def archived(documents, kind, identity, value, *, age_days=31, references=()):
     """Write real indexed evidence, then assign its independently specified synthetic storage age."""
     name = f"{kind}-{identity}.json"
-    documents.write(name, value)
+    documents.write(name, value, references=references)
     with documents.engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.update()
@@ -34,7 +34,7 @@ def archived(documents, kind, identity, value, *, age_days=31):
 def seed_orphan_plan_values(engine, count, references):
     """Populate unreachable leaves and their real outgoing reference index in one transaction."""
     identities = [f"{index:064x}" for index in range(count)]
-    payload = json.dumps(references)
+    payload = json.dumps([reference.name for reference in references])
     with engine.begin() as connection:
         ids, _ = intern_archive_ids(
             connection,
@@ -43,7 +43,7 @@ def seed_orphan_plan_values(engine, count, references):
             identities,
             new_fields=lambda _: {"payload": payload.encode("utf-8")},
         )
-        index_plan_values(connection, [(value_id, payload) for value_id in ids.values()])
+        index_plan_values(connection, [(value_id, references) for value_id in ids.values()])
     return identities
 
 

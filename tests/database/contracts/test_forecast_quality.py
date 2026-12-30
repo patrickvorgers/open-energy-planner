@@ -473,11 +473,11 @@ def test_failed_midnight_write_retries_same_frozen_context(archive, monkeypatch)
     daily.observe(cutoff - timedelta(seconds=3), "UTC", context)
     write = archive.documents.write
 
-    def fail_index(name, value):
+    def fail_index(name, value, *, references=()):
         """Fail after the baseline write to exercise transaction rollback and retry identity."""
         if name == "quality-days.json":
             raise OSError("Transient write failure")
-        return write(name, value)
+        return write(name, value, references=references)
 
     monkeypatch.setattr(archive.documents, "write", fail_index)
     with pytest.raises(OSError):
@@ -1524,14 +1524,14 @@ def test_original_component_reference_is_immutable_and_per_source_active_model_i
     SCHEMA.create_all(engine)
     try:
         store = DemandStore(SqlDocuments(engine, "demand"))
-        household = SimpleNamespace(version="household", model="weekday-hour-v2")
-        composite = SimpleNamespace(version="same-issue")
+        household = SimpleNamespace(version="a" * 64, model="weekday-hour-v2")
+        composite = SimpleNamespace(version="b" * 64)
         store.archive_components(household, composite)
         store.archive_components(household, composite)
         with pytest.raises(ValueError, match="archive differs"):
-            store.archive_components(household, SimpleNamespace(version="later-issue"))
-        assert store.documents.read("quality-components-household.json") == {
-            "version": "same-issue",
+            store.archive_components(household, SimpleNamespace(version="c" * 64))
+        assert store.documents.read(f"quality-components-{household.version}.json") == {
+            "version": composite.version,
             "selected": False,
         }
         runtime = SolarRuntime(SolarStore(SqlDocuments(engine, "solar")))

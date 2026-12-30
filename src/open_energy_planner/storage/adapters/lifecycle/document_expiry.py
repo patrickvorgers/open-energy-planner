@@ -6,6 +6,8 @@ from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select
 
+from open_energy_planner.storage.document_reference import DocumentReference
+
 from .document_references import (
     EXPIRING_KINDS,
     REFERENCE_PATTERN,
@@ -109,12 +111,16 @@ def _incoming_links(candidates):
     return DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS), in_page
 
 
-def _protection(connection, candidates):
-    """Read bounded internal edges and one existence result per externally protected hash."""
+def _protection(connection, candidates, families):
+    """Resolve each explicitly linked document to its existing retention family."""
     source, in_page = _incoming_links(candidates)
     owners = DOCUMENT_LINK_OWNERS.c
     target_hash = DOCUMENT_LINK_TARGETS.c.target_hash
-    hashes = set().union(*candidates.values())
+    family_by_target = {
+        DocumentReference(key[0], row["name"]).index_key(): key
+        for key, members in families.items()
+        for row in members
+    }
     targets = DOCUMENT_LINK_TARGETS.alias("candidate_targets")
     external_owner = (
         select(target_hash)
@@ -127,17 +133,19 @@ def _protection(connection, candidates):
     )
     protected = set(
         connection.scalars(
-            select(targets.c.target_hash).where(targets.c.target_hash.in_(hashes), external_owner)
+            select(targets.c.target_hash).where(
+                targets.c.target_hash.in_(family_by_target), external_owner
+            )
         )
     )
     internal = defaultdict(set)
     for identity, document_id in connection.execute(
         select(target_hash, owners.document_id)
         .select_from(source)
-        .where(target_hash.in_(hashes - protected), in_page)
+        .where(target_hash.in_(family_by_target.keys() - protected), in_page)
     ):
-        internal[identity].add(document_id)
-    return protected, internal
+        internal[family_by_target[identity]].add(document_id)
+    return {family_by_target[identity] for identity in protected}, internal
 
 
 def _selected_families(rows, families, protection, page):
@@ -147,19 +155,16 @@ def _selected_families(rows, families, protection, page):
     removed = set()
     for row in rows:
         namespace, identity = row["namespace"], row["identity"]
-        family = families.get((namespace, identity), ())
+        key = (namespace, identity)
+        family = families.get(key, ())
         members = set(_old_ids(namespace, identity, family, page.cutoff))
         if len(removed) + len(members) > page.limit:
             break
         cursor = [row["kind"], row["created_at"], row["document_id"]]
-        if (
-            not members
-            or identity in protected
-            or incoming.get(identity, set()).difference(removed, members)
-        ):
+        if not members or key in protected or incoming.get(key, set()).difference(removed, members):
             continue
         removed.update(members)
-        families.pop((namespace, identity))
+        families.pop(key)
     else:
         if len(rows) < page.limit:
             cursor = None
@@ -176,9 +181,10 @@ def expired_document_page(connection, rows, page):
         candidates[row["namespace"]].add(identity)
     if not candidates:
         return set(), None
+    families = _families(connection, candidates)
     return _selected_families(
         rows,
-        _families(connection, candidates),
-        _protection(connection, candidates),
+        families,
+        _protection(connection, candidates, families),
         page,
     )

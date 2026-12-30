@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import dataclass
 from enum import StrEnum
 
 
@@ -11,11 +12,26 @@ class SchemaPhase(StrEnum):
     PREPARING = "preparing"
     CONVERTING = "converting"
     INDEXING = "indexing"
+    INDEXING_PLANS = "indexing_plans"
+    REPLACING_INDEX = "replacing_index"
     VERIFYING = "verifying"
+    SAVING = "saving"
     RELEASING = "releasing"
     STARTING = "starting"
 
 
+@dataclass(frozen=True)
+class ConversionProgress:
+    """Identify a registered transition within the validated upgrade path."""
+
+    step: int
+    total: int
+    label: str
+
+
+SCHEMA_CONVERSION: ContextVar[ConversionProgress | None] = ContextVar(
+    "schema-conversion", default=None
+)
 Progress = Callable[[SchemaPhase, int | None, int | None], None]
 SCHEMA_PROGRESS: ContextVar[Progress | None] = ContextVar("schema-progress", default=None)
 

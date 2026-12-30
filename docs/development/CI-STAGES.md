@@ -9,6 +9,7 @@ It does not remove tests or change app behaviour.
 | Task | Start here |
 |---|---|
 | Prepare a revision | [During development](#during-development) |
+| Diagnose a missing CodeQL check | [CodeQL for pull requests](#codeql-for-pull-requests) |
 | Coordinate multiple PRs | [Follow the intended merge order](#follow-the-intended-merge-order) |
 | Request independent review | [Choose the reviewer](#choose-the-reviewer-before-requesting-a-review) |
 | Understand selected tests | [Change-based candidate matrix](#change-based-candidate-matrix) |
@@ -71,6 +72,42 @@ start another batch. A full PR review is a deliberate reassessment of the comple
 PR diff, not the default after each correction. Latest-head review and disposition
 of every finding remain mandatory. Once candidate CI starts, keep that candidate
 frozen unless a new finding or failure requires a correction.
+
+## CodeQL for pull requests
+
+Review requires a successful GitHub `CodeQL` check on the current PR head.
+GitHub Default Setup excludes fork PRs. The repository CodeQL workflow covers
+Draft and Ready PRs to `main`, including forks, and scans Actions,
+JavaScript and TypeScript, and Python. It also scans `main` on push and weekly.
+Fork workflows use the `pull_request` event and GitHub's fork approval policy.
+If GitHub shows a workflow awaiting approval, a maintainer must approve that
+run. If CodeQL is missing altogether, check the tool status and workflow
+configuration before submitting another review request.
+
+### Switch from Default Setup to the repository workflow
+
+Same-repository workflow runs can analyze without uploading while Default
+Setup remains active. Those jobs are staging evidence. Fork PR runs upload
+through GitHub's `pull_request` code scanning mechanism because those runs
+do not receive the upstream repository variable. Validate a fork scan after
+switching away from Default Setup. The review gate continues to require the
+GitHub code scanning app's own `CodeQL` result.
+
+1. Verify all three analysis jobs on the staging PR and merge it through the
+   ordinary gates.
+2. Coordinate the switch with the merge queue. In GitHub code scanning settings,
+   switch off Default Setup, enable the repository workflow if GitHub disabled
+   it, and set the Actions repository variable `OEP_CODEQL_UPLOAD` to `true`.
+3. Run **CodeQL analysis** on `main`. Verify three processed analyses and the
+   authentic `CodeQL` check. On a fork Draft synchronized with that `main`,
+   verify that all three analyses publish and the same check appears on the
+   PR head before requesting review.
+4. If publication or check attribution fails, pause review and candidate
+   admission for affected revisions. Remove `OEP_CODEQL_UPLOAD` and restore
+   Default Setup. Confirm the normal main scans before resuming the queue.
+
+Keep the existing `CodeQL` branch protection and review gate throughout the
+switch. Analysis jobs from the repository workflow cannot replace that check.
 
 ## Build criteria for maintainable functions
 
@@ -144,30 +181,27 @@ metadata and does not download reports or execute PR source.
 
 ## Follow the intended merge order
 
-Develop Drafts and run builder checks in parallel. Agree on one
-merge queue before requesting final automated reviews. Review availability is
-not a reason to review a later PR before its predecessor has merged.
+External contributors can request automated review as soon as their own Draft
+meets the review prerequisites. A review covers the head and base accepted by
+the orchestrator. If main advances before merge, synchronize the Draft, resolve
+conflicts and rerun Quick, affected regression tests and CodeQL. Request a new
+review on the updated head and base. Allow the existing request for a PR to
+finish before requesting another review of the same revision.
 
-For a queue of PR A followed by PR B, finish A's review, required candidate CI,
-and guarded merge first. Then include that actual main
-in B, resolve conflicts and run Quick, affected regression tests and CodeQL on
-the updated head. Inspect material changes and batch corrections. Only
-then freeze B's head and base and request its final automated review. Complete
-B's selected candidate CI before merging B. Automated review may run while A's
-main CI is pending. A's required main checks must succeed before B becomes Ready,
-requests candidate CI or merges. Repeat this sequence for the next PR.
+Maintainers coordinating multiple changes follow the
+[local coordination instructions](../../AGENTS.md#parallel-pr-merge-coordination).
+Before starting the next candidate, verify the preceding merge and its required
+main checks. Include the actual `main` in the next PR and verify the review and
+candidate against its final head and base.
 
-Do not request a second review while the first is running or push speculative
-base updates during a final review. If main advances before merge, synchronize
-and validate again. A review of an older head is not review evidence for the new
-head. The coordinator records the actual queue in PR discussions or the active
-coordination chat, not in maintained product documentation.
+External contributors can choose **Ready for review** after completing review
+and addressing the findings. Ready requests candidate CI automatically. If that
+request parks, a maintainer can apply `ci: run` once the replacement RepoWise
+evidence is complete and the PR is next for candidate CI. The maintainer
+verifies the result before publishing merge clearance.
 
-The preflight verifies that the selected current main commit is an ancestor of
-the frozen head and rechecks the current base and head before emitting a command.
-It cannot prove the human queue order. The operator must still confirm that all
-preceding PRs have merged before requesting review, and verify their successful
-main checks before Ready, candidate CI or merge.
+The review preflight verifies that the current main commit is an ancestor of
+the frozen head and rechecks both revisions before emitting a command.
 
 ## RepoWise disposition for each PR revision
 
@@ -201,11 +235,12 @@ matching disposition.
 The formal review-state and candidate admission checks require one authentic
 successful RepoWise report and a matching human disposition. A terminal neutral
 RepoWise result can supply scope evidence for up to 20 changes to existing
-Markdown documentation. The allowlist covers the root README and contribution
-guide, the documentation index, and guides directly under `docs/users/`,
-`docs/development/` or `design/`. Guide filenames must start with an ASCII
-letter or digit and can include hyphens and underscores before `.md`. Agent
-instructions are excluded. Deletions are eligible only under `design/`.
+Markdown documentation. The allowlist covers the existing root `README.md`,
+`CONTRIBUTING.md` and `AGENTS.md`, the documentation index, and guides directly
+under `docs/users/`, `docs/development/` or `design/`. Guide filenames must start
+with an ASCII letter or digit and can include hyphens and underscores before
+`.md`. The root `AGENTS.md` is eligible for in-place content edits. Deletions are
+eligible only under `design/`, and nested agent instructions remain outside scope.
 Both gates require the latest authentic RepoWise App report for the exact head,
 base and run, with the no-files-in-scope result, no open findings and the same
 human disposition. GitHub's exact comparison must list every changed path once.
@@ -233,10 +268,11 @@ There is no automatic restart.
 
 ## Choose the reviewer before requesting a review
 
-After the current-head cheap checks pass and the coordinated review slot is
-available, the PR author or an upstream repository writer deliberately requests review by
-posting the following comment. A coding agent needs no additional human
-confirmation once those prerequisites and the coordinated slot are ready:
+After the current-head cheap checks pass and existing findings are evaluated,
+the PR author or an upstream repository writer requests review by posting the
+following comment. A coding agent needs no additional human confirmation once
+those prerequisites are met. See [Contributing](../../CONTRIBUTING.md#request-review-from-a-fork)
+for fork workflow approval.
 
 ```text
 /oep-reviewer review
@@ -340,12 +376,10 @@ surrounding layout is not required. When the comment supplies an interval with
 interval determines the retry time. A CodeRabbit quota reply can open with one
 plain-text acknowledgement that it will check the account.
 Its wording can vary, including `check your current CodeRabbit review rate limit`.
-The optional learning section may contain a no-learning notice or a closed
-**Learnings added** panel. Only a final unquoted status sentence determines
-availability or a retry interval. It may follow CodeRabbit's official plan
-disclaimer or appear on its own. Quoted text inside the panel cannot select a
-review provider.
-Incomplete panels, duplicate status lines outside the panel and extra content
+Only the final visible status sentence determines plan availability or a retry
+interval. The numeric wait is independent of panel names and of the preceding
+plan description. Examples in panels, blockquotes and code carry no quota evidence.
+Incomplete panels, duplicate visible statuses and additional visible content
 after the status leave the reply unverified. Any other Greptile quota or failure
 text requires inspection. An unknown failure, skip, warning, missing publication or local
 two-hour deadline never proves that provider work ended. Do not start an
