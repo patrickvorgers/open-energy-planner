@@ -431,17 +431,7 @@ class ThermalService:
         if not any(reading.get("active_mode") for reading in climate.values()):
             return
         plan = plan or {}
-        expires = plan.get("valid_until")
-        if expires is None or reported >= instant(expires):
-            plan = {}
-        step = next(
-            (
-                row
-                for row in plan.get("steps", ())
-                if instant(row["start"]) <= reported < instant(row["end"])
-            ),
-            {},
-        )
+        step = ThermalService._active_thermal_step(plan, reported)
         targets = {
             device["id"]: device["target_c"]
             for device in plan.get("thermal_context", {}).get("devices", ())
@@ -454,6 +444,21 @@ class ThermalService:
             ):
                 reading.pop("active_mode", None)
                 reading.pop("active_plan_id", None)
+
+    @staticmethod
+    def _active_thermal_step(plan, reported):
+        """Find the command interval only while the published plan is still valid."""
+        expires = plan.get("valid_until")
+        if expires is None or reported >= instant(expires):
+            return {}
+        return next(
+            (
+                row
+                for row in plan.get("steps", ())
+                if instant(row["start"]) <= reported < instant(row["end"])
+            ),
+            {},
+        )
 
     @staticmethod
     def _confirmed_room_mode(reading, previous, target, plan_id):

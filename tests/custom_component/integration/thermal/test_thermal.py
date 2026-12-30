@@ -1348,22 +1348,7 @@ def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
             data = fixture.data
             original = data.schedule.document
             original["plan_id"] = "previous"
-            binding = data.thermal["climate_bindings"][0]
-            accepted = original["thermal_context"]["devices"][0]
-            if buffered:
-                _set_buffer_water(hass, 42, now)
-                entities = (fixture.mode, fixture.delivery)
-                expected = ("use_buffer", 1250)
-            else:
-                binding.pop("buffer")
-                accepted.pop("buffer")
-                fixture.target.kind = "thermal"
-                fixture.target.power_w = 1000
-                entities = (
-                    RoomHeatRequested(data, binding, "room_heat_requested"),
-                    RoomPreheatTarget(data, binding, "preheat_target"),
-                )
-                expected = (True, 20.6)
+            entities, expected = _continuing_room_entities(hass, fixture, now, buffered)
 
             def result():
                 return tuple(
@@ -1427,6 +1412,24 @@ def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
             await hass.async_stop()
 
     asyncio.run(verify())
+
+
+def _continuing_room_entities(hass, fixture, now, buffered):
+    """Reuse the accepted buffer fixture for the distinct direct and hydraulic command paths."""
+    if buffered:
+        _set_buffer_water(hass, 42, now)
+        return (fixture.mode, fixture.delivery), ("use_buffer", 1250)
+    data = fixture.data
+    binding = data.thermal["climate_bindings"][0]
+    accepted = data.schedule.document["thermal_context"]["devices"][0]
+    binding.pop("buffer")
+    accepted.pop("buffer")
+    fixture.target.kind = "thermal"
+    fixture.target.power_w = 1000
+    return (
+        RoomHeatRequested(data, binding, "room_heat_requested"),
+        RoomPreheatTarget(data, binding, "preheat_target"),
+    ), (True, 20.6)
 
 
 def _set_buffer_water(hass, value, reported_at=None):
