@@ -18,7 +18,6 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINK_TARGETS,
     DOCUMENT_LINKS,
     DOCUMENTS,
-    META,
     PART_FIELDS,
     PARTS,
     SCHEMA,
@@ -39,6 +38,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from open_energy_planner.storage.document_reference import versioned_document
 from tests.database.support.backends import BACKENDS
 from tests.database.support.document_retention import NOW, archived
+from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 
 
 def _legacy_links(engine, namespace, name, hashes):
@@ -50,9 +50,7 @@ def _legacy_links(engine, namespace, name, hashes):
             )
         )
         _replace_links(connection, DOCUMENT_LINK_OWNERS.c.document_id, {owner: set(hashes)})
-        connection.execute(
-            META.update().where(META.c.id == 1).values(version=PHASE_ARCHIVE_SCHEMA_VERSION)
-        )
+        use_legacy_forecast_ownership(connection, PHASE_ARCHIVE_SCHEMA_VERSION)
 
 
 def test_upgrade_protects_later_target_and_removes_incidental_hashes(settlement, tmp_path):
@@ -183,9 +181,7 @@ def test_upgrade_reconstructs_links_from_shared_plan_evidence(settlement, tmp_pa
             .distinct()
         ).all()
         _replace_links(connection, DOCUMENT_LINK_OWNERS.c.value_id, {value_id: {target}})
-        connection.execute(
-            META.update().where(META.c.id == 1).values(version=PHASE_ARCHIVE_SCHEMA_VERSION)
-        )
+        use_legacy_forecast_ownership(connection, PHASE_ARCHIVE_SCHEMA_VERSION)
 
     updated = SqlPlanRepository(tmp_path, engine=engine)
     assert updated.get_plan(plan["plan_id"]) == plan

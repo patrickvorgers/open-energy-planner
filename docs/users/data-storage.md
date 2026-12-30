@@ -46,8 +46,12 @@ and keeps the prior index. The OEP app log identifies the affected archive area.
 
 Schema 5 converts existing appliance snapshots to shared versions of each
 appliance and task. Existing snapshots remain readable under the same identity
-with the same contents. An upgrade from schema 3 shows two conversions, while
-an upgrade from schema 4 shows only the appliance snapshot conversion.
+with the same contents.
+
+Schema 6 stores identical sets of forecast blocks once. During **Share forecast
+block sets**, OEP verifies that each archived forecast and model comparison
+still owns exactly the same blocks. An archive on schema 3 goes through all
+three updates in order. An archive on schema 5 only needs the block set update.
 
 **Saving the database update**, **Releasing storage** and **Starting Open Energy
 Planner** appear separately when active. On SQLite, the upgrade compacts the

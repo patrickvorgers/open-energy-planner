@@ -7,7 +7,7 @@ from sqlalchemy import false, inspect, literal, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
-from .schema import META, SCHEMA
+from .schema import FORECAST_BLOCK_LINKS, META, SCHEMA
 from .schema_progress import (
     SCHEMA_CONVERSION,
     ConversionProgress,
@@ -18,11 +18,13 @@ from .schema_storage import prepare_storage_release
 from .schema_v2 import MARKER, convert_v1_archive, finish_compact_upgrade
 from .schema_v4 import convert_document_links
 from .schema_v5 import convert_appliance_snapshots
+from .schema_v6 import IMPLICIT_DDL_COMMIT, convert_forecast_sets, create_forecast_set_tables
 
 ENCODED_ARCHIVE_SCHEMA_VERSION = 2
 PHASE_ARCHIVE_SCHEMA_VERSION = 3
 DOCUMENT_LINK_SCHEMA_VERSION = 4
-SCHEMA_VERSION = 5
+APPLIANCE_SNAPSHOT_SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA_META_ID = 1
 
 
@@ -51,6 +53,9 @@ SCHEMA_CONVERSIONS = {
     DOCUMENT_LINK_SCHEMA_VERSION: SchemaConversion(
         convert_appliance_snapshots, "Split appliance snapshots"
     ),
+    APPLIANCE_SNAPSHOT_SCHEMA_VERSION: SchemaConversion(
+        convert_forecast_sets, "Share forecast block sets"
+    ),
 }
 
 
@@ -61,7 +66,11 @@ def read_schema_version(connection):
 
 def _create_baseline(connection, existing_tables, required):
     """Permit creating a schema only when no application data requires an explicit conversion."""
-    tables = [table for table in SCHEMA.tables.values() if table.name in existing_tables]
+    tables = [
+        table
+        for table in (*SCHEMA.tables.values(), FORECAST_BLOCK_LINKS)
+        if table.name in existing_tables
+    ]
     populated = False
     if tables:
         probes = [select(literal(1)).select_from(table).exists() for table in tables]
@@ -90,6 +99,8 @@ def _apply_conversions(connection, version):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     if version == 1:
         prepare_storage_release(connection)
+    if version != 1 and connection.dialect.name in IMPLICIT_DDL_COMMIT:
+        create_forecast_set_tables(connection)
     for step, source in enumerate(range(version, SCHEMA_VERSION), 1):
         conversion = SCHEMA_CONVERSIONS[source]
         token = SCHEMA_CONVERSION.set(
@@ -109,7 +120,7 @@ def validate_archive_columns(connection, existing_tables):
     """Check that present archive tables resolve every declared column without reading rows."""
     checks = [
         select(table).where(false()).exists()
-        for table in SCHEMA.tables.values()
+        for table in (*SCHEMA.tables.values(), FORECAST_BLOCK_LINKS)
         if table.name in existing_tables
     ]
     if checks:

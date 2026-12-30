@@ -22,6 +22,8 @@ from .schema import (
     DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
+    FORECAST_BLOCK_LINKS,
+    FORECAST_BLOCK_SET_TABLES,
     META,
     PLAN_IDENTITIES,
     PLANS,
@@ -31,7 +33,10 @@ from .schema import (
 from .schema_progress import SchemaPhase, report_schema_progress
 from .schema_storage import PENDING_STORAGE_RELEASE
 from .schema_v2 import MARKER, has_v1_archive_tables
+from .schema_v2 import TABLES as LEGACY_ARCHIVE_TABLES
+from .schema_v6 import finish_forecast_set_upgrade, verify_forecast_sets
 from .schema_versions import (
+    APPLIANCE_SNAPSHOT_SCHEMA_VERSION,
     DOCUMENT_LINK_SCHEMA_VERSION,
     ENCODED_ARCHIVE_SCHEMA_VERSION,
     PHASE_ARCHIVE_SCHEMA_VERSION,
@@ -49,6 +54,7 @@ TRANSFER_VERSIONS = (
     ENCODED_ARCHIVE_SCHEMA_VERSION,
     PHASE_ARCHIVE_SCHEMA_VERSION,
     DOCUMENT_LINK_SCHEMA_VERSION,
+    APPLIANCE_SNAPSHOT_SCHEMA_VERSION,
     SCHEMA_VERSION,
 )
 
@@ -192,10 +198,11 @@ def _validate_transfer_source(connection, tables):
     version = read_schema_version(connection) if META.name in tables else None
     if version == 1 and has_v1_archive_tables(tables):
         raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
-    if not SCHEMA.tables.keys() <= tables:
-        raise ValueError("Source archive schema is incomplete")
     if version not in TRANSFER_VERSIONS:
         raise ValueError("Unsupported source archive schema")
+    inventory = SCHEMA.sorted_tables if version == SCHEMA_VERSION else LEGACY_ARCHIVE_TABLES
+    if not {table.name for table in inventory} <= tables:
+        raise ValueError("Source archive schema is incomplete")
     validate_archive_columns(connection, tables)
     return version
 
@@ -279,21 +286,26 @@ def resume_pending_transfer(source, target):
             if version == SCHEMA_VERSION or read_schema_version(destination) != SCHEMA_VERSION:
                 raise OSError("Complete the destination archive update before replacing it")
             report_schema_progress(SchemaPhase.VERIFYING)
-            converted = {
-                META,
-                DOCUMENT_LINKS,
-                DOCUMENT_LINK_OWNERS,
-                DOCUMENT_LINK_TARGETS,
-                DOCUMENTS,
-                DOCUMENT_METADATA,
-            }
+            converted = {META, *FORECAST_BLOCK_SET_TABLES}
+            if version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
+                converted.update(
+                    (
+                        DOCUMENT_LINKS,
+                        DOCUMENT_LINK_OWNERS,
+                        DOCUMENT_LINK_TARGETS,
+                        DOCUMENTS,
+                        DOCUMENT_METADATA,
+                    )
+                )
             counts = {
                 table: original.scalar(select(func.count()).select_from(table))
                 for table in SCHEMA.sorted_tables
                 if table not in converted
             }
             _verify_copied_tables(original, destination, counts, lambda *_: None)
-            _verify_transferred_documents(original, destination)
+            if version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
+                _verify_transferred_documents(original, destination)
+            verify_forecast_sets(original, destination)
     return True
 
 
@@ -335,12 +347,18 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
         _verify_original_plans(source)
+        FORECAST_BLOCK_LINKS.drop(target, checkfirst=True)
         SCHEMA.drop_all(target)
         SCHEMA.create_all(target)
+        tables = SCHEMA.sorted_tables
+        if source_version != SCHEMA_VERSION:
+            FORECAST_BLOCK_LINKS.create(target)
+            tables = LEGACY_ARCHIVE_TABLES
         with source.connect() as original, target.begin() as destination:
-            counts = _copy_and_verify(original, destination, SCHEMA.sorted_tables, progress)
+            counts = _copy_and_verify(original, destination, tables, progress)
             if source_version != SCHEMA_VERSION:
                 prepare_archive_schema(destination, required=True)
+        finish_forecast_set_upgrade(target)
         return counts
     except SQLAlchemyError:
         raise OSError(

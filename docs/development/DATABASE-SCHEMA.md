@@ -244,8 +244,10 @@ erDiagram
     oep_document_link_owners |o--o| oep_archive_values : value_id
     oep_document_links }o--|| oep_document_link_owners : owner_id
     oep_document_links }o--|| oep_document_link_targets : target_id
-    oep_forecast_block_links }o--|| oep_documents : document_id
-    oep_forecast_block_links }o--|| oep_forecast_blocks : block_id
+    oep_document_forecast_block_sets |o--|| oep_documents : document_id
+    oep_document_forecast_block_sets }o--|| oep_forecast_block_sets : set_id
+    oep_forecast_block_set_members }o--|| oep_forecast_block_sets : set_id
+    oep_forecast_block_set_members }o--|| oep_forecast_blocks : block_id
 ```
 
 Parts have exactly one child reference: either a value or another record. Plans,
@@ -737,19 +739,41 @@ and batches its numeric link and metadata cleanup before committing.
 | `encoding` | SmallInteger, default 0 | Retained forecast block encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller zlib member. |
 
-### `oep_forecast_block_links`
+### `oep_forecast_block_sets`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Document deletion cascades to its block links. |
-| `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
+| `id` | Signed BigInteger, PK | Private identity allocated under the archive writer guard. |
+| `digest` | Binary SHA-256, unique | Hash of the canonical sorted array of member block IDs. Documents owning the same blocks share one set. |
 
-The link table records ownership once per document and block. The document
-payload retains the ordering and slice bounds. When rechecking unchanged archive
-documents, the writer shares block lookups across each bounded verification page.
-It restores one document at a time before comparing its exact content and repairs
-only mismatching content or reference evidence in the same transaction. Retention
-and explicit deletion reclaim a block only after its last owner is removed.
+### `oep_forecast_block_set_members`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `set_id` | Signed BigInteger, composite PK, FK → oep_forecast_block_sets.id | Removing an unowned set cascades to its memberships. |
+| `block_id` | Signed BigInteger, composite PK, FK → oep_forecast_blocks.id, indexed | The reverse index protects blocks used by other sets. |
+
+### `oep_document_forecast_block_sets`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Deleting the document cascades to this entry. |
+| `set_id` | Signed BigInteger, FK → oep_forecast_block_sets.id, indexed | The reverse index protects sets still needed by another document. |
+
+Manifests retain the order, slice bounds and payload format. A writer replaces
+the document and its ownership in one transaction. Explicit deletion and
+retention remove sets without owners and collect blocks without memberships
+in that same transaction.
+
+Schema 6 groups the schema 5 ownership rows in bounded batches and verifies
+each expanded document and block pair before saving the version. SQLite and
+PostgreSQL remove the old table in the conversion transaction. MariaDB and
+MySQL remove it after the version commits because their table changes commit
+implicitly. A restart can finish this step before normal archive writes.
+SQLite reuses the pending storage release to run VACUUM after the commit.
+Archive transfer from an older supported version first verifies the original
+inventory, then converts the destination. A resumed SQLite transfer also
+compares its expanded forecast ownership to the source.
 
 ### `oep_documents`
 

@@ -310,6 +310,43 @@ FORECAST_BLOCK_LINKS = archive_table(
 )
 FORECAST_BLOCK_LINKS.dialect_options["sqlite"]["with_rowid"] = False
 Index("oep_forecast_block_owners", FORECAST_BLOCK_LINKS.c.block_id)
+SCHEMA.remove(FORECAST_BLOCK_LINKS)
+
+FORECAST_BLOCK_SETS = archive_table(
+    "oep_forecast_block_sets",
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("digest", ArchiveDigest(), nullable=False, unique=True),
+)
+FORECAST_BLOCK_SET_MEMBERS = archive_table(
+    "oep_forecast_block_set_members",
+    Column(
+        "set_id",
+        ARCHIVE_ID,
+        ForeignKey(FORECAST_BLOCK_SETS.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("block_id", ARCHIVE_ID, ForeignKey(FORECAST_BLOCKS.c.id), primary_key=True),
+)
+FORECAST_BLOCK_SET_MEMBERS.dialect_options["sqlite"]["with_rowid"] = False
+Index("oep_forecast_block_set_member_reverse", FORECAST_BLOCK_SET_MEMBERS.c.block_id)
+
+DOCUMENT_FORECAST_BLOCK_SETS = archive_table(
+    "oep_document_forecast_block_sets",
+    Column(
+        "document_id",
+        ARCHIVE_ID,
+        ForeignKey(DOCUMENTS.c.id, ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    Column("set_id", ARCHIVE_ID, ForeignKey(FORECAST_BLOCK_SETS.c.id), nullable=False, index=True),
+)
+
+FORECAST_BLOCK_SET_TABLES = (
+    FORECAST_BLOCK_SETS,
+    FORECAST_BLOCK_SET_MEMBERS,
+    DOCUMENT_FORECAST_BLOCK_SETS,
+)
 
 ACTIVATIONS = archive_table(
     "oep_plan_activations",

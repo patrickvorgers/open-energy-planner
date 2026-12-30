@@ -9,10 +9,8 @@ from sqlalchemy import select
 
 from open_energy_planner.app import create_app
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import (
-    DOCUMENTS,
-    FORECAST_BLOCK_LINKS,
-)
+from open_energy_planner.storage.adapters.forecast_ownership import block_ownership
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.forecast.support.solar_feedback import seed
 from tests.database.support.forecast_blocks import change_stored_value
@@ -35,15 +33,16 @@ def archive_block_forecast(path):
         repository.state["plan"] = plan
         repository.save()
 
+        ownership = block_ownership().subquery()
         with repository.engine.connect() as connection:
             return connection.scalar(
-                select(FORECAST_BLOCK_LINKS.c.block_id)
-                .join(DOCUMENTS)
+                select(ownership.c.block_id)
+                .join(DOCUMENTS, DOCUMENTS.c.id == ownership.c.document_id)
                 .where(
                     DOCUMENTS.c.namespace == "solar",
                     DOCUMENTS.c.name == FORECAST_NAME,
                 )
-                .order_by(FORECAST_BLOCK_LINKS.c.block_id)
+                .order_by(ownership.c.block_id)
                 .limit(1)
             )
 

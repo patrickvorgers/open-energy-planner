@@ -18,13 +18,15 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
     FORECAST_PAYLOAD_PREFIX,
     archive_has_blocks,
     archive_shares_weather_runs,
-    collect_unused_forecast_blocks,
-    forecast_block_ids,
     iter_unpacked_documents,
     pack_forecast,
-    replace_forecast_links,
     unpack_document,
     unpack_documents,
+)
+from open_energy_planner.storage.adapters.forecast_ownership import (
+    collect_unused_forecast_sets,
+    forecast_set_ids,
+    replace_forecast_links,
 )
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
@@ -278,7 +280,9 @@ class SqlDocuments:
                     .values(payload=encoded, encoding=encoding)
                 )
             if forecast:
-                replace_forecast_links(connection, document_id, block_ids)
+                replace_forecast_links(
+                    connection, document_id, block_ids, new_document=existing is None
+                )
             index_document(
                 connection,
                 DocumentIndexRequest(
@@ -387,10 +391,10 @@ class SqlDocuments:
             connection = self.pending.connection
             document_id = connection.scalar(select(DOCUMENTS.c.id).where(key))
             if document_id is not None:
-                block_ids = forecast_block_ids(connection, (document_id,))
+                set_ids = forecast_set_ids(connection, (document_id,))
                 forget_documents(connection, (document_id,))
                 connection.execute(DOCUMENTS.delete().where(DOCUMENTS.c.id == document_id))
-                collect_unused_forecast_blocks(connection, block_ids)
+                collect_unused_forecast_sets(connection, set_ids)
 
     def _shared_prefix_pages(self, prefix):
         """Close the SQL cursor before reading blocks, including on MySQL streaming drivers."""
