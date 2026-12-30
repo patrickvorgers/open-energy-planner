@@ -526,9 +526,9 @@ def _execution_points(rows):
         ready, deadline = timestamp(row["ready_at"]), timestamp(row["deadline"])
         if ready >= deadline:
             raise ValueError("Invalid EV execution window")
-        if "continuation_until" in row and (
-            row["control"] != "on_off"
-            or not ready < timestamp(row["continuation_until"]) < deadline
+        if (
+            "continuation_until" in row
+            and not ready < timestamp(row["continuation_until"]) < deadline
         ):
             raise ValueError("Invalid EV continuation window")
     return by_point

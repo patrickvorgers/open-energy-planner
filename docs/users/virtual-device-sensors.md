@@ -428,5 +428,11 @@ identity, usable SoC below target and a supported power limit. A disconnect,
 reached target, missing evidence or invalid plan withdraws permission. Select the
 **Connected vehicle** for each new session through the supported control or a
 reliable identification automation. A previous session's assignment is insufficient.
+
+For a charging session already in progress, a replacement plan can continue
+charging immediately, including at a different allowed power on a variable
+charge point. Continuation requires recent measured charging power. For a
+variable charge point, the reading must come from the current connection.
+Starting a new session still leaves time for planning and delivery of the command.
 Use the [EV execution contract](../development/EV-CHARGING.md) to translate the
 current request to physical charger actions. This model has no V2G discharge.

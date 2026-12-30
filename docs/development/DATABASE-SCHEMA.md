@@ -1510,7 +1510,7 @@ has empty `problem.ev_work` and `ev_evidence`. Its `ev_context.work` and
 stored input hash covers the actual fallback input. No SQL change or
 historical archive conversion is required.
 
-An identified on/off charging session that was already running can carry an
+An identified fixed or variable charging session that was already running can carry an
 optional aware `continuation_until` timestamp in its frozen `ev_evidence` row and
 corresponding `ev_context.work` row. It is the ordinary new-start boundary in that
 round. The integration uses it to withdraw continuation before that time after
