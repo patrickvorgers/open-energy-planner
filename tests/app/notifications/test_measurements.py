@@ -257,6 +257,7 @@ def test_sensor_startup_grace_requires_core_lifecycle_evidence():
     from open_energy_planner.home_assistant.lifecycle import HomeAssistantLifecycle
 
     async def scenario():
+        """Advance the clock without waiting for the real startup grace."""
         clock = [NOW]
         lifecycle = HomeAssistantLifecycle(clock=lambda: clock[0])
         app = web.Application()
@@ -264,6 +265,7 @@ def test_sensor_startup_grace_requires_core_lifecycle_evidence():
         async with TestClient(TestServer(app)) as client:
 
             async def hint(state, **flags):
+                """Send an accepted lifecycle hint through the real HTTP route."""
                 response = await client.post("/v1/ha/lifecycle", json={"state": state, **flags})
                 assert response.ok
 
