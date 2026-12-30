@@ -625,27 +625,35 @@ def service(ev_service):
 
 
 @pytest.mark.parametrize(
-    ("control", "power", "lead_seconds"),
+    ("control", "power", "report_age", "lead_seconds"),
     [
-        ("on_off", 10501, 0),
-        ("on_off", 11499, 0),
-        ("on_off", 10500, 155),
-        ("on_off", 11500, 155),
-        ("on_off", 6, 155),
-        ("on_off", None, 155),
-        ("on_off", 10400, 155),
-        ("variable", 11000, 155),
+        ("on_off", 10501, None, 0),
+        ("on_off", 11499, None, 0),
+        ("on_off", 10500, None, 155),
+        ("on_off", 11500, None, 155),
+        ("on_off", 6, None, 155),
+        ("on_off", None, None, 155),
+        ("on_off", 10400, None, 155),
+        ("variable", 7200, 0, 0),
+        ("variable", 7200, 299, 0),
+        ("variable", 7200, 300, 155),
+        ("variable", 7200, None, 155),
+        ("variable", 0, 0, 155),
+        ("variable", 1399, 0, 155),
+        ("variable", 11001, 0, 155),
     ],
 )
-def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
-    service, control, power, lead_seconds
+def test_dispatch_lead_distinguishes_continuing_charge_from_a_new_start(
+    service, control, power, report_age, lead_seconds
 ):
-    """Only a matching observed 11 kW on/off session can continue through the 155-second allowance."""
+    """Continue a proved session and keep the new-start allowance for unusable power evidence."""
     configuration = settings()
     configuration["points"][0]["control"] = control
     service.configure(configuration, catalogue())
     body = observations(service)
     body["points"][0]["power_w"] = power
+    if report_age is not None:
+        body["points"][0]["power_reported_at"] = (NOW - timedelta(seconds=report_age)).isoformat()
     service.receive(body, NOW)
     service.assign(POINT, CAR, SESSION, NOW)
 
@@ -658,46 +666,63 @@ def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
     assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
 
 
-def test_charging_at_replan_can_use_the_opening_interval(service):
-    """The first five cheap minutes take 11 kW continuously. A tighter grid cap still stops that dispatch."""
+@pytest.mark.parametrize(
+    ("control", "observed_w", "grid_limit_w", "opening_w"),
+    [("on_off", 11000, 15000, 11000), ("variable", 7200, 7200, 7200)],
+)
+def test_charging_at_replan_can_use_the_opening_interval(
+    service, control, observed_w, grid_limit_w, opening_w
+):
+    """A running session may charge immediately and a tighter grid cap can still stop it."""
     from open_energy_planner.appliances.ev.model import refine
     from open_energy_planner.installation.model import InstallationProblem
     from open_energy_planner.optimization.domain import Interval
     from tests.app.ev.support.solver import solve
 
     configuration = settings()
-    configuration["points"][0]["control"] = "on_off"
+    configuration["points"][0]["control"] = control
     service.configure(configuration, catalogue())
     body = observations(service)
-    body["points"][0]["power_w"] = 11000
+    body["points"][0]["power_w"] = observed_w
+    body["points"][0]["power_reported_at"] = NOW.isoformat()
     service.receive(body, NOW)
     service.assign(POINT, CAR, SESSION, NOW)
-    works = service.work(NOW, "Europe/Amsterdam")
+    (active,) = service.work(NOW, "Europe/Amsterdam")
+    works = (replace(active, target_soc=active.initial_soc + 10),)
     next_price = NOW + timedelta(minutes=5)
     intervals = (
         Interval(NOW, 5 / 60, 0.05, 0),
         Interval(next_price, 3, 0.35, 0),
     )
-    inputs = InstallationProblem(intervals, (), (), (), 15000, 15000)
+    inputs = InstallationProblem(intervals, (), (), (), grid_limit_w, 15000)
     continuing_inputs = refine(inputs, works)
     continued = solve(continuing_inputs)
-    waiting = solve(refine(inputs, (replace(works[0], ready_at=NOW + timedelta(seconds=130)),)))
+    delayed = refine(inputs, (replace(works[0], ready_at=NOW + timedelta(seconds=155)),))
+    waiting = solve(delayed)
     constrained = solve(
         refine(
             replace(
                 inputs,
-                intervals=(replace(intervals[0], load_kwh=0.5), intervals[1]),
+                intervals=(
+                    replace(intervals[0], load_kwh=(grid_limit_w - 1000) / 12000),
+                    intervals[1],
+                ),
             ),
             works,
         )
     )
-    assert continued.flows[0].ev[0].power_w == 11000
+    assert continued.flows[0].ev[0].power_w == pytest.approx(opening_w)
     assert sum(
         flow.ev[0].ac_kwh
         for interval, flow in zip(continuing_inputs.intervals, continued.flows, strict=True)
         if interval.start < next_price
-    ) == pytest.approx(11 * 5 / 60)
+    ) == pytest.approx(opening_w / 1000 * 5 / 60)
     assert waiting.flows[0].ev[0].power_w == 0
+    assert next(
+        step.start - NOW
+        for step, flow in zip(delayed.intervals, waiting.flows, strict=True)
+        if flow.ev[0].power_w > 0
+    ) == timedelta(seconds=155)
     assert constrained.flows[0].ev[0].power_w == 0
 
 

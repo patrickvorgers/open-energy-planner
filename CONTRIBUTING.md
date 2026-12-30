@@ -124,36 +124,46 @@ First wait for current-head Quick, verified commits and CodeQL to pass and
 evaluate their findings. Inspect your own changes, batch corrections and retest.
 The selected automated provider supplies the independent review after those builder checks.
 
-Request the coordinated review with `/oep-reviewer review`. The trusted-main
-controller checks CodeRabbit availability and advances through the documented
-provider chain only when the preceding provider has recognized terminal evidence.
-Unknown quota messages, missing publications and local timeouts stop the flow.
-Never mix direct provider commands with active orchestrated work. See
-[provider selection](docs/development/CI-STAGES.md#choose-the-reviewer-before-requesting-a-review)
-for provider prerequisites, completion evidence and account limits.
+### Request review from a fork
 
-Develop Drafts and run builder checks in parallel, but request
-final automated reviews in the intended merge order. Wait for the preceding PR
-to merge. Include that actual main in this
-PR, resolve conflicts, retest affected behavior and wait for current-head Quick,
-signature and CodeQL checks. Reassess material changes before final review.
-Only after that work is complete, freeze the final head and base. Admission verifies
-that the frozen head includes the frozen base for every provider. For deliberate direct CodeRabbit recovery, run the
-**Manual CodeRabbit review preflight** workflow from `main`, with those SHAs,
-and an affirmative existing-finding-disposition attestation.
+Open a Draft PR from your fork to `main` in
+`patrickvorgers/open-energy-planner`. GitHub requires workflow approval for
+first-time contributors with a new GitHub account. If checks show **Awaiting
+approval**, a maintainer can approve the workflow runs on the PR.
+
+Run the affected regression tests locally while the PR is in Draft. Opening or
+updating the Draft also requests the applicable GitHub preflight checks.
+
+Once Quick Checks, verified commits and CodeQL are green and existing findings are
+addressed, post a new PR comment containing only `/oep-reviewer review`.
+PR authors can do this for their own PR without upstream write access. Request
+review on the current head and base as soon as the Draft meets its prerequisites.
+The trusted workflow checks CodeRabbit availability and follows the documented
+fallback order through Greptile, Kody and Codex. See the [provider selection
+rules](docs/development/CI-STAGES.md#choose-the-reviewer-before-requesting-a-review).
+
+Keep the PR in Draft while working through review feedback. Once the review is
+complete and the findings are addressed, choose **Ready for review**. GitHub
+requests candidate CI. If the run waits for a new RepoWise scan, a maintainer
+can start candidate CI after the latest scan has been evaluated. The maintainer
+checks the reviewed revision and CI results before approving the merge. If
+`main` advances, synchronize the Draft, retest the affected behavior and request
+review of the updated head and base.
+
+### Complete review and run candidate CI
+
+For deliberate direct CodeRabbit recovery, run the
+**Manual CodeRabbit review preflight** workflow from `main` with the exact PR
+head and base and confirmation that existing findings were addressed.
 Follow its job summary to request one manual CodeRabbit review. Automatic,
 incremental, label and description-keyword review triggers are disabled regardless
-of star count or paid plan. Retain the Dependabot exception above. All chats share
-one coordinated review queue. Respect actual provider limits and never retry
-automatically. The read-only preflight neither spends nor reserves review quota.
+of star count or paid plan. Retain the Dependabot exception above. Respect actual
+provider limits and never retry automatically. The read-only preflight neither spends nor reserves review quota.
 Always verify actual completed current-head analysis, not merely a green provider
 status. See [review and CI stages](docs/development/CI-STAGES.md) for the procedure
-and its limits. Every provider retains the same merge-order and finding-disposition requirements. The CodeRabbit-specific preflight remains a deliberate recovery route.
-Automated review may run while the preceding merge's main CI is pending.
-Wait for that main CI to succeed before choosing Ready, requesting candidate CI
-or merging the next PR.
+and its limits. Every provider retains the same current-revision and finding-disposition requirements. The CodeRabbit-specific preflight remains a deliberate recovery route.
 After latest-head review and disposition of every finding, resolve the evaluated
-threads and choose **Ready for review** to start one selected candidate automatically.
+threads before choosing **Ready for review**.
 A PR returns to Draft when opened, reopened, given a new commit or retargeted.
 Title and description edits do not reset readiness. A new commit cancels the old candidate and
 needs a fresh Ready transition after review. Missing or skipped required selected checks

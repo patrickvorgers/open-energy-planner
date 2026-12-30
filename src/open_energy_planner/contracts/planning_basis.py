@@ -177,7 +177,19 @@ def _command_tariffs(prices, contract, intervals, now):
         evidence = TariffCalculator().calculate(timeline, contract)
     except (ValueError, TypeError, OverflowError) as error:
         raise InputsUnavailable("contract_or_market_prices_invalid") from error
+    if not timeline.entries and _expired_current_prices(prices.series, now, end):
+        raise InputsUnavailable("tariff_coverage_gap", retains_commands=True)
     return _CommandTariffCoverage(now, timeline.covered_until, evidence)
+
+
+def _expired_current_prices(series, now, end):
+    """Distinguish expired coverage at this instant from an unrelated tariff gap."""
+    for source in series:
+        if source.expires_at is not None and source.expires_at <= now:
+            first = next(source.overlapping_points(now, end), None)
+            if first is not None and first.start <= now:
+                return True
+    return False
 
 
 def _billable_intervals(contract, source_intervals, coverage, location, *, include_bonus=True):

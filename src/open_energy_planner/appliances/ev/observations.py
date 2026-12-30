@@ -9,6 +9,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT
 from open_energy_planner.demand.calculation.model import digest
 
 REPORT_MAX_AGE_SECONDS = 120
+POWER_REPORT_MAX_AGE_SECONDS = 300
 CLOCK_SKEW_SECONDS = 5
 _TIMESTAMP_KINDS = ("device_sample", "ha_report", "ha_state")
 _RECOGNITION_SOURCES = {
@@ -61,7 +62,7 @@ def _validate_report_membership(body, state):
         (
             "points",
             {"id", "session_id", "connected", "power_w"},
-            {"energy_kwh", "energy_observed_at"},
+            {"energy_kwh", "energy_observed_at", "power_reported_at"},
         ),
     ):
         rows = body[kind]
@@ -148,6 +149,12 @@ def _validate_point_readings(rows, at):
             raise ValueError("Connection must be explicitly true, false or unknown")
         if row["power_w"] is not None:
             number(row["power_w"], 0, MAX_EV_POWER_W)
+        reported_at = row.get("power_reported_at")
+        if reported_at is not None and (
+            row["power_w"] is None
+            or instant(reported_at) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
+        ):
+            raise ValueError("Invalid EV power report time")
         _validate_meter_sample(row, at)
 
 

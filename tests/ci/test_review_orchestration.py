@@ -2378,6 +2378,30 @@ def test_fork_author_can_start_and_resume_an_upstream_review_without_write(expli
     assert client.state()["publisher_id"] == 4242
 
 
+@pytest.mark.parametrize("evidence", ["missing", "actions-job", "other-head", "pending"])
+def test_fork_review_requires_successful_code_scanning_on_its_head(evidence):
+    """Only a completed, same-head check from the GitHub code scanning app admits a fork review."""
+    client = GitHubEvidence()
+    client.current["user"] = {"type": "User", "login": "developer", "id": 99}
+    client.current["head"]["repo"]["full_name"] = "contributor/oep-fork"
+    client.command["author_association"] = "FIRST_TIMER"
+    client.permission = "read"
+    codeql = next(row for row in client.checks if row["name"] == "CodeQL")
+    if evidence == "missing":
+        client.checks.remove(codeql)
+    elif evidence == "actions-job":
+        codeql["app"] = {"id": 15368}
+    elif evidence == "other-head":
+        codeql["head_sha"] = "c" * 40
+    else:
+        codeql.update(status="in_progress", conclusion=None)
+
+    with pytest.raises(VerificationError):
+        client.run(explicit=True)
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == []
+
+
 @pytest.mark.parametrize("permission", ["admin", "maintain", "write"])
 def test_upstream_writers_can_request_review_for_another_author(permission):
     """Each documented upstream writer role may review a PR belonging to another GitHub user."""

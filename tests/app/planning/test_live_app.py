@@ -1415,8 +1415,8 @@ def test_restart_keeps_stored_ambiguous_grid_meters_inactive_until_replaced(tmp_
     asyncio.run(scenario())
 
 
-def test_forecast_expiry_revokes_current_plan(tmp_path):
-    """Expire the future-input basis validity. Revoke the current plan with an explicit forecast/price readiness reason."""
+def test_forecast_expiry_withdraws_only_new_command_offers(tmp_path):
+    """Expire source evidence without withdrawing commands Home Assistant already accepted."""
 
     async def scenario():
         future = FutureSource()
@@ -1429,8 +1429,12 @@ def test_forecast_expiry_revokes_current_plan(tmp_path):
             )
             async with session.get(url + "/v1/snapshot") as response:
                 state = await response.json()
-            assert state["plan"] is None
+            assert state["plan"] is not None
             assert state["planning"]["reason"] == "forecast_or_prices_invalid"
+            async with session.get(url + "/v1/ha/plan-status") as response:
+                status = await response.json()
+            assert status["plan_id"] is None
+            assert status["retain_local_commands"] is True
 
     asyncio.run(scenario())
 

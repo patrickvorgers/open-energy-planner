@@ -69,7 +69,11 @@ policy before every public OAuth or MCP operation. Local-only access denies a
 missing source and requires an explicit matching private subnet. The policy is
 persisted in the same private technical data directory as the OAuth verifiers.
 An unreadable saved policy prevents HTTPS authorization and MCP requests.
-Access confirms the HTTPS resource and its installation proof through browser discovery.
+AI access confirms the HTTPS resource and its installation proof through browser discovery.
+The Home Assistant ingress inventory identifies each public client registration by
+its OAuth client ID. Disconnecting a registration removes its access and refresh
+grants, pending consent and unused authorization codes while preserving the
+registration for a fresh sign-in.
 The app grants scope only after a Home Assistant ingress consent decision on that same origin.
 Authorization requests are short-lived and codes are single-use, with S256
 PKCE and exact registered callback binding. The app persists access and refresh

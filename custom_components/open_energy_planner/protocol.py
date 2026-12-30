@@ -2,9 +2,9 @@
 
 from bisect import bisect_left, bisect_right
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import pairwise
 from math import isfinite
 from re import fullmatch
@@ -32,7 +32,7 @@ THERMAL_CONFIGURATION_BOUNDS = {
 }
 THERMAL_PROFILE_HOURS = 24
 MAX_THERMAL_HOURLY_DRAW_KWH = 100
-DEFAULT_PLAN_MAX_AGE_SECONDS = 3600
+EXECUTION_WINDOW = timedelta(minutes=30)
 
 MAX_PROTOCOL_IDENTIFIER_LENGTH = 128
 MAX_TEXT_ATTRIBUTE_LENGTH = 160
@@ -526,9 +526,9 @@ def _execution_points(rows):
         ready, deadline = timestamp(row["ready_at"]), timestamp(row["deadline"])
         if ready >= deadline:
             raise ValueError("Invalid EV execution window")
-        if "continuation_until" in row and (
-            row["control"] != "on_off"
-            or not ready < timestamp(row["continuation_until"]) < deadline
+        if (
+            "continuation_until" in row
+            and not ready < timestamp(row["continuation_until"]) < deadline
         ):
             raise ValueError("Invalid EV continuation window")
     return by_point
@@ -906,21 +906,22 @@ def _soc_percentages(values, count):
     return tuple(values)
 
 
-def _forecast_sample_ends(raw, start, end):
+def _forecast_sample_ends(raw, start, end, *, complete=True):
     """Require increasing sample endpoints covering the accepted plan horizon."""
     if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PLAN_FORECAST_POINTS:
         raise ValueError("Invalid forecast sample count")
     ends = tuple(timestamp(value) for value in raw)
     if (
         ends[0] <= start
-        or ends[-1] != end
+        or ends[-1] > end
+        or (complete and ends[-1] != end)
         or any(before >= after for before, after in pairwise(ends))
     ):
         raise ValueError("Invalid forecast boundaries")
     return ends
 
 
-def _battery_soc_forecast(raw, steps):
+def _battery_soc_forecast(raw, steps, *, complete=True):
     """Validate optional display data independently of the executable command schedule."""
     if not isinstance(raw, dict):
         return None
@@ -931,7 +932,9 @@ def _battery_soc_forecast(raw, steps):
     if not isinstance(raw_percent, dict) or not batteries or raw_percent.keys() != batteries:
         return None
     try:
-        ends = _forecast_sample_ends(raw.get("ends"), steps[0].start, steps[-1].end)
+        ends = _forecast_sample_ends(
+            raw.get("ends"), steps[0].start, steps[-1].end, complete=complete
+        )
         return _build_soc_forecast(ends, raw_percent, steps)
     except (ValueError, OverflowError):
         return None
@@ -994,6 +997,8 @@ class Plan:
     battery_soc: BatterySocForecast | None = None
     grid_power: GridPowerForecast | None = None
     island_mode: bool = False
+    bounded_execution: bool = False
+    execution_cutoff: datetime | None = None
 
     @classmethod
     def parse(cls, document, config_revision):
@@ -1020,12 +1025,10 @@ class Plan:
         island_mode = _island_mode(document, steps)
         validate_ev_context(document.get("ev_context"), steps)
         validate_thermal_context(document.get("thermal_context"), steps)
-        made, until = (
-            timestamp(document.get("generated_at")),
-            timestamp(document.get("valid_until")),
-        )
-        if not (steps[0].start < until <= steps[-1].end and made < until):
-            raise ValueError("Invalid coverage or validity")
+        made, until, cutoff = _plan_timing(document, steps)
+        bounded = document.get("bounded_execution", False)
+        if type(bounded) is not bool:
+            raise ValueError("Invalid execution window")
         return cls(
             identifier(document.get("plan_id")),
             made,
@@ -1033,10 +1036,22 @@ class Plan:
             identifier(config_revision),
             document["strategy"],
             tuple(steps),
-            _battery_soc_forecast(document.get("battery_soc"), steps),
+            _battery_soc_forecast(document.get("battery_soc"), steps, complete=not bounded),
             _grid_power_forecast(document.get("grid_power"), steps),
             island_mode,
+            bounded,
+            cutoff,
         )
+
+
+def _plan_timing(document, steps):
+    """Validate the coverage and any independently required safety cutoff."""
+    made = timestamp(document.get("generated_at"))
+    until = timestamp(document.get("valid_until"))
+    if not (steps[0].start < until <= steps[-1].end and made < until):
+        raise ValueError("Invalid coverage or validity")
+    cutoff = document.get("execution_cutoff")
+    return made, until, timestamp(cutoff) if cutoff is not None else None
 
 
 def _island_mode(document, steps):
@@ -1067,37 +1082,49 @@ class Projection:
 class Schedule:
     """Execute an accepted plan locally. Keep freshness separate from connection state."""
 
-    def __init__(self, config_revision="demo-1", max_age_seconds=DEFAULT_PLAN_MAX_AGE_SECONDS):
-        """Initialize local enable intent and a maximum plan age in seconds for one revision."""
+    def __init__(self, config_revision="demo-1"):
+        """Track local execution authority for one configuration before accepting a plan."""
         self.config_revision = config_revision
-        self.max_age_seconds = max_age_seconds
         self.plan = None
         self.document = None
         self.suspended = False
         self.invalidated_generation = None
+        self.revocation_reason = None
         self.enabled = True
         self.resume_after = None
 
-    def accept(self, document, now):
-        """Accept a fresh complete candidate and reject ID reuse, incompatible input or older plans.
-
-        Copy the accepted document so caller mutation cannot alter it. Return False
-        for an identical already-accepted plan and True for a new accepted version.
-        """
-        candidate = self.validate_candidate(document, now)
-        return self.install_candidate(candidate, document, now)
+    @staticmethod
+    def _execution_window(candidate, now):
+        """Freeze only the contiguous commands covered by the first acceptance."""
+        end = now + EXECUTION_WINDOW
+        if candidate.steps[0].start > now or candidate.valid_until < end:
+            raise ValueError("Plan does not cover the execution window")
+        if candidate.execution_cutoff is not None:
+            end = min(end, candidate.execution_cutoff)
+        if end <= now:
+            raise ValueError("Plan execution authority ended")
+        steps = tuple(
+            replace(step, start=max(step.start, now), end=min(step.end, end))
+            for step in candidate.steps
+            if step.end > now and step.start < end
+        )
+        return replace(candidate, valid_until=end, steps=steps)
 
     def validate_candidate(self, document, now):
         """Parse and check a complete candidate before acknowledging it to the app."""
         candidate = Plan.parse(document, self.config_revision)
-        self._check_candidate(candidate, document, now)
+        if not candidate.bounded_execution:
+            raise ValueError("Missing bounded execution offer")
+        if self._check_candidate(candidate, document, now):
+            self._execution_window(candidate, now)
         return candidate
 
     def install_candidate(self, candidate, document, now):
         """Install a parsed candidate after checking local authority and elapsed time again."""
         if not self._check_candidate(candidate, document, now):
             return False
-        self.plan, self.document = candidate, deepcopy(document)
+        self.plan, self.document = self._execution_window(candidate, now), deepcopy(document)
+        self.revocation_reason = None
         return True
 
     def _check_candidate(self, candidate, document, now):
@@ -1123,10 +1150,8 @@ class Schedule:
             raise RevokedPlan("Invalidated or older plan cannot be reactivated")
         if candidate.generated_at > now or candidate.valid_until <= now:
             raise ValueError("Future generation or expired candidate")
-        if (now - candidate.generated_at).total_seconds() > self.max_age_seconds:
-            raise ValueError("Candidate too old")
 
-    def invalidate(self):
+    def invalidate(self, reason=None):
         """Revoke commands and require a strictly newer generation, including after recovery."""
         if self.plan and (
             self.invalidated_generation is None
@@ -1134,6 +1159,8 @@ class Schedule:
         ):
             self.invalidated_generation = self.plan.generated_at
         self.plan = self.document = None
+        if reason is not None:
+            self.revocation_reason = reason
         self.suspended = False
 
     def pause(self, now):
@@ -1156,8 +1183,6 @@ class Schedule:
             return "not_ready"
         if now >= self.plan.valid_until:
             return "expired"
-        if (now - self.plan.generated_at).total_seconds() >= self.max_age_seconds:
-            return "stale"
         return None
 
     def _needs_newer_plan_after_resume(self):
@@ -1173,7 +1198,11 @@ class Schedule:
         for step in self.plan.steps:
             if step.start <= now < step.end:
                 forecast = self.plan.battery_soc
-                index = bisect_right(forecast.ends, now) if forecast else None
+                index = (
+                    bisect_right(forecast.ends, now)
+                    if forecast and now < forecast.ends[-1]
+                    else None
+                )
                 grid_power = self.plan.grid_power
                 watts = grid_power.at(now) if grid_power else None
                 return Projection("active", step.command, index, watts)
@@ -1181,18 +1210,12 @@ class Schedule:
 
     def command_window(self, now, target):
         """Return the identity and execution window for the current admitted instruction."""
-        from datetime import timedelta
-
         if self._command_unavailable_status(now):
             return None
         plan = self.plan
         for step in plan.steps:
             if step.start <= now < step.end and target in step.command.devices:
-                until = min(
-                    step.end,
-                    plan.valid_until,
-                    plan.generated_at + timedelta(seconds=self.max_age_seconds),
-                )
+                until = min(step.end, plan.valid_until)
                 return {
                     "plan_id": plan.plan_id,
                     "valid_from": max(step.start, plan.generated_at).isoformat(),
@@ -1202,15 +1225,10 @@ class Schedule:
         return None
 
     def next_boundary(self, now):
-        """Return the next step/freshness/validity boundary, or None without an enabled plan."""
+        """Return the next step or expiry boundary, or None without an enabled plan."""
         if not self.plan or not self.enabled or self.suspended:
             return None
-        from datetime import timedelta
-
-        values = [
-            self.plan.valid_until,
-            self.plan.generated_at + timedelta(seconds=self.max_age_seconds),
-        ]
+        values = [self.plan.valid_until]
         values.extend(step_item.end for step_item in self.plan.steps)
         values.extend(step_item.start for step_item in self.plan.steps)
         forecast = self.plan.battery_soc

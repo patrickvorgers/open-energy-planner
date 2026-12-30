@@ -240,8 +240,7 @@ async def _consent(request, oauth):
         if handle:
             result = oauth.consent(handle)
         else:
-            clients = oauth.authorized_clients()
-            result = {"has_grants": bool(clients), "clients": clients}
+            result = _client_inventory(oauth)
     else:
         if request.content_type != "application/json":
             raise ValueError("Invalid OAuth consent request")
@@ -249,13 +248,35 @@ async def _consent(request, oauth):
     return web.json_response(result, headers=NO_STORE)
 
 
+def _client_inventory(oauth):
+    """Return client registrations and consent timestamps without any credentials."""
+    clients = oauth.authorized_clients()
+    return {"has_grants": bool(clients), "clients": clients}
+
+
+def _disconnect(oauth, body):
+    """Keep the existing bulk API and accept an exact public client registration identifier."""
+    if body == {}:
+        oauth.revoke()
+        return {"has_grants": False}
+    if not isinstance(body, dict) or set(body) != {"client_id"}:
+        raise ValueError("Invalid OAuth disconnect request")
+    client_id = body["client_id"]
+    if not isinstance(client_id, str) or not re.fullmatch(
+        rf"[A-Za-z0-9_-]{{{SECRET_LENGTH}}}", client_id
+    ):
+        raise ValueError("Invalid OAuth client identifier")
+    try:
+        oauth.revoke_client(client_id)
+    except BootstrapDurabilityError:
+        return {**_client_inventory(oauth), "durability_uncertain": True}
+    return _client_inventory(oauth)
+
+
 def _change_consent(request, oauth, body):
     """Admit an explicit revocation or a decision bound to the browser's HTTPS origin."""
     if request.method == "DELETE":
-        if body != {}:
-            raise ValueError("Invalid OAuth consent request")
-        oauth.revoke()
-        return {"has_grants": False}
+        return _disconnect(oauth, body)
     if not isinstance(body, dict) or type(body.get("allow")) is not bool:
         raise ValueError("Invalid OAuth consent request")
     handle = body.get("request")

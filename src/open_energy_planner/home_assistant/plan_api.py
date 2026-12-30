@@ -27,12 +27,28 @@ def command_mode(repository, live):
     state = repository.committed_control_state()
     plan = state["plan"]
     revision = live.configuration.revision if live and live.configuration else "demo-1"
-    if plan is None or not state["enabled"] or state["command_suspended"]:
+    if not _has_command_authority(state, revision):
         return state, revision, None
-    if plan["config_revision"] != revision:
+    if live is not None and live.command_offer_withheld:
         return state, revision, None
     expires_at = datetime.fromisoformat(plan["valid_until"])
     return state, revision, plan if expires_at > datetime.now(UTC) else None
+
+
+def _has_command_authority(state, revision):
+    """Check physical command authority independently of availability of a new offer."""
+    plan = state["plan"]
+    return (
+        state["enabled"]
+        and not state["command_suspended"]
+        and plan is not None
+        and plan["config_revision"] == revision
+    )
+
+
+def retain_local_commands(state, revision, offered_plan):
+    """Distinguish an expired offer from withdrawal of the committed command authority."""
+    return offered_plan is None and _has_command_authority(state, revision)
 
 
 def _require_current_plan(repository, live, plan_id, conflict_text):
@@ -58,6 +74,11 @@ def register_status(app, repository, planner, live):
                 "config_revision": revision,
                 "measurements_required": bool(live and live.configuration),
                 "plan_id": plan["plan_id"] if plan is not None else None,
+                **(
+                    {"retain_local_commands": True}
+                    if retain_local_commands(state, revision, plan)
+                    else {}
+                ),
                 "acknowledged_plan": state["acknowledged_plan"],
                 "planning": {"status": planner.status, "reason": planner.reason},
             },
@@ -83,9 +104,9 @@ def register_status(app, repository, planner, live):
     app.router.add_get("/v1/ha/measurement-config", measurement_config)
 
 
-def _render_plan_response(instance_id, current, context):
+def _render_plan_response(instance_id, current, context, *, handoff_at=None):
     """Keep optional display data from pushing executable commands over the HA wire limit."""
-    plan = execution_document(current)
+    plan = execution_document(current, handoff_at=handoff_at)
     response = {"instance_id": instance_id, "plan": plan, **context}
     encoded = json.dumps(response)
     for field in ("grid_power", "battery_soc"):
@@ -111,6 +132,7 @@ def plan_handler(repository, live, lock, command_context):
                 state["instance_id"],
                 current,
                 context,
+                handoff_at=datetime.now(UTC),
             )
         _require_current_plan(
             repository, live, requested_id, "The requested plan is no longer active"

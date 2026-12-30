@@ -102,6 +102,8 @@ New requests and edits still require configured vehicles.
 
 See [EV charging](EV-CHARGING.md#request-lifecycle-and-automation-actions) for request lifecycle, HA actions and timezone contracts. Peer credentials allow request writes but cannot replace technical EV configuration.
 
+The optimizer keeps the 48-hour plan. The native peer receives nearby command blocks with one minute of margin during handoff. After the acknowledgement and authority read-back, it requires contiguous coverage from acceptance through the next 30 minutes and clips the first and last blocks at those times. Sub-quarter command boundaries still apply. The Home Assistant integration requires this bounded offer and the matching app release. The offer deadline, including forecast freshness, is separate from the local execution deadline. An expired offer can report `retain_local_commands` while the committed authority remains intact. That flag carries no new commands. Calibration-dependent commands retain their independent cutoff.
+
 Battery positive W means discharge, negative W means charge. A dynamic battery command carries null for the fixed setpoint. Its standalone **Power target** sensor shows 0 W with `applicable: false`. A fixed command of 0 W with `applicable: true` is a real idle command. Pause or expiry means `unavailable`.
 
 The `open_energy_planner_command` event notifies listeners after an effective command change and after the integration writes its entities. It includes the plan ID, per-device projection and `grid_control_mode` (`zero_grid`, `inactive` or null). Filter it by `entry_id`. An accepted plan can extend the authority window without changing the effective command or emitting another event.

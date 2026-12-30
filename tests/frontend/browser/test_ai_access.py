@@ -16,12 +16,17 @@ def _sign_in(page):
 def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     """Create, reload, replace and revoke the credential on desktop and mobile."""
     page, url = app_page
-    page.goto(url + "/access")
+    page.goto(url + "/ai-access")
     _sign_in(page)
-    panel = page.get_by_role("region", name="MCP access")
+    panel = page.get_by_role("region", name="MCP", exact=True)
     expect(panel).to_contain_text(
         "MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner."
     )
+    connect = panel.get_by_role("tab", name="Connect", exact=True)
+    connect.focus()
+    connect.press("End")
+    expect(panel.get_by_role("tab", name="Manual")).to_be_focused()
+    expect(panel.get_by_role("tab", name="Manual")).to_have_attribute("aria-selected", "true")
     expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
@@ -42,6 +47,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel.locator("#mcp-copy-status")).to_have_text("Copy the selected Setup prompt.")
     page.reload()
     _sign_in(page)
+    panel.get_by_role("tab", name="Manual").click()
     expect(token).to_be_hidden()
     panel.get_by_role("button", name="Replace token").click()
     expect(token).to_be_visible()
@@ -55,9 +61,10 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
 def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
     """Prefill the host and use only the Supervisor-confirmed, read-only port."""
     page, app_url = app_page
-    page.goto(app_url + "/access")
-    panel = page.get_by_role("region", name="MCP access")
+    page.goto(app_url + "/ai-access")
+    panel = page.get_by_role("region", name="MCP", exact=True)
     expect(panel).to_be_visible()
+    panel.get_by_role("tab", name="Manual").click()
     expect(panel.locator("#mcp-address")).to_be_hidden()
     expect(panel.get_by_label("Local hostname or IP address")).to_be_hidden()
 
@@ -69,6 +76,7 @@ def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
 
     page.route(app_url + "/v1/mcp-access", with_mapped_port)
     page.reload()
+    panel.get_by_role("tab", name="Manual").click()
     host = panel.get_by_label("Local hostname or IP address")
     url = panel.get_by_label("Local MCP server URL")
     expect(host).to_have_value("127.0.0.1")
@@ -113,8 +121,12 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
         "matches": False,
         "decision": None,
         "clients": [
-            {"name": "Desktop assistant", "authorized_at": "2026-12-13T13:15:00+00:00"},
-            {"name": "Tablet assistant", "authorized_at": None},
+            {
+                "client_id": "d" * 43,
+                "name": "Example assistant",
+                "authorized_at": "2026-12-13T13:15:00+00:00",
+            },
+            {"client_id": "t" * 43, "name": "Example assistant", "authorized_at": None},
         ],
         "share_solver_capture": False,
     }
@@ -156,8 +168,13 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
                 state["decision"] = route.request.post_data_json
                 route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
             elif route.request.method == "DELETE":
-                state["clients"] = []
-                route.fulfill(json={"has_grants": False})
+                client_id = route.request.post_data_json["client_id"]
+                state["clients"] = [
+                    row for row in state["clients"] if row["client_id"] != client_id
+                ]
+                route.fulfill(
+                    json={"has_grants": bool(state["clients"]), "clients": state["clients"]}
+                )
             elif urlsplit(route.request.url).query:
                 route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
             else:
@@ -191,9 +208,10 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
         return originalFetch(input, ...options);
       };
     })();""")
-    page.goto(origin + ingress + "/access")
-    panel = page.get_by_role("region", name="MCP access")
+    page.goto(origin + ingress + "/ai-access")
+    panel = page.get_by_role("region", name="MCP", exact=True)
     connect = page.locator("#connect button")
+    panel.get_by_role("tab", name="Manual").click()
     expect(panel.get_by_label("Local MCP server URL")).to_have_value(
         "http://home.example.test:61531/mcp"
     )
@@ -202,22 +220,32 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.evaluate("window.releaseOepDiscovery()")
     expect(connect).to_be_enabled()
     assert connect.evaluate("button => button.form.hidden")
+    panel.get_by_role("tab", name="Connect", exact=True).click()
     expect(panel.get_by_role("region", name="Connect with HTTPS")).to_contain_text(
         "MCP is not reachable over HTTPS at this address."
     )
     expect(panel.get_by_role("button", name="Copy HTTPS URL")).to_be_hidden()
+    manage = panel.get_by_role("tab", name="Manage")
+    manage.click()
     clients = panel.get_by_role("region", name="Authorized clients")
-    expect(clients.get_by_role("listitem").first).to_contain_text("Desktop assistant")
+    expect(clients.get_by_role("listitem").first).to_contain_text("Example assistant")
     date = clients.locator("time")
     expect(date).to_have_attribute("datetime", "2026-12-13T13:15:00+00:00")
     expect(date).to_have_text(re.compile(r"(?:2:15\s*PM|14:15)", re.IGNORECASE))
-    expect(clients.get_by_role("listitem").last).to_have_text("Tablet assistant")
-    revoke = clients.get_by_role("button", name="Disconnect all OAuth clients")
+    revoke = clients.get_by_role("button", name="Disconnect Example assistant").first
     revoke.click()
-    expect(revoke).to_be_hidden()
-    expect(clients.get_by_role("list")).to_be_hidden()
-    expect(clients.get_by_role("status")).to_have_text("All OAuth clients disconnected.")
-    assert not state["clients"]
+    dialog = page.get_by_role("alertdialog", name="Disconnect Example assistant?")
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(revoke).to_be_focused()
+    assert len(state["clients"]) == 2
+
+    revoke.click()
+    dialog.get_by_role("button", name="Disconnect", exact=True).click()
+    expect(clients.get_by_role("listitem")).to_have_count(1)
+    expect(clients.get_by_role("status")).to_have_text("Example assistant disconnected.")
+    assert [row["client_id"] for row in state["clients"]] == ["t" * 43]
+    expect(panel.locator("#mcp-summary-clients")).to_have_text("1")
+    panel.get_by_role("tab", name="Manual").click()
     host = panel.get_by_label("Local hostname or IP address")
     local = panel.get_by_label("Local MCP server URL")
     expect(host).to_have_value("home.example.test")
@@ -229,17 +257,20 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.reload()
     https_url = panel.get_by_label("MCP server URL", exact=True)
     expect(https_url).to_have_value(origin + resource)
+    manage.click()
     sharing_switch = panel.get_by_role("switch", name="Share exact solver inputs via MCP")
     expect(sharing_switch).not_to_be_checked()
     sharing_switch.check()
     expect(panel.locator("#mcp-solver-sharing-status")).to_have_text("Solver input sharing is on.")
     assert state["share_solver_capture"]
     page.reload()
+    manage.click()
     expect(sharing_switch).to_be_checked()
     sharing_switch.uncheck()
     expect(panel.locator("#mcp-solver-sharing-status")).to_have_text("Solver input sharing is off.")
     assert not state["share_solver_capture"]
-    expect(clients.get_by_role("status")).to_have_text("No authorized clients.")
+    expect(clients.get_by_role("listitem")).to_have_count(1)
+    panel.get_by_role("tab", name="Connect", exact=True).click()
     assert https_url.evaluate("(field) => field.scrollWidth <= field.clientWidth")
     page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {
         writeText: async value => { window.copiedMcpValue = value; }
@@ -252,12 +283,15 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     assert "token" not in prompt
     https_feedback = panel.locator("#mcp-https-copy-status")
     expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
+    panel.get_by_role("tab", name="Manual").click()
     manual = panel.get_by_role("region", name="Connect manually with HTTP")
     manual.get_by_role("button", name="Copy setup prompt", exact=True).click()
     expect(manual.locator("#mcp-copy-status")).to_have_text("Setup prompt copied to clipboard.")
     assert "http://home.example.test:61531/mcp" in page.evaluate("window.copiedMcpValue")
+    panel.get_by_role("tab", name="Connect", exact=True).click()
     expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
 
+    manage.click()
     scope = panel.get_by_label("HTTPS network access")
     expect(scope).to_have_value("any")
     scope.select_option("local")
@@ -281,6 +315,7 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     allowed.fill("192.168.11.0/24")
     assert allowed.evaluate("(field) => field.validationMessage") == ""
     page.reload()
+    manage.click()
     expect(scope).to_have_value("local")
     expect(allowed).to_have_value("192.168.11.0/24, 10.20.0.0/24")
     _recover_network_access(page, panel, origin + resource)
@@ -318,6 +353,7 @@ def _recover_network_access(page, panel, resource):
 
     page.route(network_path, recover)
     page.reload()
+    panel.get_by_role("tab", name="Manage").click()
     scope = panel.get_by_label("HTTPS network access")
     expect(scope).to_have_value("")
     replace = panel.get_by_role("button", name="Replace network access")

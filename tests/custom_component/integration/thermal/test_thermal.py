@@ -1016,8 +1016,9 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             "strategy": "minimize cost",
             "solution_status": "optimal",
             "device_commands": True,
+            "bounded_execution": True,
             "generated_at": (now - timedelta(seconds=2)).isoformat(),
-            "valid_until": (now + timedelta(minutes=10)).isoformat(),
+            "valid_until": (now + timedelta(minutes=31)).isoformat(),
             "thermal_context": {"revision": "a" * 64, "devices": [frozen]},
             "ev_context": {
                 "revision": "ev-revision",
@@ -1037,7 +1038,7 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             "steps": [
                 {
                     "start": (now - timedelta(seconds=1)).isoformat(),
-                    "end": (now + timedelta(minutes=15)).isoformat(),
+                    "end": (now + timedelta(minutes=31)).isoformat(),
                     "grid_control_mode": "inactive",
                     "devices": {
                         "battery": {
@@ -1089,6 +1090,13 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             assert path == "/v1/thermal/observations"
             return deepcopy(snapshot["thermal"])
 
+        acknowledged = None
+
+        async def acknowledge(plan_id):
+            """Record the exact accepted plan for the status read-back."""
+            nonlocal acknowledged
+            acknowledged = plan_id
+
         async def status():
             """Return plan identity independently of thermal metadata."""
             return {
@@ -1096,7 +1104,7 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
                 "config_revision": snapshot["config_revision"],
                 "enabled": True,
                 "plan_id": snapshot["plan"]["plan_id"],
-                "acknowledged_plan": snapshot["plan"]["plan_id"],
+                "acknowledged_plan": acknowledged,
                 "measurements_required": False,
             }
 
@@ -1114,7 +1122,7 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             plan=AsyncMock(side_effect=commands),
             service_requests=AsyncMock(side_effect=read_snapshot),
             request=AsyncMock(side_effect=observations),
-            acknowledge=AsyncMock(),
+            acknowledge=AsyncMock(side_effect=acknowledge),
         )
 
     def apply_projection_fault(snapshot):
@@ -1282,7 +1290,7 @@ def _buffer_target_fixture(hass, now, boundary):
     """Create coordinator evidence and buffer target controls for one HA instance."""
     from custom_components.open_energy_planner.protocol import Schedule
     from custom_components.open_energy_planner.thermal_controls import BufferTarget
-    from tests.ha_contract.support.commands import command_plan
+    from tests.ha_contract.support.commands import accept_fixture, command_plan
 
     room = {
         "id": "room",
@@ -1321,7 +1329,7 @@ def _buffer_target_fixture(hass, now, boundary):
         "watts": [300, -150],
     }
     timing = Schedule()
-    timing.accept(plan, now)
+    accept_fixture(timing, plan, now)
     data.schedule.next_boundary = timing.next_boundary
     assert timing.next_refresh_boundary(now) == forecast_boundary
     hass.states.async_set("climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20})

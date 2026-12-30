@@ -28,8 +28,7 @@
           "paused": "Paused",
           "waiting_for_new_plan": "Waiting for new plan",
           "not_ready": "Not ready",
-          "expired": "Expired",
-          "stale": "Stale"
+          "expired": "Expired"
         }
       },
       "grid_mode": {

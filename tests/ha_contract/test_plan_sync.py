@@ -20,6 +20,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 from tests.database.support.archive import read_state
 from tests.database.support.query_evidence import executed_sql
+from tests.ha_contract.support.commands import accept_offer
 from tests.ha_contract.support.connection import TOKEN
 
 
@@ -116,11 +117,11 @@ def test_pause_revokes_inflight_projection_and_status_before_response(tmp_path, 
         loop = asyncio.get_running_loop()
         save = SqlPlanRepository.save
 
-        def delayed_projection(plan):
+        def delayed_projection(plan, **kwargs):
             """Pause inside actual command document rendering outside the app lock."""
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
-            return original(plan)
+            return original(plan, **kwargs)
 
         def delayed_pause(repository):
             """Leave the previously active plan committed until the gated pause can persist."""
@@ -263,3 +264,85 @@ async def published_plan(client, headers):
                 if status["plan_id"] is not None:
                     return status["plan_id"]
             await asyncio.sleep(0.01)
+
+
+def test_execution_window_keeps_split_steps_and_rejects_short_replacements():
+    """Reproduce the 20:35 offer expiry without interrupting the accepted plan."""
+    import pytest
+
+    from custom_components.open_energy_planner.protocol import RevokedPlan, Schedule
+    from open_energy_planner.installation.battery_dispatch import fixed_dispatch
+    from open_energy_planner.installation.commands import execution_document
+    from tests.ha_contract.support.commands import command_plan
+
+    published = datetime(2026, 12, 29, 19, 30, 31, tzinfo=UTC)
+    old_expiry = published.replace(minute=35, second=36)
+    accepted = published + timedelta(seconds=2)
+    replacement_time = published.replace(minute=40, second=27)
+
+    def planned_commands(start):
+        """Use explicitly authorized idle dispatch in all split command blocks."""
+        document = command_plan(start, powers=(0,) * 30, seconds=120)
+        for step in document["steps"]:
+            step["devices"]["battery"]["dispatch"] = fixed_dispatch(0, {}, grid_connected=True)
+        return document
+
+    original = planned_commands(published)
+    original["valid_until"] = old_expiry.isoformat()
+    schedule = Schedule()
+    packet = execution_document(original, handoff_at=published)
+    assert accept_offer(schedule, packet, accepted)
+    original_plan = schedule.plan
+    assert schedule.project(old_expiry).status == "active"
+    assert schedule.project(replacement_time - timedelta(microseconds=1)).status == "active"
+    assert not accept_offer(schedule, packet, accepted + timedelta(seconds=5))
+    assert schedule.plan is original_plan
+
+    replacement = planned_commands(replacement_time)
+    short_offer = execution_document(
+        {**replacement, "steps": replacement["steps"][:3]}, handoff_at=replacement_time
+    )
+    with pytest.raises(ValueError, match="cover the execution window"):
+        accept_offer(schedule, short_offer, replacement_time)
+    assert schedule.plan is original_plan
+
+    assert accept_offer(
+        schedule, execution_document(replacement, handoff_at=replacement_time), replacement_time
+    )
+    assert schedule.plan.plan_id == replacement["plan_id"]
+    assert schedule.plan.steps[1].start == replacement_time + timedelta(minutes=2)
+    assert schedule.project(replacement_time + timedelta(minutes=30)).status == "expired"
+    schedule.invalidate("island_mode_changed")
+    with pytest.raises(RevokedPlan):
+        accept_offer(
+            schedule, execution_document(replacement, handoff_at=replacement_time), replacement_time
+        )
+
+
+def test_execution_window_at_and_before_quarter_boundary():
+    """Clip the window itself while keeping a non-quarter switch at 21:07."""
+    from custom_components.open_energy_planner.protocol import Schedule
+    from tests.ha_contract.support.commands import command_plan
+
+    quarter = datetime(2026, 12, 29, 19, 45, tzinfo=UTC)
+    for accepted in (quarter - timedelta(seconds=1), quarter):
+        plan = command_plan(quarter - timedelta(minutes=15), (0, 0, 0, -1000, 0), 900)
+        boundaries = (
+            quarter.replace(minute=45),
+            quarter.replace(hour=20, minute=0),
+            quarter.replace(hour=20, minute=7),
+            quarter.replace(hour=20, minute=15),
+        )
+        for index, boundary in enumerate(boundaries):
+            plan["steps"][index]["end"] = boundary.isoformat()
+            plan["steps"][index + 1]["start"] = boundary.isoformat()
+        plan["bounded_execution"] = True
+        schedule = Schedule()
+        assert accept_offer(schedule, plan, accepted)
+        assert schedule.plan.steps[0].start == accepted
+        assert schedule.plan.steps[-1].end == accepted + timedelta(minutes=30)
+        assert (
+            schedule.project(boundaries[2] - timedelta(microseconds=1)).command.devices[0].power_w
+            == 0
+        )
+        assert schedule.project(boundaries[2]).command.devices[0].power_w == -1000

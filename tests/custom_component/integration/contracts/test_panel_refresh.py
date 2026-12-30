@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.client import AuthenticationError, ReleaseMismatchError
 from tests.custom_component.support.chain import TOKEN, running_chain
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 HTTP_GATE_TIMEOUT_SECONDS = 10
 
@@ -254,7 +255,6 @@ async def _seed_panel_catalogue(hass, coordinator):
 
 def _plan_for_measurement_revision(now, revision):
     """Build the command fixture for exactly the requested measurement revision."""
-    from tests.ha_contract.support.commands import command_plan
 
     plan = command_plan(now, powers=(0,))
     plan["config_revision"] = revision
@@ -270,10 +270,10 @@ def _install_initial_panel_plan(coordinator, caller, now):
         installed = _plan_for_measurement_revision(
             now - timedelta(seconds=1), coordinator.schedule.config_revision
         )
-        assert coordinator.schedule.accept(installed, now)
+        assert accept_fixture(coordinator.schedule, installed, now)
     elif caller != "confirmation_empty":
         installed = plan
-        assert coordinator.schedule.accept(plan, now)
+        assert accept_fixture(coordinator.schedule, plan, now)
     coordinator.refresh(now)
     assert coordinator.projection.status == (
         "not_ready" if caller == "confirmation_empty" else "active"
@@ -387,7 +387,7 @@ async def _deliver_catalogue_change(hass, coordinator, evidence):
             )
         current = dt_util.utcnow()
         installed = _plan_for_measurement_revision(current, command_revision)
-        assert coordinator.schedule.accept(installed, current)
+        assert accept_fixture(coordinator.schedule, installed, current)
         coordinator.planning_status = {"status": "ready", "reason": None}
         coordinator.refresh(current)
         assert coordinator.projection.command is not None
@@ -436,7 +436,7 @@ async def _assert_evaluated_panel_commands_withdrawn(coordinator, status, eviden
     )
     if not confirmation:
         with pytest.raises(RevokedPlan):
-            coordinator.schedule.accept(installed, dt_util.utcnow())
+            accept_fixture(coordinator.schedule, installed, dt_util.utcnow())
     if caller != "recovery":
         assert coordinator.devices == membership["devices"]
         assert coordinator.planning_status["reason"] == "energy_configuration_changed"

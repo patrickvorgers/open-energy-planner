@@ -15,7 +15,12 @@ PAGES = WEB / "pages"
 PUBLIC = WEB / "public"
 PARTIALS = WEB / "partials"
 PUBLIC_RESOURCES = web.AppKey("public-page-resources", set)
-PAGE_ALIASES = {"/": "/workspace", "/setup/": "/setup", "/consumers": "/quality"}
+PAGE_ALIASES = {
+    "/": "/workspace",
+    "/setup/": "/setup",
+    "/consumers": "/quality",
+    "/access": "/ai-access",
+}
 TOKEN_FORM_IDS = ("connect", "overview-connect", "contract-connect")
 TOKEN_FORM_BUTTON = re.compile(
     rf'(<form id="(?:{"|".join(TOKEN_FORM_IDS)})"[^>]*>.*?)(<button\b)',
@@ -129,7 +134,7 @@ def _prefix_document_urls(html, base, asset_prefix):
         "/overview",
         "/setup",
         "/contract",
-        "/access",
+        "/ai-access",
         "/data-storage",
         "/consumers",
         "/appliance-cycles",

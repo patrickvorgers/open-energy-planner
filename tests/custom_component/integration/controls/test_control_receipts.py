@@ -191,12 +191,15 @@ def test_current_capture_does_not_hold_new_plan_reconciliation(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_failed_app_pause_withdraws_then_restores_existing_commands(monkeypatch):
+@pytest.mark.parametrize("offer_expired", (False, True), ids=("live-offer", "expired-offer"))
+def test_failed_app_pause_withdraws_then_restores_existing_commands(monkeypatch, offer_expired):
     """A live app pause holds command authority without writing uncommitted intent to HA."""
+    from datetime import datetime, timedelta
     from unittest.mock import AsyncMock
 
     from aiohttp import ClientResponseError
 
+    from open_energy_planner.home_assistant import plan_api
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
     async def scenario():
@@ -205,7 +208,22 @@ def test_failed_app_pause_withdraws_then_restores_existing_commands(monkeypatch)
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
             old = coordinator.schedule.plan
+            deadline = old.valid_until
             generation = coordinator.schedule.invalidated_generation
+            if offer_expired:
+                offer_now = old.generated_at + timedelta(minutes=21)
+
+                class ExpiredOfferClock(datetime):
+                    """Advance only the app's offer clock beyond its former deadline."""
+
+                    @classmethod
+                    def now(cls, tz=None):
+                        """Keep the Home Assistant execution clock independent."""
+                        return offer_now.astimezone(tz)
+
+                monkeypatch.setattr(plan_api, "datetime", ExpiredOfferClock)
+                status = await coordinator.client.plan_status()
+                assert status["plan_id"] is None and status["retain_local_commands"] is True
             save = AsyncMock(wraps=coordinator.save)
             monkeypatch.setattr(coordinator, "save", save)
             entered, release = asyncio.Event(), threading.Event()
@@ -237,6 +255,7 @@ def test_failed_app_pause_withdraws_then_restores_existing_commands(monkeypatch)
             assert await coordinator.sync_plan()
             assert coordinator.schedule.enabled and not coordinator.schedule.suspended
             assert coordinator.schedule.plan is old
+            assert coordinator.schedule.plan.valid_until == deadline
             assert coordinator.schedule.invalidated_generation == generation
             assert coordinator.pending_enabled is None
             assert find(hass, "battery_power_target").state == "-1000"
@@ -474,8 +493,8 @@ async def _replacement_plan_id(coordinator):
 
 
 @pytest.mark.parametrize("conflict", [True, False])
-def test_candidate_read_distinguishes_revocation_from_transport_failure(monkeypatch, conflict):
-    """A real superseded read revokes commands. A lost response keeps the last valid plan."""
+def test_failed_candidate_read_keeps_previous_commands(monkeypatch, conflict):
+    """A superseded read keeps the previous plan when authority is still current."""
     from unittest.mock import AsyncMock
 
     async def scenario():
@@ -498,9 +517,9 @@ def test_candidate_read_distinguishes_revocation_from_transport_failure(monkeypa
                 patch.setattr(coordinator.client, "acknowledge", acknowledge)
                 assert not await coordinator.sync_plan()
                 acknowledge.assert_not_awaited()
-                assert coordinator.schedule.plan is (None if conflict else previous)
+                assert coordinator.schedule.plan is previous
                 assert coordinator.issue == (None if conflict else "synchronization_failed")
-                assert (find(hass, "battery_power_target").state == "unavailable") is conflict
+                assert find(hass, "battery_power_target").state != "unavailable"
             assert await coordinator.sync_plan()
             assert coordinator.schedule.plan.plan_id == proposed_id
             assert coordinator.issue is None

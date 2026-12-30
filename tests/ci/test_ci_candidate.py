@@ -207,7 +207,7 @@ class Evidence:
         return [{"filename": f"file-{index}.py"} for index in range(3)]
 
 
-def _readme_scope_evidence(candidate):
+def _readme_scope_evidence(candidate, filename="README.md"):
     """Provide the app result and both immutable root trees as returned by GitHub."""
     _, current, checks = candidate
     current["base"].update(ref="main", repo={"full_name": REPOSITORY})
@@ -227,7 +227,7 @@ def _readme_scope_evidence(candidate):
     }
     checks[-1].update(conclusion="neutral", output=output)
     client = Evidence(current, checks)
-    client.comparison_files = [{"filename": "README.md", "status": "modified"}]
+    client.comparison_files = [{"filename": filename, "status": "modified"}]
     client.readme_files = client.comparison_files
     for commit, tree, blob in ((BASE, "3" * 40, "5" * 40), (HEAD, "4" * 40, "6" * 40)):
         client.git_objects[f"repos/{REPOSITORY}/git/commits/{commit}"] = {
@@ -237,11 +237,12 @@ def _readme_scope_evidence(candidate):
         client.git_objects[f"repos/{REPOSITORY}/git/trees/{tree}"] = {
             "sha": tree,
             "truncated": False,
-            "tree": [{"path": "README.md", "type": "blob", "mode": "100644", "sha": blob}],
+            "tree": [{"path": filename, "type": "blob", "mode": "100644", "sha": blob}],
         }
     return client, state
 
 
+@pytest.mark.parametrize("filename", ["README.md", "AGENTS.md"])
 @pytest.mark.parametrize("gate", ["candidate", "review-state"])
 @pytest.mark.parametrize(
     "fault",
@@ -267,10 +268,10 @@ def _readme_scope_evidence(candidate):
         "missing-disposition",
     ],
 )
-def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
+def test_root_markdown_scope_skip_is_exact_and_fail_closed(candidate, filename, gate, fault):
     """Only both pinned trees and the authorized disposition can admit an authentic scope skip."""
     event, current, checks = candidate
-    client, state = _readme_scope_evidence(candidate)
+    client, state = _readme_scope_evidence(candidate, filename)
     scan = checks[-1]
     result = scan["output"]
     tree = client.git_objects[f"repos/{REPOSITORY}/git/trees/{'4' * 40}"]
@@ -292,7 +293,7 @@ def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
     elif fault == "open-finding":
         state["open"]["p1"] = 1
     elif fault == "wrong-path":
-        file["filename"] = "docs/README.md"
+        file["filename"] = f"docs/{filename}"
     elif fault == "rename":
         file.update(status="renamed", previous_filename="AGENTS.md")
     elif fault == "delete":

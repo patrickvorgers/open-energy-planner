@@ -950,6 +950,7 @@ def test_installation_rejects_unusable_demand_forecast_without_rewriting_it(tmp_
     source, configuration, report = forecast_basis(START, solar, demand=runtime)
     with pytest.raises(InputsUnavailable, match="demand_forecast_expired") as rejected:
         source.current(configuration, START, report=report)
+    assert rejected.value.retains_commands is (fault == "expired")
     if fault == "expired":
         assert rejected.value.block_text.expired_at == START
         assert "Household demand forecast" in rejected.value.block_text.message

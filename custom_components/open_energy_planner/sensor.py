@@ -72,7 +72,6 @@ class PlannerSensor(PlannerEntity, SensorEntity):
                 "waiting_for_new_plan",
                 "not_ready",
                 "expired",
-                "stale",
             ]
             self._attr_translation_key = "status"
         elif key == "plan_generated_at":
@@ -149,10 +148,16 @@ class PlannerSensor(PlannerEntity, SensorEntity):
 
     def _status_attributes(self):
         """Expose synchronized diagnostics even when the plan cannot authorize commands."""
-        plan = self.coordinator.schedule.plan
+        schedule = self.coordinator.schedule
+        plan = schedule.plan
+        execution = self.coordinator.projection.status
+        if execution == "not_ready":
+            execution = schedule.revocation_reason or execution
         return {
             "plan_id": plan.plan_id if plan else None,
             "strategy": plan.strategy if plan else None,
+            "execution_valid_until": plan.valid_until.isoformat() if plan else None,
+            "execution_reason": None if execution == "active" else execution,
             "connection_issue": self.coordinator.issue,
             "connection_type": "supervisor"
             if self.coordinator.entry.data.get("supervisor")

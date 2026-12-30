@@ -883,6 +883,8 @@ async def _publish_candidate(
             if notice is not None:
                 repository.state["monthly_peak_notice"] = notice
             await save_state()
+            if live is not None:
+                live.command_offer_withheld = False
             if cancellation is not None:
                 raise cancellation
         except Exception:
@@ -1657,7 +1659,7 @@ def create_app(
     savings_mutation_lock = asyncio.Lock()
     planner = None
     live = None
-    from .home_assistant.plan_api import command_mode
+    from .home_assistant.plan_api import command_mode, retain_local_commands
     from .home_assistant.plan_status_watch import PlanStatusWatch
 
     plan_watch = PlanStatusWatch()
@@ -1672,6 +1674,7 @@ def create_app(
                 revision,
                 bool(live and live.configuration),
                 plan["plan_id"] if plan else None,
+                retain_local_commands(state, revision, plan),
                 None if plan else (planner.status, planner.reason),
             )
         )
