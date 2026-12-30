@@ -186,6 +186,7 @@ class MeasurementOutages:
         configured=None,
         blocking=(),
         suppress_active=False,
+        defer_confirmation=False,
         catalogue_sources=None,
     ):
         """Stage confirmed transitions without waiting on persistence."""
@@ -199,7 +200,9 @@ class MeasurementOutages:
             failed = sorted(entity for entity, broken in sensors.items() if broken)
             current = active.get(group)
             if failed:
-                episode = self._confirm(group, current, failed, captured_at, group in blocking)
+                episode = self._confirm(
+                    group, current, failed, captured_at, group in blocking, defer_confirmation
+                )
                 if episode is not None:
                     active[group] = _track_catalogue(episode, group, catalogue_sources)
             else:
@@ -225,10 +228,12 @@ class MeasurementOutages:
                 if cancellation is not None:
                     raise cancellation
 
-    def _confirm(self, group, current, failed, captured_at, blocking):
+    def _confirm(self, group, current, failed, captured_at, blocking, defer_confirmation):
         """Extend the group episode only with independently confirmed sensors."""
         existing = set(current["entities"]) if current is not None else set()
-        confirmed = self._confirmed_failures(group, failed, existing, captured_at)
+        confirmed = self._confirmed_failures(
+            group, failed, existing, captured_at, defer_confirmation
+        )
         if current is not None:
             return {
                 **current,
@@ -250,7 +255,7 @@ class MeasurementOutages:
             "blocking": blocking,
         }
 
-    def _confirmed_failures(self, group, failed, existing, captured_at):
+    def _confirmed_failures(self, group, failed, existing, captured_at, defer_confirmation):
         """Keep a confirmation window per failing sensor across adjacent captures."""
         previous = self.pending.get(group, {})
         pending = {}
@@ -259,7 +264,7 @@ class MeasurementOutages:
             first, last = previous.get(entity, (captured_at, captured_at))
             if not timedelta() <= captured_at - last <= MAX_CONFIRMATION_GAP:
                 first = captured_at
-            if captured_at - first >= OUTAGE_DELAY:
+            if not defer_confirmation and captured_at - first >= OUTAGE_DELAY:
                 confirmed[entity] = first
             else:
                 pending[entity] = first, captured_at

@@ -958,6 +958,7 @@ def _register_sensor_outages(app, ingress, solar, ev, thermal, get_setup_catalog
             configured=configured_measurement_groups(live.configuration, extra),
             blocking=blocking_groups(live.configuration, report, island_mode),
             suppress_active=ha_lifecycle.notice() is not None,
+            defer_confirmation=ha_lifecycle.sensor_grace_active(),
             catalogue_sources=catalogue_sources,
         )
 

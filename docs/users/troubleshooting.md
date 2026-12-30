@@ -106,6 +106,13 @@ unusable readings for at least two minutes. These include unknown, unavailable
 and non-numeric states. A measured zero is valid. The delay applies only to
 the notice. A required missing reading still blocks planning immediately.
 
+After a confirmed Home Assistant restart, new sensor warnings wait five
+minutes for readings to return. A new sensor outage that resolves during this
+window generates neither a warning nor a recovery notice. If readings are still
+unusable after five minutes, the next capture can confirm an outage using
+the usual two minutes of evidence. Existing incidents are tracked through
+the restart. The restart grace applies only to notifications.
+
 Check the named sensor in **Developer tools > States** in Home Assistant and
 verify the selection in **Settings > Installation**. For a combined template
 sensor, configure availability for every input so a missing reading stays
