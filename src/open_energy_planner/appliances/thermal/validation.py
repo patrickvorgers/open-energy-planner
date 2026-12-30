@@ -170,7 +170,7 @@ def _validate_evidence(work, row, interval_index, tolerance):
 
 
 def _validate_command(work, row, active, controls):
-    """Allow heater commands only after readiness and keep refined pieces on one quarter command."""
+    """Keep heater commands consistent within each quarter and buffer dispatch phase."""
     if active.start >= work.ready_at:
         quarter = int(active.start.timestamp()) // QUARTER_SECONDS
         _require(
@@ -178,14 +178,20 @@ def _validate_command(work, row, active, controls):
             <= (quarter + 1) * QUARTER_SECONDS + THERMAL_TIME_TOLERANCE_SECONDS,
             "Thermal refined control interval",
         )
-        control_key = (work.device_id, quarter)
+        continuing_buffer = (
+            row.buffer is not None
+            and work.continuation_until is not None
+            and active.start < work.continuation_until
+        )
+        control_key = (work.device_id, quarter, continuing_buffer)
         control_power = controls.setdefault(control_key, row.power_w)
         _require(
             abs(row.power_w - control_power) <= THERMAL_COMMAND_WATT_TOLERANCE,
             "Thermal quarter control",
         )
         if row.buffer is not None:
-            _require_continued_buffer_mode(work, row, active.start)
+            if continuing_buffer:
+                _require_continued_buffer_mode(work, row)
             rate = row.buffer.delivered_kwh / active.duration_hours
             previous = controls.setdefault((control_key, "buffer"), (row.buffer.mode, rate))
             _require(
@@ -199,13 +205,10 @@ def _validate_command(work, row, active, controls):
         )
 
 
-def _require_continued_buffer_mode(work, row, start):
+def _require_continued_buffer_mode(work, row):
     """Allow idle or the previous mode only before a fresh start was admissible."""
-    if work.continuation_until is not None and start < work.continuation_until:
-        active = row.power_w > THERMAL_COMMAND_WATT_TOLERANCE or row.buffer.delivered_kwh > 0
-        _require(
-            not active or row.buffer.mode == work.continuation_mode, "Thermal continuation mode"
-        )
+    active = row.power_w > THERMAL_COMMAND_WATT_TOLERANCE or row.buffer.delivered_kwh > 0
+    _require(not active or row.buffer.mode == work.continuation_mode, "Thermal continuation mode")
 
 
 def _expected_temperature(work, row, active, previous):

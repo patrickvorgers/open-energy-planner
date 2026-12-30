@@ -177,6 +177,35 @@ def test_buffer_continuation_does_not_authorize_an_early_mode_change():
         validate_thermal(held, continued, 1e-5)
 
 
+def test_buffer_can_change_mode_at_the_normal_start_boundary_inside_a_quarter():
+    """A confirmed buffer charge cannot delay room heating after the normal start delay."""
+    ready = START + timedelta(minutes=3)
+    room = work(
+        2,
+        initial_c=20.08,
+        minimum_c=20,
+        maximum_c=20.25,
+        terminal_c=20,
+        ambient_c=0,
+        capacity_kwh_per_c=1,
+        loss_w_per_c=40,
+        buffer=BufferWork(40, 32, 55, 1, 15, 0, 6000, 2000, 3, 3),
+        state_at=START,
+        initially_heating=True,
+        continuation_mode=BufferMode.CHARGE,
+        continuation_until=ready,
+    )
+    inputs = replace(
+        problem(room),
+        intervals=(Interval(START, 0.05, -0.2, 0), Interval(ready, 0.2, 0.8, 0)),
+    )
+    opening, regular = [flow.thermal[0] for flow in solve(inputs).flows]
+    assert opening.buffer.mode == BufferMode.CHARGE
+    assert regular.buffer.mode == BufferMode.USE
+    assert regular.buffer.delivered_kwh > 0
+    assert regular.shortfall_kwh == pytest.approx(0)
+
+
 def test_buffer_rejects_forged_inactive_heat():
     """Only later intervals can evolve the measured buffer state."""
     ready = START + timedelta(minutes=15)

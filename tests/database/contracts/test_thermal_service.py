@@ -1079,7 +1079,9 @@ def _assert_buffer_replacement(service, current, demand, incoming, prepared):
         target for target in decoded.steps[0].command.devices if target.device_id == ROOM
     )
     assert command.power_w == 0
-    assert command.buffer_mode == work.continuation_mode or command.buffer_delivery_w == 0
+    if command.buffer_mode != work.continuation_mode:
+        assert command.buffer_mode == "direct_heating"
+        assert command.buffer_delivery_w is None
 
 
 def _assert_buffer_observation_and_reload(service, metadata, config, room):
