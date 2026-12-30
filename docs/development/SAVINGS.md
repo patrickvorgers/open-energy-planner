@@ -135,6 +135,18 @@ forward cursor and recovery cursor writes share one transaction. Conflicting
 replacement evidence is rejected. Recovery rotates through provisional gaps and
 never rewinds forward progress or resets financial state.
 
+When a retained quarter implies negative household consumption, recovery can
+request raw Recorder evidence for that quarter and its immediate predecessor.
+It uses the original meter and power sensor bindings. A monotonic charge counter
+step must straddle the boundary, match the retained counter, and agree with the
+energy integrated from fresh, directional battery power readings. Recovery stores
+bounded evidence separately from the original quarter records. It applies the
+supported shift only when both full quarters have the same recorded context, both
+balances are plausible, and each can be billed using its own tariffs. A quarter
+can participate in at most one correction. The without-battery scenario and
+matched cash coverage mark both quarters estimated. The recorded energy and the
+actual grid bill still use the original frames.
+
 Daily windows follow the HA timezone and actual DST elapsed time. The current day
 is not evaluated. Three complete local recovery days follow each day. Finalization
 occurs at D+4 local midnight, after finalized predecessors. Upgrade recovery and

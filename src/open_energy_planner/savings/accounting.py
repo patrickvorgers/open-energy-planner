@@ -249,7 +249,7 @@ def measured_cash_flows(frame, bindings):
         raise ValueError("Invalid measured household sign")
     household = fsum(frame.channels[term["entity_id"]] * term["sign"] for term in terms)
     if household < -ENERGY_TOLERANCE_KWH:
-        raise ValueError("Measured household balance is negative")
+        raise PendingSettlement("Measured household balance is negative")
     if any(source.get("measurement_boundary", "ac") != "ac" for source in bindings["solar"]):
         raise PendingSettlement("Without-battery comparison requires measured AC solar energy")
     solar = fsum(frame.channels[source["entity_id"]] for source in bindings["solar"])

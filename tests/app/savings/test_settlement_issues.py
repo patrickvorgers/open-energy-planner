@@ -2,10 +2,12 @@
 
 import asyncio
 import logging
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -13,6 +15,9 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings import daily
 from open_energy_planner.savings.daily import DailyCalculation
+from open_energy_planner.savings.runtime import SavingsRuntime, SettlementRequest
+from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START, bindings, contract, frame, prices
 
@@ -137,6 +142,43 @@ def test_daily_invalid_quarters_keep_coverage_visible_without_action_required(mo
             assert savings.runtime.issue is None
 
 
+def test_daily_negative_household_keeps_grid_cost_and_explains_the_comparison_gap(monkeypatch):
+    """A late battery counter can invalidate the comparison while leaving metered grid cost usable."""
+    measured = frame(imported_kwh=0.36)
+    measured = replace(measured, channels={**measured.channels, "sensor.charge": 0.9})
+    selected = bindings()
+    selected["terms"].append({"entity_id": "sensor.charge", "sign": -1})
+    context = {
+        "bindings": selected,
+        "location": None,
+        "market_identity": {"currency": "EUR", "market_area": "NL"},
+    }
+    savings = daily_savings([measured])
+    rows = [(measured, {"context": context})]
+    monkeypatch.setattr(daily, "_measured_rows", lambda *_: iter(rows))
+
+    report = savings.calculate(
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=1), START
+        )
+    )
+
+    actual, comparison = (report["scenarios"][kind] for kind in ("actual", "without_battery"))
+    assert actual["totals"]["grid_cash"] == pytest.approx(0.108)
+    assert actual["coverage_seconds"] == 900
+    assert comparison["coverage_seconds"] == report["cash"]["coverage_seconds"] == 0
+    assert {
+        "start": measured.start.isoformat(),
+        "end": measured.end.isoformat(),
+        "reason": (
+            "The energy meters imply negative household consumption. "
+            "Check that the battery, grid and solar counters cover the same interval."
+        ),
+    } in comparison["missing"]
+    assert savings.runtime.issue == "Measured household balance is negative"
+    assert savings.runtime.attention is False
+
+
 def test_daily_contract_gap_still_requests_action_after_an_unknown_evidence_failure(monkeypatch):
     """An invalid first quarter and an uncovered second quarter leave only the third chargeable."""
     measured = [frame(start=START + timedelta(minutes=15 * index)) for index in range(3)]
@@ -158,3 +200,109 @@ def test_daily_contract_gap_still_requests_action_after_an_unknown_evidence_fail
     } in report["scenarios"]["actual"]["missing"]
     assert savings.runtime.attention is True
     assert savings.runtime.issue == "Contract coverage is missing"
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "no_price", "reset", "wrong_counter", "power_mismatch", "changed_binding"]
+)
+def test_provisional_day_recovers_late_battery_meter_after_restart(tmp_path, monkeypatch, case):
+    """Shift 0.6 kWh to the first quarter for comparison, pricing it at 0.20 instead of 0.40."""
+    boundary = START + timedelta(minutes=15)
+    end = boundary + timedelta(minutes=15)
+    now = START + timedelta(days=1)
+    charge, power = "sensor.charge", "sensor.power"
+    before = frame(imported_kwh=1)
+    after = frame(start=boundary, imported_kwh=0.44)
+    before = replace(before, channels={**before.channels, charge: 0})
+    after = replace(after, channels={**after.channels, charge: 1}, meter_start={charge: 99})
+    selected = bindings()
+    selected["terms"].append({"entity_id": charge, "sign": -1})
+    selected["batteries"][0].update(charge_energy_entity=charge, power_entity=power)
+    context = {
+        "bindings": selected,
+        "location": None,
+        "market_identity": {"currency": "EUR", "market_area": "NL"},
+    }
+    tariffs = [{**prices(START)[0], "price": 0.20}, {**prices(boundary)[0], "price": 0.40}]
+    site = SiteLocation(52, 5, "UTC")
+    selected_contract = contract(buy="market", sell="market")
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        store = SettlementStore(repository.engine)
+        monkeypatch.setattr(store, "first_activation", lambda: START.isoformat())
+        monkeypatch.setattr(store, "published", lambda *_: tariffs)
+        documents = SqlDocuments(repository.engine, "savings")
+        runtime = SavingsRuntime(store, documents, SimpleNamespace(day_plan=lambda *_: None))
+        store.put_frames((before,), context)
+        if case == "changed_binding":
+            battery = {**selected["batteries"][0], "power_entity": "sensor.new_power"}
+            context = {**context, "bindings": {**selected, "batteries": [battery]}}
+        store.put_frames((after,), context)
+        retained = store.frames()
+        documents.write("capture.json", {"end": now.isoformat()})
+        first = daily.DailySavings(runtime).process(selected_contract, now, site)
+        assert first["cash"]["coverage_seconds"] == 900
+        assert first["finalized_at"] is None
+        arguments = SettlementRequest(
+            now,
+            SimpleNamespace(batteries=()),
+            SimpleNamespace(sources=()),
+            SimpleNamespace(terms=()),
+            site,
+        )
+        pending = runtime.request(arguments)
+        if case == "changed_binding":
+            assert "battery_timing" not in pending
+            assert first["cash"]["estimated_seconds"] == 0
+            return
+        assert pending["battery_timing"] and pending["bindings"] == selected
+        assert (pending["start"], pending["end"]) == (START.isoformat(), end.isoformat())
+        counter, counter_end = {"reset": (99, 2), "wrong_counter": (40, 41)}.get(case, (99, 100))
+        witness = [
+            charge,
+            (boundary - timedelta(minutes=6)).isoformat(),
+            (boundary + timedelta(minutes=4)).isoformat(),
+            counter,
+            counter_end,
+            0.25 if case == "power_mismatch" else 0.6,
+            0.4,
+        ]
+        runtime.receive(
+            pending,
+            {
+                "request_version": pending["version"],
+                "frames": [],
+                "imports": selected["imports"],
+                "exports": selected["exports"],
+                "scanned_until": end.isoformat(),
+                "battery_timing": [witness],
+            },
+            now,
+            site,
+        )
+        restarted = daily.DailySavings(
+            SavingsRuntime(store, SqlDocuments(repository.engine, "savings"), runtime.plans)
+        )
+        if case == "no_price":
+            tariffs.pop()
+        report = restarted.process(selected_contract, now, site)
+        assert report["energy"] == first["energy"]
+        assert store.frames() == retained
+        if case == "valid":
+            assert report["scenarios"]["actual"] == first["scenarios"]["actual"]
+            assert report["cash"]["actual_cost"] == pytest.approx(0.376)
+            assert report["cash"]["without_battery_cost"] == pytest.approx(0.096)
+            assert report["cash"]["estimated_seconds"] == 1800
+            assert report["cash"]["coverage_seconds"] == 1800
+        else:
+            assert report["cash"]["without_battery_cost"] == pytest.approx(0.20)
+            assert report["cash"]["estimated_seconds"] == 0
+            assert report["cash"]["coverage_seconds"] == 900
+
+        late = now + timedelta(days=5)
+        documents.write(
+            "daily-progress.json", {"timezone": site.timezone, "next": late.date().isoformat()}
+        )
+        finalized = restarted.process(selected_contract, late, site)
+        assert finalized["finalized_at"] is not None
+        assert restarted.runtime._next_recovery_day(START, now, site.timezone) is None

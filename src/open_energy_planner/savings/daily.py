@@ -15,6 +15,7 @@ from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.installation.location import SiteLocation
 
 from .accounting import bill, measured_cash_flows
+from .meter_timing import read_timing, timed_rows
 from .model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
@@ -121,6 +122,7 @@ class _FrameAccounting:
     price_versions: set[str]
     accepted: dict = field(default_factory=dict)
     missing_reasons: dict = field(default_factory=dict)
+    comparison_estimated: bool = False
 
 
 class _MeasuredTotals:
@@ -169,7 +171,12 @@ class _MeasuredTotals:
         )
         for kind, scenario in self.scenarios.items():
             if kind in accepted:
-                include(scenario, accepted[kind], frame, estimated)
+                include(
+                    scenario,
+                    accepted[kind],
+                    frame,
+                    estimated or (kind == "without_battery" and priced.comparison_estimated),
+                )
             else:
                 missing(
                     scenario,
@@ -177,7 +184,7 @@ class _MeasuredTotals:
                     frame.end,
                     priced.missing_reasons.get(kind, MISSING_ACCOUNT),
                 )
-        self._include_matched_cash(accepted, frame, estimated)
+        self._include_matched_cash(accepted, frame, estimated or priced.comparison_estimated)
 
 
 def _complete_measured_coverage(scenarios, start, end):
@@ -442,12 +449,19 @@ class DailySavings:
             market_rows,
             _market_check(self.store, self.runtime.plans, start, end),
         )
-        for frame, row in _measured_rows(self.store, cursor, end):
+        rows = timed_rows(
+            _measured_rows(self.store, cursor, end),
+            read_timing(self.documents),
+            lambda frame, context: self._timing_priceable(frame, context, tariff_evidence),
+        )
+        for frame, row, comparison_frame in rows:
             if frame.start > cursor:
                 _record_missing_interval(
                     totals.scenarios, cursor, frame.start, MISSING_MEASUREMENTS
                 )
-            priced = self._price_frame(frame, row["context"], tariff_evidence, totals)
+            priced = self._price_frame(
+                frame, row["context"], tariff_evidence, totals, comparison_frame
+            )
             totals.record(frame, priced)
             cursor = frame.end
         if cursor < end:
@@ -477,21 +491,37 @@ class DailySavings:
             "checkpoint": {"end": end.isoformat()},
         }
 
-    def _price_frame(self, frame, context, tariff_evidence, totals):
+    @staticmethod
+    def _timing_priceable(frame, context, tariff_evidence):
+        """Admit an energy shift only when both sides can enter the cash comparison."""
+        contract, market_rows, check_market = tariff_evidence
+        try:
+            check_market(context, frame.start, contract)
+            prices, site = _frame_tariffs(frame, context, market_rows)
+            flows = measured_cash_flows(frame, context["bindings"])
+            for kind in ("actual", "without_battery"):
+                bill(contract, frame, flows[kind], prices, site, bonus_usage=None)
+        except (ValueError, KeyError, TypeError):
+            return False
+        return True
+
+    def _price_frame(self, frame, context, tariff_evidence, totals, comparison_frame=None):
         """Keep measured energy and price eligible scenarios, recording frame-wide evidence failures."""
         contract, market_rows, check_market = tariff_evidence
-        priced = _FrameAccounting(totals.price_versions)
+        priced = _FrameAccounting(
+            totals.price_versions, comparison_estimated=comparison_frame is not None
+        )
         try:
             bindings = context["bindings"]
             add_energy(totals.energy, frame, bindings)
             check_market(context, frame.start, contract)
-            self._bill_frame(frame, context, (contract, market_rows), priced)
+            self._bill_frame(frame, context, (contract, market_rows), priced, comparison_frame)
         except (ValueError, KeyError, TypeError) as error:
             reason = self._problem(error)
             priced.missing_reasons = dict.fromkeys(SCENARIOS, reason)
         return priced
 
-    def _bill_frame(self, frame, context, tariff_evidence, priced):
+    def _bill_frame(self, frame, context, tariff_evidence, priced, comparison_frame):
         """Price each available scenario while retaining independent failures."""
         contract, market_rows = tariff_evidence
         bindings = context["bindings"]
@@ -501,16 +531,12 @@ class DailySavings:
             fsum(frame.channels[entity] for entity in bindings["exports"]),
         )
         try:
-            flows.update(measured_cash_flows(frame, bindings))
+            flows["without_battery"] = measured_cash_flows(comparison_frame or frame, bindings)[
+                "without_battery"
+            ]
         except (ValueError, KeyError, TypeError) as error:
             priced.missing_reasons["without_battery"] = self._problem(error)
-        frame_start, frame_end = stamp(frame.start), stamp(frame.end)
-        prices = [
-            price
-            for price in market_rows
-            if price["start"] < frame_end and price["end"] > frame_start
-        ]
-        site = SiteLocation(**context["location"]) if context["location"] else None
+        prices, site = _frame_tariffs(frame, context, market_rows)
         for kind, (imported, exported) in flows.items():
             try:
                 result = bill(
@@ -538,6 +564,14 @@ class DailySavings:
         if self.runtime.issue is None or (attention and not self.runtime.attention):
             self.runtime.issue, self.runtime.attention = issue, attention
         return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
+
+
+def _frame_tariffs(frame, context, market_rows):
+    """Select prices and the recorded site for this quarter only."""
+    start, end = stamp(frame.start), stamp(frame.end)
+    prices = [price for price in market_rows if price["start"] < end and price["end"] > start]
+    site = SiteLocation(**context["location"]) if context["location"] else None
+    return prices, site
 
 
 def _measured_energy_terms(bindings):

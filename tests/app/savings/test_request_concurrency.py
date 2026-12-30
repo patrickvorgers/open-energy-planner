@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
-from open_energy_planner.savings.runtime import SavingsRuntime, SettlementRequest
+from open_energy_planner.savings.runtime import CaptureWindow, SavingsRuntime, SettlementRequest
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START
 
@@ -50,7 +50,9 @@ def test_recovery_waits_for_recorder_delay_after_local_midnight(tmp_path, timezo
         )
         location = SiteLocation(52, 5, timezone)
         assert runtime._missing_capture(end + timedelta(minutes=5), location) is None
-        assert runtime._missing_capture(end + timedelta(minutes=20), location) == (gap, end)
+        assert runtime._missing_capture(end + timedelta(minutes=20), location) == CaptureWindow(
+            gap, end
+        )
 
 
 def test_recovery_pages_past_gap_free_days_without_advancing_an_unacknowledged_attempt(tmp_path):
@@ -99,8 +101,9 @@ def test_recovery_pages_past_gap_free_days_without_advancing_an_unacknowledged_a
         arguments = (START + timedelta(days=6), SiteLocation(52, 5, "UTC"))
         assert runtime._missing_capture(*arguments) is None
         assert len(queried) == 4
-        assert runtime._missing_capture(*arguments) == (gap, gap + timedelta(minutes=15))
-        assert runtime._missing_capture(*arguments) == (gap, gap + timedelta(minutes=15))
+        captured = CaptureWindow(gap, gap + timedelta(minutes=15))
+        assert runtime._missing_capture(*arguments) == captured
+        assert runtime._missing_capture(*arguments) == captured
 
 
 class InterleavedRuntime(SavingsRuntime):
