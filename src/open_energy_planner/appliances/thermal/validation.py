@@ -185,6 +185,7 @@ def _validate_command(work, row, active, controls):
             "Thermal quarter control",
         )
         if row.buffer is not None:
+            _require_continued_buffer_mode(work, row, active.start)
             rate = row.buffer.delivered_kwh / active.duration_hours
             previous = controls.setdefault((control_key, "buffer"), (row.buffer.mode, rate))
             _require(
@@ -195,6 +196,15 @@ def _validate_command(work, row, active, controls):
         _require(
             abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
             "Thermal heating before readiness",
+        )
+
+
+def _require_continued_buffer_mode(work, row, start):
+    """Allow idle or the previous mode only before a fresh start was admissible."""
+    if work.continuation_until is not None and start < work.continuation_until:
+        active = row.power_w > THERMAL_COMMAND_WATT_TOLERANCE or row.buffer.delivered_kwh > 0
+        _require(
+            not active or row.buffer.mode == work.continuation_mode, "Thermal continuation mode"
         )
 
 

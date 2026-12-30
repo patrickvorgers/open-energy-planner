@@ -234,6 +234,7 @@ def room_work(application, reading, model, forecast):
         (0.0,) * len(forecast.intervals),
         target,
         state_at=forecast.now,
+        initially_heating=bool(reading.get("active_mode") and forecast.ready == forecast.now),
         ambient_profile_c=ambient,
     )
 

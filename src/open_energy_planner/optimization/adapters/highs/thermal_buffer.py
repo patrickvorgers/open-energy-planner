@@ -34,6 +34,10 @@ def _quarter(native, work, controls, start):
         native.addConstr(direct + charge + use <= 1)
         native.addConstr(delivery <= work.buffer.delivery_w * use)
         native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
+        if work.continuation_until is not None and start < work.continuation_until:
+            for mode, control in zip(BufferMode, (direct, charge, use), strict=True):
+                if mode != work.continuation_mode:
+                    native.addConstr(control == 0)
         controls[key] = _Quarter(direct, charge, use, delivery)
     return controls[key]
 

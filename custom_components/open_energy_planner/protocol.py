@@ -643,6 +643,13 @@ def _validate_thermal_dispatch(start, command, row, buffer_mode):
         return
     if start < timestamp(row["ready_at"]):
         raise ValueError("Space heating command precedes its dispatch boundary")
+    until = row.get("continuation_until")
+    if (
+        until
+        and start < timestamp(until)
+        and (buffer_mode or "direct_heating") != row["continuation_mode"]
+    ):
+        raise ValueError("Space heating command changes mode before its dispatch boundary")
 
 
 def _validate_thermal_command(start, command, row):
@@ -730,7 +737,7 @@ def _validate_thermal_draw_profile(profile):
 
 def validate_space_heating_context(row, by_id, seen):
     """Bind configured heating power to one independent thermostat and a bounded setpoint."""
-    if set(row) - {"buffer"} != {
+    if set(row) - {"buffer", "continuation_mode", "continuation_until"} != {
         "id",
         "kind",
         "energy_entity",
@@ -754,9 +761,23 @@ def validate_space_heating_context(row, by_id, seen):
         if buffer["temperature_entity"] in seen["temperature_entity"]:
             raise ValueError("Duplicate space heating buffer temperature sensor")
         seen["temperature_entity"].add(buffer["temperature_entity"])
-    timestamp(row["ready_at"])
+    ready = timestamp(row["ready_at"])
+    if "continuation_until" in row or "continuation_mode" in row:
+        _validate_space_heating_continuation(row, ready)
     seen["energy_entity"].add(meter)
     return identity
+
+
+def _validate_space_heating_continuation(row, ready):
+    """Require a bounded opening mode from the same configured heat source."""
+    mode = row.get("continuation_mode")
+    if (
+        mode not in ("direct_heating", "charge_buffer", "use_buffer")
+        or (mode != "direct_heating" and "buffer" not in row)
+        or "continuation_until" not in row
+        or timestamp(row["continuation_until"]) <= ready
+    ):
+        raise ValueError("Invalid thermal continuation context")
 
 
 BUFFER_COP_BOUNDS = (1, 8)

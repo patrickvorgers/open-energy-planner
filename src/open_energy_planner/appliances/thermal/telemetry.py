@@ -14,6 +14,7 @@ from open_energy_planner.appliances.thermal.model import (
     MAX_THERMAL_CLOCK_SKEW_SECONDS,
     TEMPERATURE_MAX_AGE_SECONDS,
     THERMAL_CONFIGURATION_BOUNDS,
+    BufferMode,
     number,
 )
 from open_energy_planner.appliances.thermal.room import HOUR, INDOOR_HISTORY_HOURS
@@ -66,6 +67,16 @@ def _validate_climate_observation(row, captured):
 def _admit_buffer_observation(row, configuration):
     """Validate measurements only from enabled and explicitly configured buffer inputs."""
     buffer = configuration.get("buffer", {})
+    mode = row.get("active_mode")
+    plan_id = row.get("active_plan_id")
+    if ("active_mode" in row or "active_plan_id" in row) and (
+        mode not in tuple(BufferMode)
+        or (mode != BufferMode.DIRECT and buffer.get("enabled") is not True)
+        or row.get("heat_mode") is not True
+        or not isinstance(plan_id, str)
+        or not 1 <= len(plan_id) <= 128
+    ):
+        raise ValueError("Invalid thermal continuation evidence")
     if "buffer_temperature_c" in row:
         if buffer.get("enabled") is not True:
             raise ValueError("Invalid thermal reading identity")
@@ -240,7 +251,8 @@ def _valid_climate_shape(row):
     """Check the closed observation shape before using its identity or numeric values."""
     return (
         isinstance(row, dict)
-        and set(row) - {"heat_mode", "buffer_temperature_c", *BUFFER_COP_FIELDS}
+        and set(row)
+        - {"heat_mode", "buffer_temperature_c", "active_mode", "active_plan_id", *BUFFER_COP_FIELDS}
         == {
             "id",
             "entity_id",

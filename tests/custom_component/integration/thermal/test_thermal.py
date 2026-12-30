@@ -16,7 +16,13 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.ev_controls import EVTarget
 from custom_components.open_energy_planner.protocol import validate_thermal_context
-from custom_components.open_energy_planner.thermal import capture, command, reading, receive
+from custom_components.open_energy_planner.thermal import (
+    capture,
+    command,
+    next_thermal_boundary,
+    reading,
+    receive,
+)
 from custom_components.open_energy_planner.thermal_controls import (
     RoomHeatRequested,
     RoomPreheatTarget,
@@ -1330,6 +1336,99 @@ def _buffer_target_fixture(hass, now, boundary):
     )
 
 
+@pytest.mark.parametrize("buffered", [False, True])
+def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
+    """Existing virtual heat stays available through replacement while local evidence agrees."""
+
+    async def verify():
+        hass = HomeAssistant(str(tmp_path))
+        try:
+            now = dt_util.utcnow()
+            fixture = _buffer_target_fixture(hass, now, now + timedelta(minutes=10))
+            data = fixture.data
+            original = data.schedule.document
+            original["plan_id"] = "previous"
+            binding = data.thermal["climate_bindings"][0]
+            accepted = original["thermal_context"]["devices"][0]
+            if buffered:
+                _set_buffer_water(hass, 42, now)
+                entities = (fixture.mode, fixture.delivery)
+                expected = ("use_buffer", 1250)
+            else:
+                binding.pop("buffer")
+                accepted.pop("buffer")
+                fixture.target.kind = "thermal"
+                fixture.target.power_w = 1000
+                entities = (
+                    RoomHeatRequested(data, binding, "room_heat_requested"),
+                    RoomPreheatTarget(data, binding, "preheat_target"),
+                )
+                expected = (True, 20.6)
+
+            def result():
+                return tuple(
+                    entity.is_on if isinstance(entity, RoomHeatRequested) else entity.native_value
+                    for entity in entities
+                )
+
+            captured_at = dt_util.utcnow()
+            with patch(
+                "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+                return_value=captured_at,
+            ):
+                assert result() == expected
+                (reported,) = capture(data, data.thermal, captured_at)["climate"]
+                mode = "use_buffer" if buffered else "direct_heating"
+                assert reported["active_mode"] == mode
+                assert reported["active_plan_id"] == original["plan_id"]
+
+                replacement = deepcopy(original)
+                replacement["plan_id"] = "replacement"
+                frozen = replacement["thermal_context"]["devices"][0]
+                frozen.update(
+                    ready_at=captured_at.isoformat(),
+                    continuation_mode=mode,
+                    continuation_until=(captured_at + timedelta(minutes=3)).isoformat(),
+                )
+                data.schedule.document = replacement
+                assert result() == expected
+                if buffered:
+                    frozen["continuation_mode"] = "charge_buffer"
+                    assert result() == (None, None)
+                    frozen["continuation_mode"] = mode
+                    _set_buffer_water(hass, 30, captured_at)
+                    assert result() == (None, None)
+                    _set_buffer_water(hass, 42, captured_at)
+                last_report = captured_at - timedelta(minutes=4)
+                hass.states.async_set(
+                    "climate.hall",
+                    "heat",
+                    {"current_temperature": 20.15, "temperature": 20},
+                    timestamp=last_report.timestamp(),
+                )
+                assert result() == expected
+                expiry = captured_at + timedelta(minutes=1)
+                assert next_thermal_boundary(data, captured_at) == expiry
+                with patch(
+                    "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+                    return_value=expiry,
+                ):
+                    assert result() == (None, None)
+                hass.states.async_set(
+                    "climate.hall",
+                    "heat",
+                    {"current_temperature": 20.1, "temperature": 20.2},
+                    timestamp=captured_at.timestamp(),
+                )
+                assert result() == (None, None)
+                hass.states.async_set("climate.hall", "unavailable")
+                assert result() == (None, None)
+        finally:
+            await hass.async_stop()
+
+    asyncio.run(verify())
+
+
 def _set_buffer_water(hass, value, reported_at=None):
     """Set the independent buffer thermometer, including unchanged reports."""
     hass.states.async_set(
@@ -1343,7 +1442,6 @@ def _set_buffer_water(hass, value, reported_at=None):
 async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
     """Watch the buffer sensor and assert initial availability and expiry boundaries."""
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
-    from custom_components.open_energy_planner.thermal import next_buffer_boundary
 
     data, mode = fixture.data, fixture.mode
     assert fixture.maximum.icon == "mdi:water-thermometer"
@@ -1371,8 +1469,8 @@ async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
     report = hass.states.get("sensor.buffer_water")
     measurement_expiry = report.last_reported + timedelta(minutes=5)
     assert fixture.expiry.native_value == measurement_expiry
-    assert next_buffer_boundary(data, dt_util.utcnow()) == measurement_expiry
-    assert next_buffer_boundary(data, measurement_expiry) is None
+    assert next_thermal_boundary(data, dt_util.utcnow()) == measurement_expiry
+    assert next_thermal_boundary(data, measurement_expiry) is None
     with patch(
         "custom_components.open_energy_planner.thermal.dt_util.utcnow",
         return_value=measurement_expiry,

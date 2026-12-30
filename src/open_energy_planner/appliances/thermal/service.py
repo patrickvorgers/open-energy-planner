@@ -398,6 +398,7 @@ class ThermalService:
         climate = self.receive_climate(body.get("climate", []), reported)
         self.record_room_history(climate, reported)
         self.discard_echoed_targets(climate, plan)
+        self._retain_confirmed_room_modes(climate, plan, reported)
         self.readings, self.climate_readings = admitted, climate
         self.captured_at = reported
 
@@ -423,6 +424,47 @@ class ThermalService:
                 climate.pop(identity)
             else:
                 self.echoed_targets.pop(identity, None)
+
+    @staticmethod
+    def _retain_confirmed_room_modes(climate, plan, reported):
+        """Check the same published command was active at the observed handover."""
+        if not any(reading.get("active_mode") for reading in climate.values()):
+            return
+        plan = plan or {}
+        expires = plan.get("valid_until")
+        if expires is None or reported >= instant(expires):
+            plan = {}
+        step = next(
+            (
+                row
+                for row in plan.get("steps", ())
+                if instant(row["start"]) <= reported < instant(row["end"])
+            ),
+            {},
+        )
+        targets = {
+            device["id"]: device["target_c"]
+            for device in plan.get("thermal_context", {}).get("devices", ())
+            if device.get("kind") == "space_heating"
+        }
+        for identity, reading in climate.items():
+            previous = step.get("devices", {}).get(identity, {})
+            if not ThermalService._confirmed_room_mode(
+                reading, previous, targets.get(identity), plan.get("plan_id")
+            ):
+                reading.pop("active_mode", None)
+                reading.pop("active_plan_id", None)
+
+    @staticmethod
+    def _confirmed_room_mode(reading, previous, target, plan_id):
+        """Require one accepted request with an unchanged thermostat target and operating mode."""
+        return (
+            reading.get("active_plan_id") == plan_id
+            and target is not None
+            and abs(reading["target_c"] - target) < ROOM_TARGET_ECHO_TOLERANCE_C
+            and (previous.get("power_w", 0) > 0 or previous.get("buffer_delivery_w", 0) > 0)
+            and previous.get("buffer_mode", "direct_heating") == reading.get("active_mode")
+        )
 
     restore_room_history = staticmethod(restore_room_history)
 
@@ -498,6 +540,19 @@ class ThermalService:
         reserved = self.occupied_meters | {row["energy_entity"] for row in self.state["stores"]}
         return {meter for meter in options - reserved if bindings[meter] == 1}
 
+    @staticmethod
+    def _room_dispatch(reading, now, ready):
+        """Continue an accepted request only from a fresh thermostat report."""
+        mode = reading.get("active_mode")
+        if (
+            mode
+            and 0
+            <= (now - instant(reading["observed_at"])).total_seconds()
+            < TEMPERATURE_MAX_AGE_SECONDS
+        ):
+            return now, mode
+        return ready, None
+
     def room_candidates(self, problem, demand, now, ready):
         """Admit a single identified heater per room, with an exclusive physical meter."""
         if (
@@ -518,7 +573,8 @@ class ThermalService:
             if forecast is None:
                 forecast = RoomForecast(outdoor, refine(problem, ready).intervals, now, ready)
             application, reading, model, _meter = candidate
-            if room_work(application, reading, model, forecast):
+            room_ready, _mode = self._room_dispatch(reading, now, ready)
+            if room_work(application, reading, model, replace(forecast, ready=room_ready)):
                 candidates.append(candidate)
         return tuple(candidates), outdoor
 
@@ -628,7 +684,7 @@ class ThermalService:
         if snapshot.island_mode:
             rows, rooms = _permitted_island_thermal_work(snapshot, rows, rooms)
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
-        windows = self._replacement_windows(snapshot.problem, rooms, ready)
+        windows = self._replacement_windows(snapshot.problem, rooms, now, ready)
         prepared = self.ev.prepare(
             snapshot, demand, now, timezone, excluded_entities=entities, replacement_windows=windows
         )
@@ -668,14 +724,16 @@ class ThermalService:
             thermal_evidence=tuple(evidence),
         )
 
-    @staticmethod
-    def _replacement_windows(problem, rooms, ready):
+    def _replacement_windows(self, problem, rooms, now, ready):
         """Limit each room's replaced household demand to its actual planned availability."""
         if not rooms:
             return ()
         final = problem.intervals[-1]
         end = final.start + timedelta(hours=final.duration_h)
-        return tuple((room[3], ready, end) for room in rooms)
+        return tuple(
+            (meter, self._room_dispatch(reading, now, ready)[0], end)
+            for _application, reading, _model, meter in rooms
+        )
 
     @staticmethod
     def _has_thermal_baseline(prepared, entities):
@@ -701,7 +759,8 @@ class ThermalService:
         ]
         forecast = RoomForecast(weather, window.intervals, window.now, window.ready)
         for app, reading, model, meter in rooms:
-            work = room_work(app, reading, model, forecast)
+            room_ready, mode = self._room_dispatch(reading, window.now, window.ready)
+            work = room_work(app, reading, model, replace(forecast, ready=room_ready))
             if work is None:
                 return None
             buffer = app.get("buffer")
@@ -712,6 +771,8 @@ class ThermalService:
                         buffer, reading["buffer_temperature_c"], work.heater_w, reading
                     ),
                 )
+            if mode:
+                work = replace(work, continuation_mode=mode, continuation_until=window.ready)
             works.append(work)
             evidence.append(
                 {
@@ -723,8 +784,16 @@ class ThermalService:
                         "heater_w": model.heater_w,
                         "target_c": reading["target_c"],
                         "maximum_preheat_c": app["maximum_preheat_c"],
-                        "ready_at": window.ready.isoformat(),
+                        "ready_at": work.ready_at.isoformat(),
                         **({"buffer": deepcopy(buffer)} if work.buffer else {}),
+                        **(
+                            {
+                                "continuation_mode": mode,
+                                "continuation_until": window.ready.isoformat(),
+                            }
+                            if mode
+                            else {}
+                        ),
                     },
                     "reading": deepcopy(reading),
                     "demand_source": "calibrated_room",

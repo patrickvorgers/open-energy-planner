@@ -119,6 +119,8 @@ class ThermalWork:
     initially_heating: bool = False
     ambient_profile_c: tuple[float, ...] = ()
     buffer: BufferWork | None = None
+    continuation_mode: BufferMode | None = None
+    continuation_until: datetime | None = None
 
     def __post_init__(self):
         """Require bounded physical quantities and an immutable nonnegative demand forecast."""
@@ -147,12 +149,29 @@ class ThermalWork:
         if not isinstance(self.ready_at, datetime) or self.ready_at.utcoffset() is None:
             raise ValueError("Thermal dispatch needs an aware timestamp")
         self._validate_state_admission()
+        self._validate_continuation()
         if type(self.initially_heating) is not bool:
             raise TypeError("Thermal heating evidence must be boolean")
         if self.initially_heating and (self.state_at is None or self.ready_at != self.state_at):
             raise ValueError(
                 "Continuing heat requires a current state and immediate dispatch boundary"
             )
+
+    def _validate_continuation(self):
+        """Freeze only a valid opening mode that the existing heater can continue."""
+        until = self.continuation_until
+        mode = self.continuation_mode
+        if until is None and mode is None:
+            return
+        if (
+            not isinstance(until, datetime)
+            or until.utcoffset() is None
+            or until <= self.ready_at
+            or not self.initially_heating
+            or mode not in tuple(BufferMode)
+            or (self.buffer is None and mode != BufferMode.DIRECT)
+        ):
+            raise ValueError("Invalid thermal continuation")
 
     def _validate_state_admission(self):
         """Admit an optional aware state at or before the dispatch boundary."""

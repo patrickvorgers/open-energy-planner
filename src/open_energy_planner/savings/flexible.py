@@ -47,6 +47,8 @@ def _heater(document):
             "ambient_profile_c": tuple(document.get("ambient_profile_c", ())),
             # The unoptimized reference supplies the same room through its direct heater.
             "buffer": None,
+            "continuation_mode": None,
+            "continuation_until": None,
         }
     )
 

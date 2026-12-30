@@ -1285,6 +1285,12 @@ The incoming sensor-report contract still uses its original provenance kinds.
 These fields distinguish passive
 state evolution from the permission boundary for starting new heat.
 
+Room continuation may also archive the accepted request's plan ID and mode in
+the reading, plus `continuation_mode` and `continuation_until` in the planned
+work and execution context. The end is the ordinary start boundary for that
+calculation. This evidence shows that Home Assistant acknowledged a virtual
+request. The original thermostat report must also be recent for early dispatch.
+
 The `installation` JSON additionally retains Energy-owned battery
 `charge_energy_entity` (the cumulative charging meter) alongside `energy_entity`
 (discharging), `soc_entity`, normalized `power_entity` and usable `capacity_kwh`.

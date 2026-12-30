@@ -149,6 +149,34 @@ def test_buffer_moves_compressor_load_out_of_the_expensive_quarter():
     assert exc.value.__suppress_context__
 
 
+def test_buffer_continuation_does_not_authorize_an_early_mode_change():
+    """Only the previously active mode may bypass the ordinary first-start boundary."""
+    room = work(
+        3,
+        initial_c=20.25,
+        minimum_c=20,
+        maximum_c=20.25,
+        terminal_c=20,
+        ambient_c=0,
+        capacity_kwh_per_c=1,
+        loss_w_per_c=40,
+        buffer=BufferWork(32, 32, 55, 1, 15, 0, 6000, 2000, 3, 3),
+        state_at=START,
+        initially_heating=True,
+        continuation_mode=BufferMode.CHARGE,
+        continuation_until=START + timedelta(minutes=3),
+    )
+    inputs = problem(room, prices=(0.02, 0.8, 0.8))
+    continued = solve(inputs)
+    assert continued.flows[0].thermal[0].buffer.mode == BufferMode.CHARGE
+    held = replace(inputs, thermal_work=(replace(room, continuation_mode=BufferMode.USE),))
+    opening = solve(held).flows[0].thermal[0]
+    assert opening.ac_kwh == 0
+    assert opening.buffer.mode in (BufferMode.USE, BufferMode.DIRECT)
+    with pytest.raises(ValueError, match="Thermal continuation mode"):
+        validate_thermal(held, continued, 1e-5)
+
+
 def test_buffer_rejects_forged_inactive_heat():
     """Only later intervals can evolve the measured buffer state."""
     ready = START + timedelta(minutes=15)

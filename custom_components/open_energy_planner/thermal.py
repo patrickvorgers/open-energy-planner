@@ -6,7 +6,8 @@ from homeassistant.util import dt as dt_util
 
 from .protocol import timestamp
 from .thermal_entities import register_entities
-from .thermal_observations import capture, read_climate, reading
+from .thermal_observations import capture as capture_measurements
+from .thermal_observations import read_climate, reading
 from .thermal_projection import (
     BUFFER_SAMPLE_MAX_AGE_SECONDS,
     SPACE_TARGET_TOLERANCE_C,
@@ -17,12 +18,37 @@ __all__ = [
     "buffer_command",
     "capture",
     "command",
-    "next_buffer_boundary",
+    "next_thermal_boundary",
     "reading",
     "receive",
     "register_entities",
     "room_command",
 ]
+
+
+def capture(coordinator, projection, now):
+    """Report a still-authorized heat request with its current thermostat measurement."""
+    body = capture_measurements(coordinator, projection, now)
+    plan = getattr(getattr(coordinator, "schedule", None), "document", None)
+    if not plan or not plan.get("plan_id"):
+        return body
+    for observed in body.get("climate", []):
+        mode = _active_room_mode(coordinator, observed["id"], now)
+        if mode and _thermostat_evidence_fresh(observed, now):
+            observed.update(active_mode=mode, active_plan_id=plan["plan_id"])
+    return body
+
+
+def _active_room_mode(coordinator, identity, now):
+    """Distinguish accepted heat from an idle or unavailable virtual command."""
+    binding = _thermal_binding(coordinator, identity)
+    if not binding:
+        return None
+    if "buffer" in binding:
+        request = buffer_command(coordinator, identity, now)
+        return request[0] if request and (request[1] > 0 or request[2] > 0) else None
+    room = room_command(coordinator, identity, now)
+    return "direct_heating" if room and room[0] else None
 
 
 def command(coordinator, device_id):
@@ -68,7 +94,7 @@ def _boiler_heating_permission(coordinator, device_id):
     return power > 0 if power is not None else None
 
 
-def room_command(coordinator, identity):
+def room_command(coordinator, identity, now=None):
     """Resolve a confirmed room request only while the original HA thermostat target is current."""
     try:
         document = coordinator.thermal
@@ -78,7 +104,7 @@ def room_command(coordinator, identity):
         frozen = _frozen_room_binding(coordinator, document, binding)
         if frozen is None:
             return None
-        return _admitted_room_request(coordinator, binding, frozen, dt_util.utcnow())
+        return _admitted_room_request(coordinator, binding, frozen, now or dt_util.utcnow())
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
 
@@ -92,10 +118,13 @@ def buffer_command(coordinator, identity, now=None):
             return None
         reading = read_climate(coordinator.hass, binding, now)
         limit = frozen["target_c"] + frozen["maximum_preheat_c"]
-        if not _room_reading_allows_request(reading, frozen["target_c"], limit):
+        if not _current_room_permission(reading, frozen, limit, now):
             return None
         target = _planned_thermal_target(coordinator, identity, now)
         mode = target.buffer_mode
+        active = target.power_w or target.buffer_delivery_w
+        if active and _before_new_start(frozen, now) and mode != frozen["continuation_mode"]:
+            return None
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
         boundary = _buffer_permission_boundary(coordinator, now, mode, buffer)
@@ -128,17 +157,33 @@ def _buffer_permission_boundary(coordinator, now, mode, buffer):
     return min(boundary, expires) if boundary else expires
 
 
-def next_buffer_boundary(coordinator, now):
-    """Refresh active water-dependent permissions as soon as their source report expires."""
-    commands = (
-        buffer_command(coordinator, binding["id"], now)
-        for binding in coordinator.thermal.get("climate_bindings", [])
-        if "buffer" in binding
-    )
-    return min(
-        (request[-1] for request in commands if request and request[0] != "direct_heating"),
-        default=None,
-    )
+def next_thermal_boundary(coordinator, now):
+    """Refresh thermal permission when a required water or thermostat report expires."""
+    expiries = []
+    for binding in coordinator.thermal.get("climate_bindings", []):
+        if "buffer" in binding:
+            request = buffer_command(coordinator, binding["id"], now)
+            if request and request[0] != "direct_heating":
+                expiries.append(request[-1])
+        expiry = _continuation_expiry(coordinator, binding, now)
+        if expiry is not None:
+            expiries.append(expiry)
+    return min(expiries, default=None)
+
+
+def _continuation_expiry(coordinator, binding, now):
+    """Schedule an early request's thermostat expiry even without a new HA state event."""
+    try:
+        frozen = _frozen_room_binding(coordinator, coordinator.thermal, binding)
+        if frozen is None or not _before_new_start(frozen, now):
+            return None
+        reading = read_climate(coordinator.hass, binding, now)
+        if reading and _thermostat_evidence_fresh(reading, now):
+            return timestamp(reading["observed_at"]) + timedelta(
+                seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS
+            )
+    except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
+        return None
 
 
 def _buffer_mode_allowed(mode, buffer, reading, target_c):
@@ -159,7 +204,7 @@ def _admitted_room_request(coordinator, binding, frozen, now):
         return None
     reading = read_climate(coordinator.hass, binding, now)
     limit = frozen["target_c"] + frozen["maximum_preheat_c"]
-    if not _room_reading_allows_request(reading, frozen["target_c"], limit):
+    if not _current_room_permission(reading, frozen, limit, now):
         return None
     power = _requested_thermal_power(
         coordinator.schedule.project(now), binding["id"], frozen["heater_w"]
@@ -237,6 +282,25 @@ def _requested_thermal_power(projection, identity, heater_w):
             power = target.power_w
             return power if type(power) in (int, float) and power in (0, heater_w) else None
     return None
+
+
+def _before_new_start(frozen, now):
+    """Identify a replacement's opening permission before an ordinary new start."""
+    until = frozen.get("continuation_until")
+    return until is not None and now < timestamp(until)
+
+
+def _current_room_permission(reading, frozen, limit, now):
+    """Recheck the unchanged setpoint and fresh climate evidence during continuation."""
+    if not _room_reading_allows_request(reading, frozen["target_c"], limit):
+        return False
+    return not _before_new_start(frozen, now) or _thermostat_evidence_fresh(reading, now)
+
+
+def _thermostat_evidence_fresh(reading, now):
+    """Preserve the thermostat's original timestamp across successive captures."""
+    age = (now - timestamp(reading["observed_at"])).total_seconds()
+    return 0 <= age < BUFFER_SAMPLE_MAX_AGE_SECONDS
 
 
 def _room_reading_allows_request(reading, original_target, limit):

@@ -160,6 +160,10 @@ class _SnapshotRecordMixin:
         record = asdict(self)
         record.pop("future_expiry_source")
         _omit_unassigned_phase_evidence(record["problem"])
+        for work in record["problem"].get("thermal_work", ()):
+            if work["continuation_until"] is None:
+                work.pop("continuation_mode")
+                work.pop("continuation_until")
         if self.problem.monthly_peak is None:
             record["problem"].pop("monthly_peak")
         for field, absent in (
