@@ -27,6 +27,7 @@ from open_energy_planner.appliances.ev.notifications import (
 )
 from open_energy_planner.appliances.ev.observations import (
     CLOCK_SKEW_SECONDS,
+    POWER_REPORT_MAX_AGE_SECONDS,
     REPORT_MAX_AGE_SECONDS,
     observation_configuration_version,
     validate_observation_report,
@@ -60,6 +61,7 @@ REQUEST_VERSION_PREFIX = "ev-request-version-"
 HA_HANDOVER_SECONDS = 5
 EV_DISPATCH_LEAD_SECONDS = DEFAULT_WORKER_TIMEOUT_SECONDS + HA_HANDOVER_SECONDS
 EV_POWER_DEVIATION_W = 500
+MIN_VARIABLE_CONTINUATION_POWER_W = 500
 EV_POWER_DEVIATION_SECONDS = 60
 
 
@@ -79,18 +81,29 @@ class _DispatchTiming:
     now: datetime
     earliest_dispatch: datetime
 
-    def available_from(
-        self, control: str, observed_power: float | None, maximum: float
-    ) -> datetime:
-        """Reserve the lead only when full-power on/off charging is not already observed."""
-        if (
-            control == "on_off"
-            and observed_power is not None
-            and observed_power > 0
-            and abs(observed_power - maximum) < EV_POWER_DEVIATION_W
-        ):
+    def available_from(self, control, actual, limits):
+        """Apply the new-start lead unless current metering proves the session is charging."""
+        power = actual.get("power_w")
+        if power is None or power <= 0:
+            return self.earliest_dispatch
+        _, maximum = limits
+        if control == "on_off" and abs(power - maximum) < EV_POWER_DEVIATION_W:
+            return self.now
+        if control == "variable" and self._variable_charging(actual, limits):
             return self.now
         return self.earliest_dispatch
+
+    def _variable_charging(self, actual, limits):
+        """Check the meter report at planning time, independently of the next setpoint."""
+        reported = actual.get("power_reported_at")
+        minimum, maximum = limits
+        return bool(
+            reported
+            and -CLOCK_SKEW_SECONDS
+            <= (self.now - instant(reported)).total_seconds()
+            < POWER_REPORT_MAX_AGE_SECONDS
+            and max(minimum, MIN_VARIABLE_CONTINUATION_POWER_W) <= actual["power_w"] <= maximum
+        )
 
 
 class EVService:
@@ -476,7 +489,7 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
-        dispatch = timing.available_from(point["control"], actual.get("power_w"), maximum)
+        dispatch = timing.available_from(point["control"], actual, (minimum, maximum))
         ready = min(
             max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
@@ -629,15 +642,11 @@ class EVService:
 
     @staticmethod
     def _continuation_evidence(work, now, dispatch_lead):
-        """Freeze the new-start boundary when an observed on/off session admitted earlier work."""
+        """Freeze the ordinary new-start boundary for a session admitted to continue early."""
         start = min(
             now + timedelta(seconds=dispatch_lead), work.deadline - timedelta(microseconds=1)
         )
-        return (
-            {"continuation_until": start}
-            if work.control == "on_off" and work.ready_at < start
-            else {}
-        )
+        return {"continuation_until": start} if work.ready_at < start else {}
 
     def _work_evidence(self, works, now, dispatch_lead):
         """Archive source and measurement evidence that supported the submitted work."""

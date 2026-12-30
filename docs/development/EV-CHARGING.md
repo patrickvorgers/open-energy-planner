@@ -453,20 +453,30 @@ inferred future arrival. Original component forecasts and actual meter histories
 remain immutable evidence. The existing separation proof is still required.
 
 A new charging start leaves time for calculation, worker overhead and Home
-Assistant handover. On an identified, connected on/off charge point, a fresh
-measurement near its configured charging power lets the new plan include the
-running charge from the opening interval. The saved ready time, departure,
-target and physical limits still apply. The planner can stop the charge when
-the new plan requires it. Its optional `ev_context.work[].continuation_until`
-freezes the earliest ordinary new-start instant for that on/off session. Before
-that instant Home Assistant requires recent positive metered power less than
-500 W away from the commanded fixed power. The integration refreshes the grant
-when its power evidence reaches 300 seconds of age, even without a new meter
-state. A missing, stale or mismatched reading withdraws
-that plan's early grant and a later matching reading cannot re-arm it. At the
-boundary the integration reprojects the same still-valid plan under ordinary
-session, connection, SoC, and equipment guards. A zero target always permits a
-planned stop; grid and reserve constraints retain their priority.
+Assistant handover. A replacement plan may continue an identified, connected
+session in its opening interval. For an on/off point, recent power must be
+positive and less than 500 W from the fixed charging power. For a variable point,
+the report must belong to the current connection and show measured power between
+the effective charging limits, with at least 500 W to exclude standby draw.
+Home Assistant sends the optional `power_reported_at` on qualifying variable
+power reports. The planner checks that report is less than 300 seconds old at
+planning time. Reports without that timestamp still support ordinary new starts.
+
+The optional `ev_context.work[].continuation_until` records the normal new-start
+boundary. Before that boundary the integration rechecks the point, car, session
+and current metered power. A variable point may receive a new valid setpoint
+while still drawing its earlier power. The current measurement proves the
+session is running and need not equal the new request. The integration
+refreshes when the evidence reaches 300 seconds of age. Missing, stale or
+mismatched evidence withdraws that plan's early grant, and later evidence
+cannot re-arm the same plan before the boundary. The original ready time,
+departure, SoC target, phase, grid and equipment limits still apply. A
+replacement can ask for zero if stopping is necessary.
+
+This rule governs the first interval of a replacement plan. Plan expiry
+governs how long an accepted plan can execute. Optional switching costs concern
+the optimizer's preference among schedules and do not establish that a
+physical session is still charging.
 
 
 Once the charging forecasts are separated, OEP prepares the conservative

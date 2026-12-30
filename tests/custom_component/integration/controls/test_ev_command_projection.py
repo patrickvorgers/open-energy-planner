@@ -383,3 +383,128 @@ def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
                         coordinator.ev_cancel()
 
     asyncio.run(verify())
+
+
+def _variable_ev_plan(now, session, minimum, watts, *, continuation=True):
+    """Build the exact command and execution evidence for one replacement."""
+    from tests.ha_contract.support.commands import command_plan
+
+    plan = command_plan(now, powers=(0, 0), seconds=300)
+    work = {
+        "point_id": "point",
+        "vehicle_id": "car",
+        "session_id": session,
+        "minimum_w": minimum,
+        "maximum_w": 11000,
+        "control": "variable",
+        "ready_at": now.isoformat(),
+        "deadline": plan["valid_until"],
+    }
+    if continuation:
+        work["continuation_until"] = (now + timedelta(seconds=155)).isoformat()
+    plan["ev_context"] = {"revision": "current", "work": [work]}
+    for step in plan["steps"]:
+        step["devices"]["point"] = {
+            "kind": "ev",
+            "power_w": watts,
+            "vehicle_id": "car",
+            "session_id": session,
+        }
+    return plan
+
+
+def _variable_ev_fixture(hass, coordinator, now, departure):
+    """Connect one identified variable charge point to real HA meter entities."""
+    point = {
+        "id": "point",
+        "name": "Variable EV fixture",
+        "vehicle_id": "car",
+        "connected_entity": "binary_sensor.ev_variable_connected",
+        "soc_entity": "sensor.ev_variable_soc",
+        "power_entity": "sensor.ev_variable_meter",
+        "energy_entity": "sensor.ev_variable_energy",
+        "control": "variable",
+        "minimum_w": 1400,
+        "maximum_w": 11000,
+    }
+    vehicle = {
+        "id": "car",
+        "soc_entity": point["soc_entity"],
+        "maximum_w": 11000,
+        "charging_request": {
+            "status": "planned",
+            "ready_at": now.isoformat(),
+            "departure": departure.isoformat(),
+            "target_soc": 85,
+        },
+    }
+    coordinator.ev = {"points": [point], "vehicles": [vehicle], "revision": "current"}
+    coordinator.ev_sessions["point"] = {"session_id": "nonce", "connected": True}
+    hass.states.async_set(point["connected_entity"], "on")
+    hass.states.async_set(point["soc_entity"], "30", {"unit_of_measurement": "%"})
+    hass.states.async_set(point["energy_entity"], "10", {"unit_of_measurement": "kWh"})
+    hass.states.async_set(point["power_entity"], "7200", {"unit_of_measurement": "W"})
+    return point
+
+
+def _accept_ev_replacement(coordinator, now, watts, *, session="nonce", continuation=True):
+    """Accept an exact plan and publish its current native projection."""
+    candidate = _variable_ev_plan(now, session, 1400, watts, continuation=continuation)
+    coordinator.schedule.accept(candidate, now)
+    assert coordinator.schedule.document["plan_id"] == candidate["plan_id"]
+    coordinator.refresh(now)
+
+
+@pytest.mark.parametrize("dropout", ["meter_off", "stale", "disconnect", "different_session"])
+def test_variable_ev_entity_continues_across_replacements(monkeypatch, dropout):
+    """Three accepted plans can adjust a running charge without an intermediate off grant."""
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+
+    async def verify():
+        """Follow real native projected values and revoke an unproved early grant."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _, _):
+            coordinator = PlanCoordinator(hass, entry, None)
+            current = dt_util.utcnow()
+            point = _variable_ev_fixture(
+                hass, coordinator, current, current + timedelta(minutes=45)
+            )
+            clock = [dt_util.utcnow()]
+            monkeypatch.setattr(ev.dt_util, "utcnow", lambda: clock[0])
+            requested = EVSensor(coordinator, "points", point, "power")
+            charging = EVCharging(coordinator, "points", point, "charging")
+            meter = point["power_entity"]
+            evidence = ev.capture(
+                coordinator,
+                {"configuration_version": "current", "vehicles": [], "points": [point]},
+                clock[0],
+            )["points"][0]
+            assert evidence["power_w"] == 7200
+            assert evidence["power_reported_at"]
+            try:
+                for index, watts in enumerate((7200, 7200, 5000, 6500)):
+                    clock[0] += timedelta(seconds=5)
+                    _accept_ev_replacement(coordinator, clock[0], watts, continuation=bool(index))
+                    assert (requested.native_value, charging.is_on) == (watts, True)
+                clock[0] += timedelta(seconds=5)
+                _accept_ev_replacement(coordinator, clock[0], 0)
+                assert (requested.native_value, charging.is_on) == (0, False)
+                clock[0] += timedelta(seconds=5)
+                if dropout == "meter_off":
+                    hass.states.async_set(meter, "0", {"unit_of_measurement": "W"})
+                if dropout == "stale":
+                    measured = ev.power_reading(hass, point, clock[0])
+                    monkeypatch.setattr(
+                        ev,
+                        "power_reading",
+                        lambda *_: replace(measured, reported_at=clock[0] - timedelta(seconds=300)),
+                    )
+                if dropout == "disconnect":
+                    hass.states.async_set(point["connected_entity"], "off")
+                session = "different-nonce" if dropout == "different_session" else "nonce"
+                _accept_ev_replacement(coordinator, clock[0], 6500, session=session)
+                assert (requested.native_value, charging.is_on) == (0, False)
+            finally:
+                if coordinator.boundary_cancel:
+                    coordinator.boundary_cancel()
+
+    asyncio.run(verify())

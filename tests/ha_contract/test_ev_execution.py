@@ -281,9 +281,10 @@ def test_stationary_reference_keeps_identical_ev_service_and_does_not_claim_ev_s
     ) == pytest.approx(2 / 3)
 
 
-def test_native_execution_preserves_and_validates_continuation_boundary():
-    """A frozen ongoing on/off session carries its specific new-start boundary to HA."""
-    inputs = problem((work(),))
+@pytest.mark.parametrize("control", ["on_off", "variable"])
+def test_native_execution_preserves_and_validates_continuation_boundary(control):
+    """A frozen ongoing session carries its specific new-start boundary to HA."""
+    inputs = problem((work(control=control),))
     checked = solve(inputs)
     original = ev_snapshot(inputs, "ev-continuation")
     boundary = START + timedelta(seconds=155)
@@ -304,6 +305,6 @@ def test_native_execution_preserves_and_validates_continuation_boundary():
         with pytest.raises(ValueError, match="Invalid EV continuation window"):
             Plan.parse(packet, plan["config_revision"])
     row["continuation_until"] = boundary.isoformat()
-    row["control"] = "variable"
-    with pytest.raises(ValueError, match="Invalid EV continuation window"):
+    row["control"] = "read_only"
+    with pytest.raises(ValueError, match="Invalid EV execution power limits"):
         Plan.parse(packet, plan["config_revision"])
