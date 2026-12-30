@@ -49,7 +49,7 @@ function accessReloadNotices(field, hasNetworkDraft) {
     if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
     if (!field("token-result").hidden) notices.push(message("Copy the new read token before switching languages. It is shown only once."));
     if (!field("consent-return").hidden) notices.push(message("Return to your MCP client before switching languages to finish this connection request."));
-    if (["network-status", "solver-sharing-status"].some(name => field(name).hasAttribute("data-durability-uncertain"))) {
+    if (["network-status", "solver-sharing-status", "clients-status"].some(name => field(name).hasAttribute("data-durability-uncertain"))) {
         notices.push(message("A security setting is active, but OEP could not confirm that it will survive a restart."));
     }
     return notices;
@@ -67,15 +67,46 @@ function bindAccessLanguageGuard(field, hasNetworkDraft) {
         const notices = accessReloadNotices(field, hasNetworkDraft);
         if (!notices.length) return;
         event.preventDefault();
-        if (await confirmAction({title: message("Switch language and reload Access?"), message: notices.join(" "), confirmLabel: message("Switch language")})) {
+        if (await confirmAction({title: message("Switch language and reload AI access?"), message: notices.join(" "), confirmLabel: message("Switch language")})) {
             event.detail.navigate();
         }
     });
 }
 
 /** Keep all MCP credentials out of instructions intended for an AI assistant. */
+function bindAccessTabs(field) {
+    const tabs = ["connect", "manage", "manual"].map(name => field(name + "-tab"));
+    function select(tab) {
+        for (const candidate of tabs) {
+            const active = candidate === tab;
+            candidate.setAttribute("aria-selected", String(active));
+            candidate.tabIndex = active ? 0 : -1;
+            document.getElementById(candidate.getAttribute("aria-controls")).hidden = !active;
+        }
+    }
+
+    tabs.forEach((tab, index) => {
+        tab.onclick = () => select(tab);
+        tab.onkeydown = event => {
+            const targets = {
+                ArrowRight: tabs[(index + 1) % tabs.length],
+                ArrowLeft: tabs[(index + tabs.length - 1) % tabs.length],
+                Home: tabs[0],
+                End: tabs.at(-1),
+            };
+            const target = targets[event.key];
+            if (!target) return;
+            event.preventDefault();
+            select(target);
+            target.focus();
+        };
+    });
+}
+
+/** Bind the manual connection and the authenticated HTTPS workspace. */
 function bindMcpSettings() {
     const field = (name) => document.getElementById("mcp-" + name);
+    bindAccessTabs(field);
     const issue = field("issue"), revoke = field("revoke"), status = field("status");
     let busy = false;
     let mappedPort = null;
@@ -126,6 +157,7 @@ function bindMcpSettings() {
     localHost.oninput = manualEndpoint;
 
     function render(state) {
+        field("summary-manual").textContent = message(state.enabled ? "On" : "Off");
         issue.textContent = message(state.enabled ? "Replace token" : "Enable and create token");
         revoke.hidden = !state.enabled;
         status.textContent = message(state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.");

@@ -28,8 +28,7 @@
           "paused": "Gepauzeerd",
           "waiting_for_new_plan": "Wacht op nieuw plan",
           "not_ready": "Niet gereed",
-          "expired": "Verlopen",
-          "stale": "Verouderd"
+          "expired": "Verlopen"
         }
       },
       "grid_mode": {

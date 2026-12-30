@@ -607,11 +607,13 @@ def test_empty_solar_configuration_ignores_stale_forecast_without_weather_or_his
     "fault",
     [
         "expired",
+        "provider_expired",
         "future",
         "wrong_configuration",
         "unreadable_configuration",
         "missing_forecast",
         "wrong_location",
+        "wrong_location_and_expired_demand",
     ],
 )
 def test_installation_blocks_unusable_solar_cache_without_replacing_its_evidence(fault):
@@ -623,6 +625,8 @@ def test_installation_blocks_unusable_solar_cache_without_replacing_its_evidence
     )
     if fault == "expired":
         runtime.forecast = replace(forecast, issued_at=START - timedelta(minutes=30))
+    elif fault == "provider_expired":
+        runtime.forecast = replace(forecast, valid_until=START)
     elif fault == "future":
         runtime.forecast = replace(forecast, issued_at=START + timedelta(seconds=1))
     elif fault == "wrong_configuration":
@@ -635,13 +639,18 @@ def test_installation_blocks_unusable_solar_cache_without_replacing_its_evidence
         runtime.forecast = replace(forecast, location=SiteLocation(53, 6, "Europe/Amsterdam"))
     original = runtime.forecast
     source, configuration, report = forecast_basis(START, runtime)
+    if fault == "wrong_location_and_expired_demand":
+        source.demand.forecast = replace(
+            source.demand.forecast, issued_at=START - timedelta(minutes=31)
+        )
     with pytest.raises(
         InputsUnavailable,
         match="solar_configuration_required"
         if runtime.store.issue
         else "solar_forecast_unavailable",
-    ):
+    ) as failure:
         source.current(configuration, START, report=report)
+    assert failure.value.retains_commands is (fault in {"expired", "provider_expired"})
     assert runtime.forecast == original
 
 

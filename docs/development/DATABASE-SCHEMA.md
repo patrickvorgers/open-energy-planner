@@ -570,6 +570,15 @@ different content fails. Metadata avoids loading full plan JSON for history list
 | `strategy` | String(128) | Original optimization strategy, retained independently of the user's current setting. |
 | `solution_status` | String(128) | Solver outcome stored with the original plan. |
 
+
+In the full original plan record, `execution_cutoff` is an optional,
+timezone-aware ISO 8601 timestamp string. It is the exclusive cutoff for
+execution when commands after a calibration hold depend on measured
+completion. The field is absent if no such cutoff is needed. The stored
+`valid_until` limits how long the app may offer the plan for acceptance.
+Home Assistant's 30-minute execution window is measured from acceptance
+and ends sooner when it reaches `execution_cutoff`.
+
 ### `oep_archive_state`
 
 Mutable singleton runtime checkpoint. It is not an additional historical plan.

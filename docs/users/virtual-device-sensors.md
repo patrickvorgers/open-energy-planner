@@ -41,15 +41,16 @@ into physical actions and retains electrical limits and equipment protections.
 An EMS pause, expired plan or missing current interval withdraws ordinary grid,
 battery and solar commands. Boiler and EV permission have additional local checks,
 explained below. A temporary app connection failure does not by itself prove that
-a previously accepted plan has expired. The integration continues to enforce its
-validity and freshness boundaries. Restoring the connection does not prove execution.
+a previously accepted plan has expired. The integration continues to enforce the
+accepted execution deadline. Restoring the connection does not prove execution.
 
 ## Open Energy Planner: general EMS status
 
 **Status**
 
-`active`: a usable plan covers the current interval. `paused`: EMS intent is off. `waiting_for_new_plan`: resumed, but a plan generated after resuming is still needed. `not_ready`: no usable plan or no current interval. `expired`: the plan's validity ended. `stale`: its permitted age ended. **Use:** Show overall readiness and gate an automation. `active` alone is insufficient for an individual device. Check its own target or permission too.
+`active`: a usable plan covers the current interval. `paused`: EMS intent is off. `waiting_for_new_plan`: resumed, but a plan generated after resuming is still needed. `not_ready`: no usable plan or no current interval. `expired`: the plan's validity ended. **Use:** Show overall readiness and gate an automation. `active` alone is insufficient for an individual device. Check its own target or permission too.
 
+Planning still looks up to 48 hours ahead. Home Assistant executes up to 30 minutes of commands, measured from when it first accepts the plan. Fetching or acknowledging the same plan again does not extend that window. Recalculation and expired price or solar forecasts can change the next plan while the current commands remain available. An accepted replacement takes over immediately. If the execution window ends first, the command sensors become `unavailable`. Pause, a confirmed island transition, an installation configuration change or a required measurement failure can withdraw commands sooner.
 
 **Status** remains readable without a usable plan. Its attributes give context:
 
@@ -59,6 +60,8 @@ validity and freshness boundaries. Restoring the connection does not prove execu
 | `strategy` | The retained plan's strategy. Use it to interpret the plan, not as a physical command. |
 | `connection_issue` | Current connection problem, if any. Use for connection troubleshooting. |
 | `connection_type` | `supervisor` or `standalone`. Describes the connection route. |
+| `execution_valid_until` | When Home Assistant can no longer execute the accepted plan. |
+| `execution_reason` | Why the integration is no longer executing commands, when known. |
 | `planning` | App planning-status information. Inspect why a new plan is pending or blocked. |
 | `observations` | Integration observation information. Inspect input reporting alongside planning status. |
 

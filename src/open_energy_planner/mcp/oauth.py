@@ -237,6 +237,7 @@ class OAuthAccess:
                 _record_consent(clients, grant, now)
         rows = [
             {
+                "client_id": client_id,
                 "name": state["clients"].get(client_id, {}).get("client_name", "MCP client"),
                 "authorized_at": authorized_at,
             }
@@ -254,6 +255,26 @@ class OAuthAccess:
             self._clear_transient()
             raise
         self._clear_transient()
+
+    def revoke_client(self, client_id):
+        """Remove this registration's grants, codes and pending requests, keeping the registration."""
+        state = self._read()
+        state["grants"] = {
+            key: grant for key, grant in state["grants"].items() if grant["client_id"] != client_id
+        }
+        try:
+            self._save(state, invalidate=True)
+        except BootstrapDurabilityError:
+            self._clear_client_requests(client_id)
+            raise
+        self._clear_client_requests(client_id)
+
+    def _clear_client_requests(self, client_id):
+        """Prevent outstanding requests and codes from restoring disconnected access."""
+        for requests in (self.pending, self.codes):
+            for handle, request in list(requests.items()):
+                if request["client_id"] == client_id:
+                    del requests[handle]
 
     def solver_sharing(self):
         """Older or unset stores leave exact solver sharing disabled."""

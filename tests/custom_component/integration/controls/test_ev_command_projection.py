@@ -116,7 +116,7 @@ def test_ev_native_power_and_permission_share_current_session_and_request_guard(
 def test_ev_soc_event_only_withdraws_its_previously_granted_command():
     """Keep a previously stopped point stopped when a different vehicle reaches its target."""
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
-    from tests.ha_contract.support.commands import command_plan
+    from tests.ha_contract.support.commands import accept_fixture, command_plan
 
     async def scenario():
         """Let both cars reach target independently and keep their original plan and sessions."""
@@ -178,7 +178,7 @@ def test_ev_soc_event_only_withdraws_its_previously_granted_command():
                 }
             for step in plan["steps"]:
                 step["devices"].update(targets)
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             installed_plan = coordinator.schedule.plan
             ev.watch_inputs(coordinator)
@@ -218,7 +218,7 @@ def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
 ):
     """An on/off grant below the normal start time cannot restart after a confirmed dropout."""
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
-    from tests.ha_contract.support.commands import command_plan
+    from tests.ha_contract.support.commands import accept_fixture, command_plan
 
     async def verify():
         """Use a real accepted native plan, HA state notifications and both virtual outputs."""
@@ -302,7 +302,7 @@ def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
                     ev.capture(coordinator, capture_context, real_now())["points"][0]["power_w"]
                     == 10900
                 )
-                coordinator.schedule.accept(plan, now)
+                accept_fixture(coordinator.schedule, plan, now)
                 assert ev.power_reading(hass, point, real_now()) is not None
                 coordinator.refresh(now)
                 ev.watch_inputs(coordinator)
@@ -389,7 +389,8 @@ def _variable_ev_plan(now, session, minimum, watts, *, continuation=True):
     """Build the exact command and execution evidence for one replacement."""
     from tests.ha_contract.support.commands import command_plan
 
-    plan = command_plan(now, powers=(0, 0), seconds=300)
+    plan = command_plan(now, powers=(0, 0), seconds=900)
+    plan["bounded_execution"] = True
     work = {
         "point_id": "point",
         "vehicle_id": "car",
@@ -449,8 +450,10 @@ def _variable_ev_fixture(hass, coordinator, now, departure):
 
 def _accept_ev_replacement(coordinator, now, watts, *, session="nonce", continuation=True):
     """Accept an exact plan and publish its current native projection."""
+    from tests.ha_contract.support.commands import accept_offer
+
     candidate = _variable_ev_plan(now, session, 1400, watts, continuation=continuation)
-    coordinator.schedule.accept(candidate, now)
+    assert accept_offer(coordinator.schedule, candidate, now)
     assert coordinator.schedule.document["plan_id"] == candidate["plan_id"]
     coordinator.refresh(now)
 

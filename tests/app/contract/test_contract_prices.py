@@ -590,8 +590,9 @@ def test_missing_or_unusable_components_block_planning_without_defaults(tmp_path
     else:
         prices = source.prices()
         prices.series = (replace(price_series(kind=PriceKind.FORECAST), expires_at=NOW),)
-    with pytest.raises(InputsUnavailable, match=reason):
+    with pytest.raises(InputsUnavailable, match=reason) as failure:
         source.current(configuration(), NOW)
+    assert failure.value.retains_commands is (fault == "expired")
 
 
 @pytest.mark.parametrize(

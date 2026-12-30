@@ -404,7 +404,7 @@ async def _publish_valid_ere_and_reject_invalid_converter(repository, snapshot, 
 async def _acknowledge_ere_plan(repository, document):
     """Record the validated ERE plan receipt without rereading its independently checked inputs."""
     configuration = SimpleNamespace(revision=document["config_revision"])
-    live = SimpleNamespace(configuration=configuration)
+    live = SimpleNamespace(configuration=configuration, command_offer_withheld=False)
     clock = SimpleNamespace(now=lambda _zone: START, fromisoformat=datetime.fromisoformat)
 
     app = web.Application()

@@ -343,15 +343,15 @@ lead-time bucket boundaries or control-grid splits therefore do not masquerade
 as new prices. Original segmented tariff evidence remains unchanged in each plan.
 Real rate, source-preference and contract changes still create a new revision.
 
-Published commands expire at the next UTC quarter boundary plus five minutes of
-recalculation grace, bounded by plan coverage (at most 20 minutes).
-Fresh input admission still uses each measurement's age limit. The snapshot
-separately retains real forecast/provider expiry, which also bounds commands.
-The first billing interval's end is a scheduling boundary, not provider expiry. The old coupling
-between a captured measurement's deadline and command lifetime would make
-quarter-hour planning leave unavailable gaps. Missing required current inputs
-still revoke commands promptly. HA automations/equipment retain physical safety.
-An expired plan is never extended merely to avoid an unavailable state.
+The planning offer expires at the next UTC quarter boundary plus five minutes
+of recalculation grace, or at an earlier forecast/provider deadline. The
+snapshot and publication checks still require current measurements and future
+inputs. The offer deadline does not shorten a window Home Assistant already
+accepted. The integration uses a fixed 30-minute execution window, changes
+commands at each transferred block boundary and replaces the window only after
+accepting a new validated plan. A confirmed loss of physical command authority
+still revokes commands promptly. Home Assistant automations and equipment
+retain their physical safety checks.
 
 Vendored asset: `web/public/chart.umd.min.js`, upstream npm `chart.js@4.5.1`
 (`dist/chart.umd.min.js`), SHA-256

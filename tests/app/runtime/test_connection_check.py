@@ -38,6 +38,7 @@ def connection():
             if value is not None
         )
         live = SimpleNamespace(
+            command_offer_withheld=False,
             configuration=SourceConfiguration("revision", bindings),
             report=ObservationReport(
                 "sample", "prior" if old_revision else "revision", observed, readings, ()

@@ -22,7 +22,7 @@ from open_energy_planner.installation.model import Installation
 from open_energy_planner.installation.storage import sources
 from script.provisioning.automations import simulator_automation
 from tests.custom_component.support.chain import running_chain
-from tests.ha_contract.support.commands import command_plan
+from tests.ha_contract.support.commands import accept_offer, command_plan
 
 
 @pytest.mark.parametrize("device_state", ["removed", "present", "late"])
@@ -320,10 +320,11 @@ def _configure_island_sensor(hass, coordinator, now, sensor):
     installation = Installation("sensor.grid", 5000, 3000, island_mode_entity=sensor)
     coordinator._configure_measurements(configuration_document(sources(installation)))
     assert coordinator.observation_bridge.observe_grid_mode(sensor, now)
-    plan = command_plan(now, powers=(0,), seconds=120)
+    plan = command_plan(now, powers=(0,), seconds=1800)
+    plan["bounded_execution"] = True
     plan["grid_mode_boundary"] = now.isoformat()
     plan["config_revision"] = coordinator.schedule.config_revision
-    assert coordinator.schedule.accept(plan, now)
+    assert accept_offer(coordinator.schedule, plan, now)
     return plan["plan_id"]
 
 
@@ -373,6 +374,7 @@ def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lea
                 """Revoke local authority from an actual HA binary sensor transition."""
                 hass.states.async_set(sensor, "on")
                 coordinator._capture_required_sources()
+                assert coordinator.schedule.plan is None
 
             async def request(method, path, body=None):
                 """Record exact claim and feedback RPCs without affecting other requests."""
@@ -388,7 +390,7 @@ def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lea
                 if transition == "during_legacy":
                     coordinator.revoke_observation_authority()
                 elif transition == "during_expired":
-                    # The 60-second lease expires while the 120-second plan is still current.
+                    # The 60-second lease expires while the 30-minute plan is still current.
                     monkeypatch.setattr(dt_util, "utcnow", lambda: now + timedelta(seconds=61))
                 elif transition.startswith("during_cancelled"):
                     raise asyncio.CancelledError

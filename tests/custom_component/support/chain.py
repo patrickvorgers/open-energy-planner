@@ -295,6 +295,19 @@ def find(hass, suffix):
     return matches[0]
 
 
+async def replan_isolated(client, **inputs):
+    """Wait for a new offer from the app owned by this test's running_chain."""
+    status = await client.plan_status()
+    previous = status["plan_id"]
+    await client.request("POST", "/v1/replan", inputs)
+    async with asyncio.timeout(5):
+        while True:
+            status = await client.plan_status()
+            if status["plan_id"] and status["plan_id"] != previous:
+                return
+            await asyncio.sleep(0.01)
+
+
 async def remote_replan(url, **inputs):
     """Ask the separately running glibc app for a new, independently checked result."""
     async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:

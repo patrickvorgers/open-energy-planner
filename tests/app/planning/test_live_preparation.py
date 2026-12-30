@@ -277,7 +277,7 @@ def test_scheduled_round_rechecks_fresh_inputs_after_a_short_interval(estimate_s
 
 
 def test_prepared_forecasts_expire_before_submission_while_measurements_remain_fresh():
-    """Reaching the captured forecast deadline revokes plan authority even if HA input is current."""
+    """An expired forecast withdraws the offer without revoking accepted physical authority."""
     config = configuration()
     clock = [NOW]
     valid_until = NOW + timedelta(seconds=1)
@@ -313,7 +313,6 @@ def test_prepared_forecasts_expire_before_submission_while_measurements_remain_f
     assert notice.expired_at == valid_until
     assert events.mock_calls == [
         call.invalidate("forecast_or_prices_invalid", block_text=notice),
-        call.invalidate_plan(),
         call.command_authority_changed(),
     ]
 

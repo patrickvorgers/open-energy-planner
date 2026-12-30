@@ -229,6 +229,7 @@ class LiveInputs:
         self.island_start_entities = lambda: ()
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
+        self.command_offer_withheld = False
 
     @property
     def prioritizing_first_plan(self):
@@ -240,8 +241,8 @@ class LiveInputs:
         """Share the planning-owned admission gate with live domain workers."""
         return self.planner.background_work
 
-    def invalidate(self, reason, *, block_text=None):
-        """Revoke the current planning generation and persisted publication with a readiness reason."""
+    def invalidate(self, reason, *, block_text=None, retains_commands=False):
+        """Invalidate planning inputs and revoke execution only when its authority was lost."""
         self.current_snapshot = None
         self._measurement_recovery.clear()
         if reason in MEASUREMENT_BLOCKERS:
@@ -249,7 +250,9 @@ class LiveInputs:
         if self.last_submission is not None:
             self.replan_requested = True
         self.planner.invalidate(reason, block_text=block_text)
-        self.repository.invalidate_plan()
+        self.command_offer_withheld = retains_commands
+        if not retains_commands:
+            self.repository.invalidate_plan()
         self.command_authority_changed()
 
     def configure(self, configuration):
@@ -509,7 +512,11 @@ class LiveInputs:
     def _install(self, prepared, *, force, boundary=None):
         """Recheck freshness and install completed preparation on the coordinator's thread."""
         if isinstance(prepared, InputsUnavailable):
-            self.invalidate(str(prepared), block_text=prepared.block_text)
+            self.invalidate(
+                str(prepared),
+                block_text=prepared.block_text,
+                retains_commands=prepared.retains_commands,
+            )
             return
         observation = _PreparedObservation(*prepared)
         force = force or self.installation_saved_at is not None
@@ -582,7 +589,9 @@ class LiveInputs:
             )
             basis.require_fresh(current)
         except InputsUnavailable as error:
-            self.invalidate(str(error), block_text=error.block_text)
+            self.invalidate(
+                str(error), block_text=error.block_text, retains_commands=error.retains_commands
+            )
             return None
         return current
 

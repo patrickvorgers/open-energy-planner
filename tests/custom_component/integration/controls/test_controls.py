@@ -31,10 +31,11 @@ from tests.custom_component.support.chain import (
     TOKEN,
     configure_energy,
     find,
+    replan_isolated,
     running_chain,
     states,
 )
-from tests.ha_contract.support.commands import command_plan
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 
 @dataclass(frozen=True)
@@ -381,7 +382,7 @@ async def _start_fixture_ev_plan(native):
     hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
     permission, power = await _install_ev_automation(native)
     plan, now, nonce = _ev_and_battery_plan(coordinator)
-    coordinator.schedule.accept(plan, now)
+    accept_fixture(coordinator.schedule, plan, now)
     coordinator.refresh(now)
     await hass.async_block_till_done()
     assert hass.states.get(permission).state == "on"
@@ -640,7 +641,7 @@ async def _resume_fixture_ev(native, active, device_id):
     plan["ev_context"]["revision"] = coordinator.ev["revision"]
     plan["plan_id"] = str(uuid4())
     plan["generated_at"] = dt_util.utcnow().isoformat()
-    coordinator.schedule.accept(plan, dt_util.utcnow())
+    accept_fixture(coordinator.schedule, plan, dt_util.utcnow())
     coordinator.refresh()
     await hass.async_block_till_done()
     assert hass.states.get(permission).state == "on"
@@ -1238,7 +1239,7 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
                     "store_a": {"kind": "battery", "power_w": -500},
                     "roof_a": {"kind": "solar", "enabled": step_index == 1},
                 }
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             entities = _assert_capability_entities(hass, entry)
@@ -1261,7 +1262,7 @@ def test_solar_permission_returns_when_capability_is_restored_during_removal(mon
             plan = command_plan(now, powers=(0, 0))
             for step in plan["steps"]:
                 step["devices"] = {"roof_a": {"kind": "solar", "enabled": True}}
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             solar_permission_id = er.async_get(hass).async_get_entity_id(
@@ -1320,7 +1321,7 @@ def test_unknown_and_zero_are_distinct_in_real_ha_states():
         async with running_chain() as (hass, entry, _url, _root):
             coordinator_item = entry.runtime_data
             now = dt_util.utcnow()
-            coordinator_item.schedule.accept(command_plan(now, powers=(None, 0)), now)
+            accept_fixture(coordinator_item.schedule, command_plan(now, powers=(None, 0)), now)
             coordinator_item.refresh(now)
             assert find(hass, "battery_power_target").state == "unknown"
             assert find(hass, "battery_power_target").attributes["applicable"] is False
@@ -1347,7 +1348,6 @@ def test_english_state_labels_load_through_ha_without_changing_raw_states():
             "waiting_for_new_plan": "Waiting for new plan",
             "not_ready": "Not ready",
             "expired": "Expired",
-            "stale": "Stale",
         },
         "grid_mode": {
             "zero_grid": "Zero grid",
@@ -1627,7 +1627,7 @@ def test_active_plan_time_tracks_accepted_execution_not_sync_or_rejected_candida
 
             now = dt_util.utcnow()
             replacement = command_plan(now, powers=(-1000, 0), seconds=60)
-            assert coordinator_item.schedule.accept(replacement, now)
+            assert accept_fixture(coordinator_item.schedule, replacement, now)
             coordinator_item.refresh(now)
             await hass.async_block_till_done()
             updated = hass.states.get(entity_id)
@@ -1636,7 +1636,9 @@ def test_active_plan_time_tracks_accepted_execution_not_sync_or_rejected_candida
             assert updated.attributes["plan_id"] != sensor.attributes["plan_id"]
 
             with pytest.raises(ValueError, match="Future generation"):
-                coordinator_item.schedule.accept(command_plan(now + timedelta(seconds=1)), now)
+                accept_fixture(
+                    coordinator_item.schedule, command_plan(now + timedelta(seconds=1)), now
+                )
             coordinator_item.refresh(now + timedelta(seconds=61))
             await hass.async_block_till_done()
             assert hass.states.get(entity_id).state == updated.state
@@ -1780,7 +1782,9 @@ def test_actual_boundary_timer_expires_without_app_polling():
         async with running_chain() as (hass, entry, _url, _root):
             coordinator_item = entry.runtime_data
             now = dt_util.utcnow()
-            coordinator_item.schedule.accept(command_plan(now, powers=(-50, 0), seconds=0.05), now)
+            accept_fixture(
+                coordinator_item.schedule, command_plan(now, powers=(-50, 0), seconds=0.05), now
+            )
             coordinator_item.refresh(now)
             await asyncio.sleep(0.2)
             assert find(hass, "battery_power_target").state == "unavailable"
@@ -1828,16 +1832,25 @@ def test_manual_pause_survives_entry_reload_and_same_entities_are_reused():
     asyncio.run(scenario())
 
 
-def test_ordinary_reload_revalidates_plan_over_http():
-    """Reload an enabled entry. Re-fetch and validate the same still-valid plan before exposing commands."""
+def test_ordinary_reload_requires_fresh_plan_over_http():
+    """Reloading must not start a second execution window from the saved receipt."""
 
     async def scenario():
-        """Reload an enabled config entry and require real HTTP revalidation before targets reappear."""
+        """Receive a newly published plan through the actual app and HA transport."""
         async with running_chain() as (hass, entry, _url, _root):
             old = entry.runtime_data.schedule.plan.plan_id
             assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()
-            assert entry.runtime_data.schedule.plan.plan_id == old
+            coordinator = entry.runtime_data
+            assert (await coordinator.client.plan_status())["acknowledged_plan"] == old
+            assert coordinator.schedule.plan is None
+            assert find(hass, "battery_power_target").state == "unavailable"
+            status = find(hass, "open_energy_planner_status")
+            assert status.attributes["execution_reason"] == "not_ready"
+            await replan_isolated(coordinator.client, initial_kwh=0.5)
+            await coordinator.sync_plan()
+            await hass.async_block_till_done()
+            assert coordinator.schedule.plan.plan_id != old
             assert find(hass, "battery_power_target").state == "-1000"
 
     asyncio.run(scenario())
@@ -1865,13 +1878,13 @@ def test_mode_transition_event_contains_coherent_command_and_real_states():
             hass.bus.async_listen(f"{DOMAIN}_command", capture)
             coordinator_item = entry.runtime_data
             now = dt_util.utcnow()
-            coordinator_item.schedule.accept(command_plan(now, powers=(None,)), now)
+            accept_fixture(coordinator_item.schedule, command_plan(now, powers=(None,)), now)
             coordinator_item.refresh(now)
             await hass.async_block_till_done()
             assert received[-1][1:] == ("unknown", "follow_grid_target", "0")
             assert received[-1][0]["devices"]["battery"]["power_w"] is None
             now = dt_util.utcnow()
-            coordinator_item.schedule.accept(command_plan(now, powers=(500,)), now)
+            accept_fixture(coordinator_item.schedule, command_plan(now, powers=(500,)), now)
             coordinator_item.refresh(now)
             await hass.async_block_till_done()
             assert received[-1][1:] == ("500", "fixed_power", "unknown")
@@ -1973,20 +1986,12 @@ def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
 
 
 def _assert_zero_grid_terminal_states(hass, coordinator, now, ids):
-    """Keep historic targets unavailable when stale, expired or manually paused."""
-    stale_at = now + timedelta(seconds=32)
-    coordinator.schedule.max_age_seconds = 32
-    coordinator.refresh(stale_at)
-    assert find(hass, "open_energy_planner_status").state == "stale"
-    assert find(hass, "grid_power_target").state == "unavailable"
-    assert hass.states.get(ids["zero_grid"]).state == "unavailable"
-    assert hass.states.get(ids["power"]).state == "unavailable"
-    assert hass.states.get(ids["mode"]).state == "unavailable"
-
+    """Keep historic targets unavailable after expiry or manual pause."""
+    pause_at = now + timedelta(seconds=32)
     coordinator.refresh(coordinator.schedule.plan.valid_until)
     assert find(hass, "open_energy_planner_status").state == "expired"
 
-    coordinator.schedule.pause(stale_at)
+    coordinator.schedule.pause(pause_at)
     coordinator.refresh(coordinator.schedule.plan.valid_until)
     assert find(hass, "open_energy_planner_status").state == "paused"
     assert hass.states.get(ids["power"]).state == "unavailable"
@@ -2016,7 +2021,7 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
                     },
                     "fixed": {"kind": "battery", "mode": "fixed_power", "power_w": 500},
                 }
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             registry = er.async_get(hass)

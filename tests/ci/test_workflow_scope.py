@@ -214,3 +214,66 @@ def test_unreadable_workflow_evidence_retains_full(workflow_trees, monkeypatch, 
 def test_ci_control_paths_do_not_imply_query_measurements(path):
     """CI controller and workflow ownership alone never requests database volume measurements."""
     assert not performance_queries_path(PurePosixPath(path))
+
+
+def test_codeql_scans_forks_with_the_pull_request_security_boundary():
+    """Scan ordinary fork revisions with pinned actions and no fork-controlled build commands."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/codeql.yaml").read_text(encoding="utf-8")
+    triggers, rest = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)
+    assert re.search(r"^  pull_request:\n    branches: \[main\]$", triggers, re.MULTILINE)
+    assert re.search(
+        r"^    types: \[opened, synchronize, reopened, edited\]$", triggers, re.MULTILINE
+    )
+    assert "pull_request_target:" not in triggers
+    assert rest.split("\n\n", 1)[0].splitlines() == ["  contents: read", "  security-events: write"]
+    assert re.findall(r"^      - uses: ([\w/-]+)@[0-9a-f]{40}(?: |$)", workflow, re.MULTILINE) == [
+        "actions/checkout",
+        "github/codeql-action/init",
+        "github/codeql-action/analyze",
+    ]
+    assert not re.search(r"^\s+(?:- )?run:", workflow, re.MULTILINE)
+    assert "persist-credentials: false" in workflow
+    assert "build-mode: none" in workflow
+    assert "language: [actions, javascript-typescript, python]" in workflow
+
+
+@pytest.mark.parametrize(
+    ("event", "same_repository", "upload_variable", "expected"),
+    [
+        ("pull_request", False, "", "always"),
+        ("pull_request", False, "false", "always"),
+        ("pull_request", True, "", "never"),
+        ("pull_request", True, "false", "never"),
+        ("pull_request", True, "true", "always"),
+        ("push", True, "", "never"),
+        ("push", True, "true", "always"),
+        ("workflow_dispatch", True, "", "never"),
+        ("workflow_dispatch", True, "true", "always"),
+    ],
+)
+def test_codeql_upload_outcomes(event, same_repository, upload_variable, expected):
+    """Evaluate the workflow input with and without the upstream staging variable."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/codeql.yaml").read_text(encoding="utf-8")
+    upload = re.search(r"^          upload: >-\n((?: {12}.+\n)+)", workflow, re.MULTILINE)
+    assert upload is not None
+    expression = " ".join(upload[1].split())
+    assert expression.startswith("${{") and expression.endswith("}}")
+    repository = "upstream/project"
+    head_repository = repository if same_repository else "contributor/project"
+    context = {
+        "github.event_name": event,
+        "github.repository": repository,
+        "github.event.pull_request.head.repo.full_name": (
+            head_repository if event == "pull_request" else ""
+        ),
+        "vars.OEP_CODEQL_UPLOAD": upload_variable,
+    }
+    # Evaluate only the comparison and short-circuit operators used by this workflow input.
+    condition = re.sub(
+        r"\b(?:github|vars)\.[\w.]+", lambda match: repr(context[match[0]]), expression[3:-2]
+    )
+    assert re.fullmatch(r"(?:'[-a-z_/]*'|==|!=|&&|\|\||[() ])+", condition)
+    condition = condition.replace("&&", "and").replace("||", "or").strip()
+    assert eval(condition, {"__builtins__": {}}) == expected

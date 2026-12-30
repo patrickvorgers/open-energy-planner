@@ -427,11 +427,11 @@ def test_energy_membership_rejects_independent_writes_and_projects_pending_devic
     live_instances = []
     original_invalidate = LiveInputs.invalidate
 
-    def track_invalidation(live, reason, *, block_text=None):
+    def track_invalidation(live, reason, *, block_text=None, retains_commands=False):
         """Record the pre-reconciliation mismatch so automatic repair cannot hide plan revocation."""
-        invalidations.append((reason, live.configuration_issue()))
+        invalidations.append((reason, live.configuration_issue(), retains_commands))
         live_instances.append(live)
-        original_invalidate(live, reason, block_text=block_text)
+        original_invalidate(live, reason, block_text=block_text, retains_commands=retains_commands)
 
     monkeypatch.setattr(LiveInputs, "invalidate", track_invalidation)
 
@@ -467,6 +467,7 @@ def test_energy_membership_rejects_independent_writes_and_projects_pending_devic
             assert invalidations[0] == (
                 "energy_configuration_changed",
                 "energy_configuration_changed",
+                False,
             )
             assert live.repository.state["plan"] is None
             assert live.current_snapshot is None

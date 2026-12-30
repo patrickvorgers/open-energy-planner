@@ -1,8 +1,10 @@
 """Explicit current-device execution documents for deterministic schedule and HA tests."""
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.build_info import RELEASE
 
 
@@ -35,3 +37,19 @@ def command_plan(now=None, powers=(-1000, None, 0), seconds=30):
             for index, power in enumerate(powers)
         ],
     }
+
+
+def accept_fixture(schedule, document, now):
+    """Seed short synthetic commands directly for projection and hardware-control tests."""
+    candidate = Plan.parse(document, schedule.config_revision)
+    if not schedule._check_candidate(candidate, document, now):
+        return False
+    schedule.plan, schedule.document = candidate, deepcopy(document)
+    schedule.revocation_reason = None
+    return True
+
+
+def accept_offer(schedule, document, now):
+    """Exercise the same validation and installation steps as a live HA offer."""
+    candidate = schedule.validate_candidate(document, now)
+    return schedule.install_candidate(candidate, document, now)

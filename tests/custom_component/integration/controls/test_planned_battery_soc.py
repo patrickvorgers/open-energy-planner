@@ -13,7 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.const import DOMAIN
 from tests.custom_component.support.chain import find, running_chain
-from tests.ha_contract.support.commands import command_plan
+from tests.ha_contract.support.commands import accept_fixture, command_plan
 
 
 def test_published_plan_exposes_its_battery_points():
@@ -57,7 +57,7 @@ def test_planned_soc_advances_independently_of_commands():
                 ],
                 "percent": {"battery": [40, 0, 20]},
             }
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             events = []
@@ -98,7 +98,7 @@ def test_expected_grid_power_advances_without_a_new_command():
                 ],
                 "watts": [300, -150, -5],
             }
-            coordinator.schedule.accept(plan, now)
+            accept_fixture(coordinator.schedule, plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             entity_id = find(hass, "grid_power_target").entity_id

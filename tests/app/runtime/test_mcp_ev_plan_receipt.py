@@ -147,9 +147,17 @@ async def _check_acknowledgement(client, url, tool, plan_id, commands):
     vehicle = await tool("get_device_status", kind="ev", device_id=CAR)
     assert point["vehicles"][0]["id"] == CAR and point["points"][0]["id"] == POINT
     assert point["timeline"] == vehicle["timeline"]
-    assert point["timeline"]["rows"] == [
+    expected_commands = [
         [step["start"], step["end"], step["devices"][POINT]["power_w"]] for step in commands
     ]
+    offer_start, offer_end = expected_commands[0][0], expected_commands[-1][1]
+    original_rows = point["timeline"]["rows"]
+    assert original_rows[-1][1] > offer_end
+    assert [
+        [max(start, offer_start), min(end, offer_end), power]
+        for start, end, power in original_rows
+        if start < offer_end and end > offer_start
+    ] == expected_commands
     assert point["points"][0]["schedule"]["target_soc"] == 51
 
     for _ in range(2):
