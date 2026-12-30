@@ -431,8 +431,8 @@ reliable identification automation. A previous session's assignment is insuffici
 
 For a charging session already in progress, a replacement plan can continue
 charging immediately, including at a different allowed power on a variable
-charge point. This requires recent measured charging power from the same
-connection. Starting a new session still leaves time for planning and delivery
-of the command.
+charge point. Continuation requires recent measured charging power. For a
+variable charge point, the reading must come from the current connection.
+Starting a new session still leaves time for planning and delivery of the command.
 Use the [EV execution contract](../development/EV-CHARGING.md) to translate the
 current request to physical charger actions. This model has no V2G discharge.

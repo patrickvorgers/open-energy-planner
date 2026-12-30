@@ -159,7 +159,7 @@ def watch_inputs(coordinator):
         sorted(
             (point["power_entity"], point["id"])
             for point in coordinator.ev.get("points", [])
-            if point.get("control") == "on_off" and point.get("power_entity")
+            if point.get("control") in ("on_off", "variable") and point.get("power_entity")
         )
     )
     sources = (connections, soc_sources, power_sources)

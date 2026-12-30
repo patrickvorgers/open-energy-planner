@@ -458,6 +458,26 @@ def _accept_ev_replacement(coordinator, now, watts, *, session="nonce", continua
     coordinator.refresh(now)
 
 
+async def _assert_variable_meter_dropout(coordinator, meter, requested, charging):
+    """Withdraw and latch the accepted early grant on a Home Assistant meter event."""
+    hass = coordinator.hass
+    ev.watch_inputs(coordinator)
+    try:
+        hass.states.async_set(meter, "0", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert "point" in coordinator.ev_continuation_blocks
+        target = next(item for item in coordinator.projection.command.devices if item.kind == "ev")
+        assert target.power_w is None
+        assert (requested.native_value, charging.is_on) == (0, False)
+        hass.states.async_set(meter, "7200", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert (requested.native_value, charging.is_on) == (0, False)
+    finally:
+        coordinator.ev_cancel()
+        coordinator.ev_cancel = None
+        coordinator.ev_watch = None
+
+
 @pytest.mark.parametrize("dropout", ["meter_off", "stale", "disconnect", "different_session"])
 def test_variable_ev_entity_continues_across_replacements(monkeypatch, dropout):
     """Three accepted plans can adjust a running charge without an intermediate off grant."""
@@ -488,6 +508,8 @@ def test_variable_ev_entity_continues_across_replacements(monkeypatch, dropout):
                     clock[0] += timedelta(seconds=5)
                     _accept_ev_replacement(coordinator, clock[0], watts, continuation=bool(index))
                     assert (requested.native_value, charging.is_on) == (watts, True)
+                if dropout == "meter_off":
+                    await _assert_variable_meter_dropout(coordinator, meter, requested, charging)
                 clock[0] += timedelta(seconds=5)
                 _accept_ev_replacement(coordinator, clock[0], 0)
                 assert (requested.native_value, charging.is_on) == (0, False)
