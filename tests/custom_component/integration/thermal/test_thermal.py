@@ -1377,41 +1377,46 @@ def test_room_request_continues_across_plan_replacement(tmp_path, buffered):
                 )
                 data.schedule.document = replacement
                 assert result() == expected
-                if buffered:
-                    frozen["continuation_mode"] = "charge_buffer"
-                    assert result() == (None, None)
-                    frozen["continuation_mode"] = mode
-                    _set_buffer_water(hass, 30, captured_at)
-                    assert result() == (None, None)
-                    _set_buffer_water(hass, 42, captured_at)
-                last_report = captured_at - timedelta(minutes=4)
-                hass.states.async_set(
-                    "climate.hall",
-                    "heat",
-                    {"current_temperature": 20.15, "temperature": 20},
-                    timestamp=last_report.timestamp(),
-                )
-                assert result() == expected
-                expiry = captured_at + timedelta(minutes=1)
-                assert next_thermal_boundary(data, captured_at) == expiry
-                with patch(
-                    "custom_components.open_energy_planner.thermal.dt_util.utcnow",
-                    return_value=expiry,
-                ):
-                    assert result() == (None, None)
-                hass.states.async_set(
-                    "climate.hall",
-                    "heat",
-                    {"current_temperature": 20.1, "temperature": 20.2},
-                    timestamp=captured_at.timestamp(),
-                )
-                assert result() == (None, None)
-                hass.states.async_set("climate.hall", "unavailable")
-                assert result() == (None, None)
+                _assert_continuation_withdrawal(hass, data, frozen, captured_at, result, expected)
         finally:
             await hass.async_stop()
 
     asyncio.run(verify())
+
+
+def _assert_continuation_withdrawal(hass, data, frozen, captured_at, result, expected):
+    """Withdraw active requests after mode, water or thermostat evidence stops agreeing."""
+    if "buffer" in frozen:
+        frozen["continuation_mode"] = "charge_buffer"
+        assert result() == (None, None)
+        frozen["continuation_mode"] = "use_buffer"
+        _set_buffer_water(hass, 30, captured_at)
+        assert result() == (None, None)
+        _set_buffer_water(hass, 42, captured_at)
+    last_report = captured_at - timedelta(minutes=4)
+    hass.states.async_set(
+        "climate.hall",
+        "heat",
+        {"current_temperature": 20.15, "temperature": 20},
+        timestamp=last_report.timestamp(),
+    )
+    assert result() == expected
+    expiry = captured_at + timedelta(minutes=1)
+    assert next_thermal_boundary(data, captured_at) == expiry
+    with patch(
+        "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+        return_value=expiry,
+    ):
+        assert result() == (None, None)
+    hass.states.async_set(
+        "climate.hall",
+        "heat",
+        {"current_temperature": 20.1, "temperature": 20.2},
+        timestamp=captured_at.timestamp(),
+    )
+    assert result() == (None, None)
+    hass.states.async_set("climate.hall", "unavailable")
+    assert result() == (None, None)
 
 
 def _continuing_room_entities(hass, fixture, now, buffered):
