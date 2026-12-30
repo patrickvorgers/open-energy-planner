@@ -250,16 +250,33 @@ def test_rejected_base_capture_preserves_native_stop_reason(monkeypatch, tmp_pat
 @pytest.mark.parametrize("with_buffer", [False, True])
 def test_replay_restores_thermal_work_with_or_without_a_buffer(tmp_path, with_buffer):
     """Ordinary and coupled thermal work both resolve their nested runtime types."""
-    from open_energy_planner.appliances.thermal.model import BufferWork
+    from open_energy_planner.appliances.thermal.model import BufferMode, BufferWork
     from tests.app.thermal.test_thermal_solver import problem, work
 
     buffer = BufferWork(40, 35, 55, 1, 15, 0, 3000, 2000, 3, 3) if with_buffer else None
-    original = problem(work(3, buffer=buffer))
+    from open_energy_planner.runtime.diagnostics.solver_replay import restore_problem
+
+    heater = work(3, buffer=buffer)
+    if with_buffer:
+        heater = replace(
+            heater,
+            state_at=heater.ready_at,
+            initially_heating=True,
+            continuation_mode=BufferMode.USE,
+            continuation_until=heater.ready_at + timedelta(minutes=3),
+        )
+    original = problem(heater)
     (tmp_path / CAPTURE_ARM).touch()
     options = SolveOptions(120, Strategy.COST)
     result = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
     LocalSolveCapture(tmp_path).store((original, options, 125), result)
-    assert read_capture(tmp_path / CAPTURE_FILE) == (ReplayInput(original, options, 125), None)
+    capture = tmp_path / CAPTURE_FILE
+    assert read_capture(capture) == (ReplayInput(original, options, 125), None)
+    if not with_buffer:
+        archived = json.loads(capture.read_bytes())["primary"]["problem"]
+        for row in archived["thermal_work"]:
+            del row["continuation_mode"], row["continuation_until"]
+        assert restore_problem(archived) == original
 
 
 def test_replay_rejects_mismatched_build_and_oversized_input(tmp_path):

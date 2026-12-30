@@ -44,7 +44,7 @@ def test_island_thermal_permission_stays_with_its_owner_on_a_shared_meter(
         appliance_evidence=({"energy_entity": meter},),
     )
     boiler = {"id": "boiler", "energy_entity": meter, "allow_island_start": boiler_allowed}
-    room = ({"id": "room", "allow_island_start": room_allowed}, object(), object(), meter)
+    room = ({"id": "room", "allow_island_start": room_allowed}, {}, object(), meter)
     ev = SimpleNamespace(prepare=lambda candidate, *_args, **_kwargs: candidate)
     service = ThermalService(SimpleNamespace(exists=lambda _key: False), None, None, ev)
     monkeypatch.setattr(service, "eligible", lambda _now: [boiler])

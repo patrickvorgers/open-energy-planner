@@ -45,6 +45,13 @@ starts with devices from the selected area. **Show devices from all areas**
 includes a centrally located source, such as an outdoor heat pump. **Save settings**
 commits the application and source edits together. Cancel restores saved settings.
 Space heating consumption uses outdoor temperature and available recorder history.
+
+When Home Assistant still confirms an active OEP heat request, a replacement plan
+can keep that request running from its first interval. This also applies to an
+active buffer mode. Home Assistant checks the thermostat target and current
+measurements before continuing. A new request or a different buffer mode uses
+the normal start delay. If the setpoint changes or the readings become unavailable,
+OEP withdraws the early request.
 Removing a source from an application leaves its ordinary consumption forecast
 available under **Consumption and cycles** once it has no remaining thermal binding.
 

@@ -154,7 +154,7 @@ def test_live_preparation_only_adds_ere_for_dutch_eur_installations(country, cur
         "timezone": ZONE,
         "suggestions": {"settlement": {"imports": [incoming.entity_id]}},
     }
-    thermal = SimpleNamespace(prepare=lambda snapshot, _demand, _now, _zone: snapshot)
+    thermal = SimpleNamespace(prepare=lambda snapshot, _demand, _now, _zone, **_: snapshot)
     snapshot = InputSnapshot(
         "source", "configuration", START, "meter", "forecast", "tariff", inputs
     )

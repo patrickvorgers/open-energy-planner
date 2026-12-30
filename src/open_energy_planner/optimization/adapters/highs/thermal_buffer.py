@@ -15,7 +15,7 @@ from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 
 @dataclass(frozen=True)
 class _Quarter:
-    """Control expressions shared across every billing segment of a quarter."""
+    """Control expressions shared by billing segments on one side of the dispatch boundary."""
 
     direct: object
     charge: object
@@ -27,15 +27,30 @@ def _quarter(native, work, controls, start):
     """Admit one mutually exclusive mode and conserve combined source capacity."""
     if start < work.ready_at:
         return _Quarter(0, 0, 0, 0)
-    key = int(start.timestamp()) // (FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE)
+    quarter = int(start.timestamp()) // (FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE)
+    continuing = work.continuation_until is not None and start < work.continuation_until
+    key = (quarter, continuing)
     if key not in controls:
-        direct, charge, use = (native.addBinary() for _ in range(3))
-        delivery = native.addVariable(lb=0, ub=work.buffer.delivery_w)
-        native.addConstr(direct + charge + use <= 1)
-        native.addConstr(delivery <= work.buffer.delivery_w * use)
-        native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
-        controls[key] = _Quarter(direct, charge, use, delivery)
+        controls[key] = _new_quarter(native, work, continuing)
     return controls[key]
+
+
+def _new_quarter(native, work, continuing):
+    """Declare one control group and constrain early actuation to the accepted mode."""
+    direct, charge, use = (native.addBinary() for _ in BufferMode)
+    delivery = native.addVariable(lb=0, ub=work.buffer.delivery_w)
+    native.addConstr(direct + charge + use <= 1)
+    native.addConstr(delivery <= work.buffer.delivery_w * use)
+    native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
+    allowed = work.continuation_mode
+    if continuing:
+        other_controls = (
+            control
+            for mode, control in zip(BufferMode, (direct, charge, use), strict=True)
+            if mode != allowed
+        )
+        native.addConstr(sum(other_controls) == 0)
+    return _Quarter(direct, charge, use, delivery)
 
 
 @dataclass(frozen=True)

@@ -643,6 +643,17 @@ def _validate_thermal_dispatch(start, command, row, buffer_mode):
         return
     if start < timestamp(row["ready_at"]):
         raise ValueError("Space heating command precedes its dispatch boundary")
+    mode = buffer_mode or "direct_heating"
+    if _changes_opening_mode(row, start, mode):
+        raise ValueError("Space heating command changes mode before its dispatch boundary")
+
+
+def _changes_opening_mode(row, start, mode):
+    """Allow only the previously active mode before ordinary dispatch."""
+    until = row.get("continuation_until")
+    if until is None or start >= timestamp(until):
+        return False
+    return mode != row["continuation_mode"]
 
 
 def _validate_thermal_command(start, command, row):
@@ -730,7 +741,7 @@ def _validate_thermal_draw_profile(profile):
 
 def validate_space_heating_context(row, by_id, seen):
     """Bind configured heating power to one independent thermostat and a bounded setpoint."""
-    if set(row) - {"buffer"} != {
+    if set(row) - {"buffer", "continuation_mode", "continuation_until"} != {
         "id",
         "kind",
         "energy_entity",
@@ -754,9 +765,25 @@ def validate_space_heating_context(row, by_id, seen):
         if buffer["temperature_entity"] in seen["temperature_entity"]:
             raise ValueError("Duplicate space heating buffer temperature sensor")
         seen["temperature_entity"].add(buffer["temperature_entity"])
-    timestamp(row["ready_at"])
+    ready = timestamp(row["ready_at"])
+    if "continuation_until" in row or "continuation_mode" in row:
+        _validate_space_heating_continuation(row, ready)
     seen["energy_entity"].add(meter)
     return identity
+
+
+def _validate_space_heating_continuation(row, ready):
+    """Require a bounded opening mode from the same configured heat source."""
+    modes = (
+        ("direct_heating", "charge_buffer", "use_buffer")
+        if "buffer" in row
+        else ("direct_heating",)
+    )
+    until = row.get("continuation_until")
+    if row.get("continuation_mode") not in modes or until is None:
+        raise ValueError("Invalid thermal continuation context")
+    if timestamp(until) <= ready:
+        raise ValueError("Invalid thermal continuation boundary")
 
 
 BUFFER_COP_BOUNDS = (1, 8)

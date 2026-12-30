@@ -272,7 +272,10 @@ mode-specific COP readings. The planner uses each valid COP from its current cap
 falls back to the corresponding configured value independently. The selected values are
 reproducible from the archived configuration and original capture.
 
-The solver shares one mutually exclusive mode across each control quarter. It models the
+The solver shares one mutually exclusive mode across each control quarter.
+A replacement plan can carry the accepted buffer mode until the normal start
+boundary. A different mode can start at that boundary, even within the same
+quarter, when the normal controls allow it. The solver models the
 buffer as a single thermal mass with standing losses and a capped thermal delivery rate. It
 counts compressor input once. Charging keeps the room at or above its heating target
 throughout each billing segment. Valid direct commands publish the compressor power,

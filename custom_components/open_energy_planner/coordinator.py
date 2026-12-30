@@ -259,11 +259,11 @@ class PlanCoordinator:
             self.boundary_cancel()
             self.boundary_cancel = None
         from .ev import next_continuation_boundary
-        from .thermal import next_buffer_boundary
+        from .thermal import next_thermal_boundary
 
         boundaries = (
             self.schedule.next_refresh_boundary(now),
-            next_buffer_boundary(self, now),
+            next_thermal_boundary(self, now),
             next_continuation_boundary(self, now),
         )
         boundary = min((value for value in boundaries if value is not None), default=None)
