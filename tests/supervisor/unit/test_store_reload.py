@@ -1,150 +1,97 @@
-"""Keep the longer store request confined to credential-safe disposable acceptance."""
+"""Verify that disposable acceptance reloads the store through the ordinary HA CLI."""
 
-import io
 import json
-from types import SimpleNamespace
-from urllib.error import HTTPError
-from urllib.request import ProxyHandler
+import subprocess
 
 import pytest
 
 from script.supervisor import provision_supervisor
 
+RELOAD = ("ha", "store", "reload", "--raw-json")
+STORE = ("ha", "store", "apps", "--raw-json")
+NEW_VERSION = "0.0.0.dev1"
+READ_TIMEOUT = (
+    'Error: Post "http://supervisor/store/reload": read tcp local->supervisor: i/o timeout'
+)
 
-@pytest.fixture
-def store_boundary(monkeypatch):
-    """Model private Docker metadata and HTTP transport without accessing an engine or credentials."""
+
+def _reply(data):
+    """Encode the CLI's successful Supervisor API response."""
+    return json.dumps({"result": "ok", "data": data})
+
+
+def test_store_reload_uses_one_cli_call(monkeypatch):
+    """A normal reply needs no follow-up request or CLI container lookup."""
     calls = []
-    metadata = [
-        {"Name": "/hassio_cli", "Config": {"Env": ["SUPERVISOR_TOKEN=fixture-private-token"]}},
-        {
-            "Name": "/hassio_supervisor",
-            "NetworkSettings": {"Networks": {"hassio": {"IPAddress": "172.30.32.2"}}},
-        },
-    ]
-    response = io.BytesIO(b'{"result":"ok","data":{"accepted":true}}')
-    response.status = 200
-    boundary = SimpleNamespace(
-        calls=calls, metadata=metadata, response=response, failure=None, handlers=None
-    )
 
-    def inspect(*arguments):
-        """Record that metadata is queried only after isolation has passed."""
+    def run(*arguments):
+        """Return one successful JSON reply to the reload."""
         calls.append(arguments)
-        return json.dumps(metadata)
+        return _reply({})
 
-    def open_request(request, *, timeout):
-        """Capture the exact authenticated request without making an HTTP call."""
-        calls.append((request, timeout))
-        if boundary.failure is not None:
-            raise boundary.failure
-        return boundary.response
-
-    def opener(*handlers):
-        """Retain the explicitly configured proxy and redirect policies."""
-        boundary.handlers = handlers
-        return SimpleNamespace(open=open_request)
-
-    monkeypatch.setenv("OEP_SUPERVISOR_SMOKE", "1")
-    monkeypatch.setattr(
-        provision_supervisor, "require_private_engine", lambda: calls.append("isolated")
-    )
-    monkeypatch.setattr(provision_supervisor, "run", inspect)
-    monkeypatch.setattr(provision_supervisor, "build_opener", opener)
-    return boundary
+    monkeypatch.setattr(provision_supervisor, "run", run)
+    assert provision_supervisor.ha("store", "reload", expected_store_version=NEW_VERSION) == {}
+    assert calls == [RELOAD]
 
 
-def test_acceptance_store_request_is_bounded_and_local(store_boundary):
-    """Only the verified inner endpoint receives one POST with a 180-second timeout."""
-    assert provision_supervisor.ha("store", "reload") == {"accepted": True}
-    assert store_boundary.calls[0] == "isolated"
-    assert store_boundary.calls[1][-3:] == ("inspect", "hassio_cli", "hassio_supervisor")
-    request, timeout = store_boundary.calls[2]
-    assert len(store_boundary.calls) == 3
-    assert request.full_url == "http://172.30.32.2/store/reload"
-    assert request.get_method() == "POST"
-    assert request.get_header("Authorization") == "Bearer fixture-private-token"
-    assert timeout == 180
-    proxy, redirects = store_boundary.handlers
-    assert isinstance(proxy, ProxyHandler) and proxy.proxies == {}
-    assert isinstance(redirects, provision_supervisor.NoSupervisorRedirects)
-    assert redirects.redirect_request(request, None, 302, "Found", {}, "http://elsewhere/") is None
+@pytest.mark.parametrize("published_version", [NEW_VERSION, "0.0.0.dev0"])
+def test_store_reload_waits_only_for_the_exact_version_after_read_timeout(
+    monkeypatch, published_version
+):
+    """Poll the existing CLI until the expected app version appears or the budget expires."""
+    calls = []
+    elapsed = 0
 
+    def advance(seconds):
+        """Advance the existing readiness deadline deterministically."""
+        nonlocal elapsed
+        elapsed += seconds
 
-def test_direct_store_reload_rejects_ordinary_environment(store_boundary, monkeypatch):
-    """The direct helper cannot inspect credentials outside disposable acceptance."""
-    monkeypatch.delenv("OEP_SUPERVISOR_SMOKE")
-    with pytest.raises(provision_supervisor.IsolationError):
-        provision_supervisor.reload_acceptance_store()
-    assert store_boundary.calls == []
-
-
-def test_store_reload_requires_engine_ownership_before_inspect(store_boundary, monkeypatch):
-    """A foreign Docker engine is rejected before metadata or HTTP transport is accessed."""
-
-    def reject_engine():
-        """Represent an isolation failure without querying a real engine."""
-        raise provision_supervisor.IsolationError("Foreign engine")
-
-    monkeypatch.setattr(provision_supervisor, "require_private_engine", reject_engine)
-    with pytest.raises(provision_supervisor.IsolationError):
-        provision_supervisor.ha("store", "reload")
-    assert store_boundary.calls == []
-
-
-@pytest.mark.parametrize("invalid", ["address", "name", "missing", "duplicate", "header"])
-def test_store_reload_rejects_untrusted_metadata(store_boundary, invalid):
-    """Unexpected identities and malformed credentials never reach HTTP or error text."""
-    cli, supervisor = store_boundary.metadata
-    if invalid == "address":
-        supervisor["NetworkSettings"]["Networks"]["hassio"]["IPAddress"] = "192.168.0.100"
-    elif invalid == "name":
-        cli["Name"] = "/another_cli"
-    elif invalid == "missing":
-        cli["Config"]["Env"] = []
-    elif invalid == "duplicate":
-        cli["Config"]["Env"] *= 2
-    else:
-        cli["Config"]["Env"] = ["SUPERVISOR_TOKEN=private\r\nInjected: header"]
-    with pytest.raises(RuntimeError, match="Cannot verify") as caught:
-        provision_supervisor.ha("store", "reload")
-    assert "private" not in str(caught.value).replace("private Supervisor", "")
-    assert len(store_boundary.calls) == 2
-
-
-@pytest.mark.parametrize("body", [b"not json", b"[]", b'{"result":"error"}', b"x" * 65537])
-def test_store_reload_requires_bounded_success_protocol(store_boundary, body):
-    """Malformed, unsuccessful and oversized bodies fail without retry or exposing payloads."""
-    store_boundary.response = io.BytesIO(body)
-    store_boundary.response.status = 200
-    with pytest.raises(RuntimeError, match="failed or timed out"):
-        provision_supervisor.ha("store", "reload")
-    assert len(store_boundary.calls) == 3
-
-
-@pytest.mark.parametrize("failure", ["timeout", "redirect", "http"])
-def test_store_reload_transport_errors_never_expose_credentials(store_boundary, failure):
-    """Transport failures stay fatal and suppress response and exception credential text."""
-    if failure == "timeout":
-        store_boundary.failure = TimeoutError("fixture-private-token")
-    else:
-        store_boundary.failure = HTTPError(
-            "http://172.30.32.2/store/reload",
-            302 if failure == "redirect" else 500,
-            "fixture-private-token",
-            {},
-            io.BytesIO(b"fixture-private-token"),
+    def run(*arguments):
+        """Model a completed POST write with no response and delayed store visibility."""
+        calls.append(arguments)
+        if arguments == RELOAD:
+            advance(30)
+            raise subprocess.CalledProcessError(1, arguments, stderr=READ_TIMEOUT)
+        assert arguments == STORE
+        version = published_version if elapsed >= 34 else "0.0.0.dev0"
+        return _reply(
+            {
+                "addons": [
+                    {"slug": "other_app", "version_latest": NEW_VERSION},
+                    {"slug": provision_supervisor.APP_SLUG, "version_latest": version},
+                ]
+            }
         )
-    with pytest.raises(RuntimeError) as caught:
-        provision_supervisor.ha("store", "reload")
-    assert "fixture-private-token" not in str(caught.value)
-    assert caught.value.__suppress_context__
-    assert len(store_boundary.calls) == 3
+
+    monkeypatch.setattr(provision_supervisor, "run", run)
+    monkeypatch.setattr(provision_supervisor, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(provision_supervisor, "sleep", advance)
+    if published_version == NEW_VERSION:
+        assert provision_supervisor.ha("store", "reload", expected_store_version=NEW_VERSION) == {}
+        assert elapsed == 34
+    else:
+        with pytest.raises(RuntimeError, match="expected local app version"):
+            provision_supervisor.ha("store", "reload", expected_store_version=NEW_VERSION)
+        assert elapsed == 180
+    assert calls[0] == RELOAD
+    assert set(calls[1:]) == {STORE}
 
 
-def test_ordinary_store_reload_retains_cli(store_boundary, monkeypatch):
-    """Persistent environments use the normal CLI rather than the acceptance credential path."""
-    monkeypatch.delenv("OEP_SUPERVISOR_SMOKE")
-    monkeypatch.setattr(provision_supervisor, "run", lambda *args: '{"result":"ok","data":42}')
-    assert provision_supervisor.ha("store", "reload") == 42
-    assert store_boundary.calls == []
+@pytest.mark.parametrize(
+    ("failure", "expected_version"),
+    [(READ_TIMEOUT, None), ("Error: request refused", NEW_VERSION)],
+)
+def test_failed_store_reload_does_not_poll_or_repeat(monkeypatch, failure, expected_version):
+    """Propagate an ordinary failure or a timeout without version evidence."""
+    calls = []
+
+    def run(*arguments):
+        """Fail the reload before any follow-up is possible."""
+        calls.append(arguments)
+        raise subprocess.CalledProcessError(1, arguments, stderr=failure)
+
+    monkeypatch.setattr(provision_supervisor, "run", run)
+    with pytest.raises(RuntimeError, match="Supervisor command failed"):
+        provision_supervisor.ha("store", "reload", expected_store_version=expected_version)
+    assert calls == [RELOAD]
