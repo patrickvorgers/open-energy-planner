@@ -274,7 +274,7 @@ def test_failed_comparison_keeps_the_in_memory_preference_and_reports_issue(tmp_
 
 
 def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_path):
-    """The generic service records only same-round pairs, refreshes both hourly and keeps the surviving source on failure."""
+    """An early independent refresh leaves genuine hourly pairs and ordinary outage handling intact."""
 
     async def scenario():
         """Drive the production source coordinator with a fixed clock and typed offline responses."""
@@ -285,13 +285,21 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
             def __init__(self, name):
                 """Retain the opaque source identity and request counter."""
                 self.name, self.calls, self.fail = name, 0, False
+                self.SOURCE_ID = name
 
             async def fetch(self, now):
                 """Return a current paired forecast or a sanitized availability error."""
                 self.calls += 1
                 if self.fail:
                     raise PricesUnavailable("fixture_outage")
-                return series(self.name, start=now, receipt=now)
+                forecast = series(self.name, start=now, receipt=now)
+                if self.name == "primary" and self.calls == 1:
+                    return replace(
+                        forecast,
+                        issued_at=now - timedelta(hours=4),
+                        expires_at=now + timedelta(minutes=95),
+                    )
+                return forecast
 
         primary_source, alternative_source = Source("primary"), Source("alternative")
         selector = quality(tmp_path)
@@ -308,11 +316,19 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
         assert (primary_source.calls, alternative_source.calls) == (1, 1)
         with closing(sqlite3.connect(selector.store.path)) as db:
             assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 72
-        alternative_source.fail = True
+        await service.refresh(NOW + timedelta(minutes=35))
+        assert (primary_source.calls, alternative_source.calls) == (2, 1)
+        with closing(sqlite3.connect(selector.store.path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 72
         await service.refresh(NOW + timedelta(hours=1))
-        assert (primary_source.calls, alternative_source.calls) == (2, 2)
+        assert (primary_source.calls, alternative_source.calls) == (3, 2)
+        with closing(sqlite3.connect(selector.store.path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 144
+        alternative_source.fail = True
+        await service.refresh(NOW + timedelta(hours=2))
+        assert (primary_source.calls, alternative_source.calls) == (4, 3)
         assert service.issues["alternative_forecast"] == "fixture_outage"
-        assert service.timeline(NOW + timedelta(hours=1)).status == "ready"
+        assert service.timeline(NOW + timedelta(hours=2)).status == "ready"
 
     asyncio.run(scenario())
 

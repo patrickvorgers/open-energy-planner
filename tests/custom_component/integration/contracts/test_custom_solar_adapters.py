@@ -507,6 +507,35 @@ def test_unusable_open_meteo_forecast_keeps_other_meter_available(monkeypatch, d
     bridge.close()
 
 
+def test_temporary_solar_provider_failure_keeps_only_the_same_configuration_receipt(monkeypatch):
+    """Retry reads without making old evidence fresh or carrying it across configuration changes."""
+    monkeypatch.setattr(dt_util, "utcnow", lambda: NOW)
+    solcast, meteo = solcast_entry(), open_meteo_entry()
+    cache = open_meteo_cache()
+    hass = fixture_hass(solcast, meteo, meteo_cache=cache)
+    bridge = SolarForecastBridge(hass)
+    selected = [selection(hass, meteo.entry_id, meter="sensor.solar")]
+
+    async def scenario():
+        """Observe a real refresh, then the same provider's unsuccessful update."""
+        await bridge.capture(selected, NOW)
+        cache._last_successful_update = NOW
+        cache.notify()
+        accepted = (await bridge.capture(selected, NOW))["groups"]
+        assert accepted[0]["providers"][0]["provider_refreshed_at"] == NOW.isoformat()
+        cache.last_update_success = False
+        cache.notify()
+        assert (await bridge.capture(selected, NOW + timedelta(minutes=5)))["groups"] == accepted
+        assert (await bridge.capture(selected, NOW + timedelta(hours=2)))["groups"] == []
+        meteo.modified_at += timedelta(minutes=1)
+        assert (await bridge.capture(selected, NOW + timedelta(minutes=10)))["groups"] == []
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        bridge.close()
+
+
 @pytest.mark.parametrize("provider,minutes", [("solcast", 30), ("open-meteo", 15)])
 @pytest.mark.parametrize("overrun", [0, 1])
 def test_native_forecast_entire_interval_must_fit_the_receiver_window(

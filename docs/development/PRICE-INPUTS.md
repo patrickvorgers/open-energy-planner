@@ -97,9 +97,11 @@ The following automatic market policy is confirmed. The scheduler checks due wor
 | Complete | Stop missing-day retries. |
 | 16:05 | One additional tomorrow-price correction check. A failed correction retries at 30-minute intervals. |
 | Forecast source startup | Fetch each configured, market-compatible forecast source immediately, independently of planning. |
-| Forecast source whose previous attempt succeeded | Fetch each source again no sooner than 60 minutes after that attempt started. This applies to Energy Price Forecast EU, Epex Predictor and Jeroen.nl where available. |
-| Forecast source whose previous attempt failed | Retry that source no sooner than 30 minutes after that attempt started. Keep usable cached data within its original expiry. |
+| Market-price forecast source | Fetch hourly under ordinary conditions. Bring the next attempt forward for a source nearing its deadline. |
+| Forecast request failed | Use the ordinary 30-minute retry until an accepted source approaches expiry. Within the overlap, retry every ten minutes unless the source is rate-limited. Keep the original deadline. |
 | Installation price-source status | Read the OEP cache again 30 seconds after the previous screen refresh completes. This does not fetch provider prices. |
+
+See the [external input refresh decision](EXTERNAL-INPUT-REFRESH.md) for overlap and recovery.
 
 The screen shows the market area without an update-frequency claim. The status
 polling interval is not the price-fetch interval. Hourly fetching also does not

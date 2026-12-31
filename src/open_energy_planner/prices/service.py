@@ -11,7 +11,7 @@ from functools import partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_MINUTE
+from open_energy_planner.core.refresh import next_external_refresh
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
 from ..planning_policy import PLANNING_HORIZON_HOURS, PRICE_COVERAGE_HOURS
@@ -218,6 +218,7 @@ class PriceService:
         self.attempts = {}
         self.corrections = set()
         self.forecast_attempts = {}
+        self.next_forecast_comparison = None
         self.last_coverage = None
         self.lock = asyncio.Lock()
         # The composition root replaces this before refresh starts to coordinate durable consumers.
@@ -488,10 +489,9 @@ class PriceService:
         """Fetch missing expected days at 30-minute retry intervals and one correction check.
 
         Tomorrow is expected after the publication clock. Today's missing prices
-        are requested immediately on startup. Forecast request intervals are
-        measured from the start of the previous attempt: 60 minutes when it
-        succeeded or 30 minutes when it failed. Usable cached data retains its
-        original expiry. Exceptions are source readiness, not synthetic fallback.
+        are requested immediately on startup. Forecast requests follow their
+        regular cadence unless accepted evidence is nearing expiry. Cached data
+        retains its original expiry. Fetch failures do not replace the cache.
 
         Returns:
             True for changed semantic prices, readiness or usable coverage, including
@@ -623,6 +623,11 @@ class PriceService:
     async def _refresh_forecasts(self, now):
         """Poll due forecast sources and collect accepted receipts for assessment."""
         paired = []
+        comparison_due = self.selection is not None and (
+            self.next_forecast_comparison is None or now >= self.next_forecast_comparison
+        )
+        if comparison_due:
+            self.next_forecast_comparison = now + timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
         for key, source in (
             ("forecast", self.forecast),
             ("alternative_forecast", self.alternative),
@@ -631,17 +636,51 @@ class PriceService:
             if source is None:
                 continue
             previous = self.forecast_attempts.get(key)
-            interval = (
-                timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
-                if key in self.issues
-                else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
-            )
-            if previous is not None and now - previous < interval:
+            compare = comparison_due and self._forecast_comparison_source(key)
+            if (
+                previous is not None
+                and not compare
+                and now < self._forecast_due(key, source, previous)
+            ):
                 continue
             candidate = await self._refresh_forecast_source(key, source, now)
             if candidate is not None:
                 paired.append(candidate)
         return tuple(paired)
+
+    def _forecast_comparison_source(self, key):
+        """Keep the original hourly receipt pairs without retrying an unhealthy source early."""
+        return key in {"forecast", "alternative_forecast"} and key not in self.issues
+
+    def _forecast_due(self, key, source, attempted_at):
+        """Use only the accepted forecast for this provider to bring its next poll forward."""
+        cadence = (
+            timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
+            if key in self.issues
+            else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
+        )
+        if self.issues.get(key) == "price_http_429":
+            return attempted_at + cadence
+        source_id = getattr(source, "SOURCE_ID", None)
+        accepted = next(
+            (
+                series
+                for series in self.series
+                if series.source_id == source_id and series.points[0].kind == PriceKind.FORECAST
+            ),
+            None,
+        )
+        due = attempted_at + cadence
+        if accepted is not None:
+            due = next_external_refresh(
+                attempted_at,
+                cadence,
+                accepted.issued_at or accepted.received_at,
+                accepted.expires_at,
+            )
+        if self.next_forecast_comparison is not None and self._forecast_comparison_source(key):
+            due = min(due, self.next_forecast_comparison)
+        return due
 
     async def _refresh_forecast_source(self, key, source, now):
         """Capture one due source outcome and schedule its existing retry policy."""
@@ -654,30 +693,26 @@ class PriceService:
             candidate = await self.fetch_activity(source, now)
             self.issues.pop(key, None)
             status.success(
-                f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
+                f"Received {len(candidate.points)} price intervals. "
+                f"Next refresh at {self._forecast_due(key, source, now):%H:%M} UTC."
             )
             return candidate
         except (PricesUnavailable, OSError) as error:
             self.issues[key] = str(error)
             status.exception(
                 "Previously accepted prices keep their original expiry. Other available sources remain usable.",
-                retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
+                retry_seconds=(self._forecast_due(key, source, now) - now).total_seconds(),
                 expected=True,
                 reason=price_failure_reason(error),
             )
             return None
         finally:
             if self.events:
-                minutes = (
-                    FORECAST_FAILURE_RETRY_MINUTES
-                    if key in self.issues
-                    else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
-                )
                 self.events.scheduled(
                     self.activity_owner(source),
                     "prices",
                     "Fetch price forecast",
-                    now + timedelta(minutes=minutes),
+                    self._forecast_due(key, source, now),
                 )
 
     async def assess(self, now, paired=()):

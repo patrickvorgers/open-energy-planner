@@ -290,6 +290,51 @@ def test_forecast_failure_logs_retry_and_recovery_without_poll_noise(tmp_path, c
         asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("outcome", ["recovers", "expires", "rate_limited"])
+def test_forecast_refresh_opens_an_hour_before_expiry_and_retries_until_deadline(tmp_path, outcome):
+    """Keep accepted prices through failed requests and drop them at their actual expiry."""
+    expiry = NOW + timedelta(minutes=95)
+    original = replace(forecast(), issued_at=NOW - timedelta(hours=4), expires_at=expiry)
+    requests = []
+
+    class Source:
+        """Supply a retained prediction, then simulate a source outage with optional recovery."""
+
+        SOURCE_ID = "forecast_test"
+
+        async def fetch(self, now):
+            """Recover after the first two overlapping attempts, when eligible."""
+            requests.append(now)
+            if len(requests) == 1:
+                return original
+            if outcome == "recovers" and len(requests) == 4:
+                return forecast(now)
+            if outcome == "rate_limited":
+                raise PricesUnavailable("price_http_429")
+            raise PricesUnavailable("price_response_unavailable")
+
+    async def scenario():
+        """Check exact boundaries through the real source service and its archive."""
+        price_service = PriceService("NL", None, Source(), make_store(tmp_path, PriceStore))
+        minutes = (0, 34, 35, 44, 45, 54, 55, 64, 65, 75, 85, 94, 95, 96)
+        for minute in minutes:
+            now = NOW + timedelta(minutes=minute)
+            await price_service.refresh(now)
+            assert bool(price_service.timeline(now).entries) is (
+                outcome == "recovers" or minute < 95
+            )
+            if outcome != "recovers" or minute < 55:
+                assert price_service.series == (original,)
+        expected = {
+            "recovers": (0, 35, 45, 55),
+            "expires": (0, 35, 45, 55, 65, 75, 85, 95),
+            "rate_limited": (0, 35, 65, 95),
+        }[outcome]
+        assert requests == [NOW + timedelta(minutes=minute) for minute in expected]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("value", [None, True, float("nan"), float("inf")])
 def test_invalid_prices_are_not_zero(value):
     """Supply absent or non-finite prices. Reject them while legitimate negative prices remain supported."""

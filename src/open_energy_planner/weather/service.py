@@ -13,6 +13,7 @@ from typing import NamedTuple
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
 from open_energy_planner.background_work import background_slot
+from open_energy_planner.core.refresh import next_external_refresh
 from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_MINUTE
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
@@ -92,6 +93,11 @@ class LiveWeather:
     def clear(self):
         """Revoke evidence admitted for a previous location."""
         self.rows, self.service, self.reference = (), {}, None
+        self.known_at = self.valid_until = None
+
+    def next_refresh(self, attempted_at, cadence):
+        """Schedule against the admitted run, even when its replacement failed."""
+        return next_external_refresh(attempted_at, cadence, self.known_at, self.valid_until)
 
     async def accept(self, rows, service):
         """Separate receipt time from run identity and archive new content only once."""
@@ -100,12 +106,9 @@ class LiveWeather:
             self.clear()
             return LiveWeatherPublication((), {}, None, None, None)
         received_at = rows[-1].received_at
-        until = (
-            datetime.fromisoformat(service["initialized_at"])
-            + timedelta(hours=MAX_LIVE_RUN_AGE_HOURS)
-            if service
-            else received_at + timedelta(hours=WEATHER_RECEIPT_AGE_HOURS)
-        )
+        known_at = datetime.fromisoformat(service["initialized_at"]) if service else received_at
+        age_hours = MAX_LIVE_RUN_AGE_HOURS if service else WEATHER_RECEIPT_AGE_HOURS
+        until = known_at + timedelta(hours=age_hours)
         unchanged = self._same_evidence(rows, service)
         reference = self.reference
         if not unchanged:
@@ -120,6 +123,7 @@ class LiveWeather:
             raise ValueError("Live weather expired before publication")
         if not unchanged:
             self.rows, self.service, self.reference = rows, service, reference
+        self.known_at, self.valid_until = known_at, until
         return LiveWeatherPublication(self.rows, self.service, self.reference, until, received_at)
 
     def _same_evidence(self, rows, service):
@@ -155,31 +159,31 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                     """Match the current site and an enabled live weather consumer."""
                     return _location_matches(live, location) and recipients.needs_live()
 
-                async def install_weather(location, weather):
+                async def install_weather(location, weather, now):
                     """Archive and publish the response only while its installation still matches."""
                     async with lock:
                         if not owns_live_weather(location):
                             return False
-                        publication = await archive.accept(
-                            weather, getattr(source, "service", None)
-                        )
-                        recipients.receive_live(location, publication)
+                        if weather:
+                            publication = await archive.accept(
+                                weather, getattr(source, "service", None)
+                            )
+                            recipients.receive_live(location, publication)
                         if (
                             isinstance(source, OpenMeteoWeatherSource)
                             and recipients.needs_original_runs()
                         ):
                             await recipients.receive_original_runs(location, source.forecast_runs)
                         if weather:
-                            weather_logger.success(
-                                f"Received {len(weather)} weather hours. Next refresh in {WEATHER_REFRESH_HOURS * MINUTES_PER_HOUR:g} minutes."
-                            )
+                            weather_logger.success(f"Received {len(weather)} weather hours.")
                         else:
+                            cadence = timedelta(hours=WEATHER_REFRESH_HOURS)
                             weather_logger.unavailable(
                                 "Existing forecasts keep their original validity.",
                                 reason="no usable current weather hours were returned",
-                                retry_seconds=WEATHER_REFRESH_HOURS
-                                * MINUTES_PER_HOUR
-                                * SECONDS_PER_MINUTE,
+                                retry_seconds=(
+                                    archive.next_refresh(now, cadence) - now
+                                ).total_seconds(),
                             )
                         if events:
                             events.availability(
@@ -208,7 +212,8 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
 
                 async def refresh_weather(location, now):
                     """Run a due provider attempt and return the established next deadline."""
-                    due = now + timedelta(minutes=WEATHER_RETRY_MINUTES)
+                    cadence = timedelta(minutes=WEATHER_RETRY_MINUTES)
+                    due = archive.next_refresh(now, cadence)
                     activity = (
                         await events.start(
                             "solar-weather",
@@ -221,19 +226,21 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                     )
                     try:
                         weather = await source.read(location, now)
-                        installed = await install_weather(location, weather)
-                        due = now + timedelta(hours=WEATHER_REFRESH_HOURS) if installed else None
+                        installed = await install_weather(location, weather, now)
+                        cadence = timedelta(hours=WEATHER_REFRESH_HOURS)
+                        due = archive.next_refresh(now, cadence) if installed else None
                         if activity:
                             await finish_weather(activity, installed, weather)
                     except Exception as error:
                         if asyncio.current_task().cancelling():
                             raise asyncio.CancelledError from error
-                        accepted = await report_live_failure(location, activity, error)
-                        if not accepted:
+                        if getattr(error, "status", None) == 429:
+                            due = now + cadence
+                        if not await report_live_failure(location, activity, error, now, due):
                             due = None
                     return due
 
-                async def report_live_failure(location, activity, error):
+                async def report_live_failure(location, activity, error, now, due):
                     """Report failure only while that request owns the active weather target."""
                     async with lock:
                         current = bool(owns_live_weather(location))
@@ -242,7 +249,7 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                             invalid = isinstance(error, ValueError)
                             weather_logger.exception(
                                 "Existing forecasts keep their original validity.",
-                                retry_seconds=WEATHER_RETRY_SECONDS,
+                                retry_seconds=(due - now).total_seconds(),
                                 expected=invalid,
                                 reason="invalid weather data" if invalid else None,
                             )
