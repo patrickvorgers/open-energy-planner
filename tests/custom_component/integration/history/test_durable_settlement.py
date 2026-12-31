@@ -18,6 +18,7 @@ from homeassistant.components.energy.data import async_get_manager
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.components.recorder.statistics import async_import_statistics
+from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.monthly_peak import quarter_import
 from custom_components.open_energy_planner.settlement import SettlementBridge
@@ -222,5 +223,73 @@ def test_recorder_receipt_is_billed_once_and_replay_preserves_the_published_day(
                 app, capture, runtime = _settlement_app(repository)
                 async with TestServer(app) as server:
                     await _capture_and_publish(server, SettlementBridge(hass), capture, runtime)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_recorder_battery_timing_keeps_counter_step_and_requires_fresh_power(stale):
+    """Split a 1 kWh delayed increment using 6 and 4 minutes near 6 kW, or refuse a power gap."""
+
+    async def scenario():
+        """Use timestamped HA updates, the real Recorder executor and the normal settlement bridge."""
+        start = (dt_util.utcnow() - timedelta(days=1)).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        charge, power = "sensor.synthetic_charge_kwh", "sensor.synthetic_battery_w"
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            hass.auth = await auth_manager_from_config(hass, [], [])
+            assert await setup_energy(hass)
+            for minute, value in ((9, 99), (19, 100)):
+                hass.states.async_set(
+                    charge,
+                    str(value),
+                    {"unit_of_measurement": "kWh"},
+                    timestamp=(start + timedelta(minutes=minute)).timestamp(),
+                )
+            for minute in (9, 19) if stale else (9, 13, 16, 19):
+                hass.states.async_set(
+                    power,
+                    str(-6000 - minute),
+                    {"unit_of_measurement": "W"},
+                    timestamp=(start + timedelta(minutes=minute)).timestamp(),
+                )
+            await hass.async_block_till_done()
+            await get_instance(hass).async_block_till_done()
+            end = (start + timedelta(minutes=30)).isoformat()
+            request = {
+                "version": "synthetic-timing",
+                "start": start.isoformat(),
+                "end": end,
+                "battery_timing": {charge: [power, False]},
+                "bindings": {
+                    "terms": [{"entity_id": IMPORT, "sign": 1}, {"entity_id": charge, "sign": -1}],
+                    "solar": [],
+                    "imports": [IMPORT],
+                    "exports": [],
+                    "batteries": [
+                        {
+                            "energy_entity": DISCHARGE,
+                            "charge_energy_entity": charge,
+                            "power_entity": power,
+                        }
+                    ],
+                },
+            }
+            report = await SettlementBridge(hass).capture(request)
+            assert report["request_version"] == request["version"]
+            assert report["frames"] == [] and report["scanned_until"] == end
+            if stale:
+                assert report["battery_timing"] == []
+            else:
+                (witness,) = report["battery_timing"]
+                assert witness[:5] == [
+                    charge,
+                    (start + timedelta(minutes=9)).isoformat(),
+                    (start + timedelta(minutes=19)).isoformat(),
+                    99,
+                    100,
+                ]
+                assert witness[5:] == pytest.approx((0.6, 0.4), abs=0.002)
 
     asyncio.run(scenario())

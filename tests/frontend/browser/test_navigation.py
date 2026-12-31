@@ -972,6 +972,9 @@ def test_appliance_settings_categories_share_navigation_and_operational_links(ap
         page.goto(url + "/appliance-settings" + suffix)
 
     page.goto(url + "/appliance-settings")
+    if "/api/hassio_ingress/" in url:
+        # The SaveBar guards navigation while the ingress session loads appliance settings.
+        expect(page.get_by_text("All changes saved.", exact=True)).to_be_visible()
     for label, suffix, monitor in (
         ("Thermal", "/thermal", "/thermal"),
         ("EV charging", "/ev", "/ev"),
