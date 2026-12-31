@@ -8,6 +8,7 @@ The contract boundary implements base import/export formulas and separate aggreg
 flowchart LR
     subgraph App["EMS app"]
         P["PriceService: typed wholesale cache"] --> T["TariffCalculator"]
+        E["Accepted effective script rates"] -->|"Final import and export rates"| B
         C["ContractSchedule: dated formulas"] --> T
         C --> R["BonusCompiler: dated gates and exact caps"]
         CS["Confirmed counter archive"] --> R
@@ -22,6 +23,7 @@ flowchart LR
     subgraph HA["Home Assistant"]
         I["Thin custom integration: observations and virtual commands"]
         A["User automation: physical control"]
+        H["Tariff script via integration bridge"] --> E
         I --> A
     end
     I --> S
@@ -234,3 +236,20 @@ shows source meters and reproducible arithmetic. See [bonus rules](BONUS-RULES.m
 This panel follows the active supplier contract. It does not create a new opening
 for every price rule. Missing history exposes explicit used-volume confirmation
 against the displayed HA measurement date. Budget refresh preserves unsaved rules.
+
+## Price basis and effective-price adapters
+
+The shared price series declares its basis. A market series has one quote per
+interval. The contract calculator converts that quote to an import and export
+rate with the applicable dated rule. An effective series has an import value
+and a separate export value per interval. The same timeline compositor
+validates and aligns either series. It rejects mixing market and effective
+prices in one selection. The contract calculator passes a complete effective
+pair through unchanged and records that no market quote was used.
+
+The Home Assistant adapter provides an effective series via the paired
+integration. It confines script identifiers, request correlation, strict
+coverage checks and action timeouts to that adapter. The engine consumes two
+effective prices in either case. An effective source owns all per-kWh pricing,
+including any per-kWh bonus. The planner therefore does not apply the separate
+OEP bonus to the source's end price.

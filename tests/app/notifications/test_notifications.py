@@ -16,8 +16,8 @@ from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.planning import PlanningCoordinator
 from open_energy_planner.synthetic import capture
+from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import running
 from tests.app.demand.test_demand_app import definition
 from tests.app.forecast.support.http import configure_forecasts, running_forecasts
 from tests.app.history.test_history_app import prepare

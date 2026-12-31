@@ -9,8 +9,8 @@ from sqlalchemy import event
 
 from open_energy_planner.storage.adapters.activities import ActivityStore
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as archive
+from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import running
 
 
 def test_paid_window_toggle_over_http_during_activity_write(tmp_path, monkeypatch):

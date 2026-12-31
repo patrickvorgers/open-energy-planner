@@ -25,8 +25,8 @@ from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVENTS, PUBLISHED_PRICES
+from tests.app.contract.support.http import CachedFuture
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import CachedFuture
 from tests.app.installation.support.problems import installation_problem
 from tests.app.price.test_prices import published
 from tests.ha_contract.support.metadata import setup_metadata

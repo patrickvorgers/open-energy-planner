@@ -164,7 +164,7 @@ See [solar](SOLAR-FORECASTING.md), [demand](DEMAND-FORECASTING.md) and
 ```mermaid
 flowchart TD
     accTitle: Market prices and contract rate assembly
-    accDescr: Price adapters normalize published prices and predictions. The price service selects usable coverage and the contract layer applies supplier rules before planning.
+    accDescr: Market inputs go through supplier rules. Home Assistant scripts supply validated final rates directly to planning.
     PUBLISHED["Published day-ahead prices<br/>Nord Pool or eligible HA source"] --> ADAPTERS["prices/adapters/<br/>Validate units, intervals and provenance"]
     PREDICTED["Configured market forecast providers"] --> ADAPTERS
     ADAPTERS --> MARKET["prices/service.py<br/>Cache source data and assemble contiguous spot prices"]
@@ -174,6 +174,8 @@ flowchart TD
     PICKER -->|Selected coordinates and timezone| TERMS["Contract configuration<br/>Market area, supplier rules, taxes and bonuses"]
     TERMS --> CONTRACT
     CONTRACT -->|Effective buy and sell rates| LIVE["Live planning inputs"]
+    SCRIPT["Home Assistant tariff script"] --> BRIDGE["Integration bridge and effective price adapter"]
+    BRIDGE -->|Accepted final buy and sell rates| LIVE
     MARKET -->|Source status and original market values| READ["Price API and plan evidence"]
 ```
 

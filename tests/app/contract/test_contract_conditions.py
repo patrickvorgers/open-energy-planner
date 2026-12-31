@@ -12,9 +12,9 @@ from open_energy_planner.contracts.calculation.condition import (
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.wire import contract_document, parse_contract
+from tests.app.contract.support.pricing import NOW
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_bonuses import rule
-from tests.app.contract.test_contract_prices import NOW
 from tests.database.support.archive import make_store
 
 

@@ -460,18 +460,23 @@ def test_cold_synthetic_app_arms_failure_capture_before_start(
 
     slug = provision_supervisor.APP_SLUG
     marker = tmp_path / "apps/data" / slug / CAPTURE_ARM
+    config = tmp_path / "apps/local/open-energy-planner/config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"version":"0.0.0.dev0"}', encoding="utf-8")
     monkeypatch.setattr(provision_supervisor, "SUPERVISOR_ROOT", tmp_path)
     monkeypatch.setenv("OEP_SUPERVISOR_SMOKE", "1" if smoke else "0")
     monkeypatch.setenv("OEP_SUPERVISOR_SOLVER_CAPTURE", "1" if capture_enabled else "0")
     started = False
 
-    def ha(*command):
+    def ha(*command, expected_store_version=None):
         """Inspect the app data at the moment when Supervisor starts the app."""
         nonlocal started
         if command == ("apps",):
             return {"addons": [{"slug": slug}] if installed else []}
         if command == ("apps", "info", slug):
             return {"state": "started" if started else "stopped"}
+        if command == ("store", "reload"):
+            assert expected_store_version == ("0.0.0.dev0" if smoke else None)
         if command == ("apps", "start", slug):
             assert marker.is_file() is (not installed and smoke and capture_enabled)
             assert not marker.with_name(CAPTURE_NEXT).exists()
@@ -943,7 +948,7 @@ def test_update_observes_stopped_state_before_both_database_snapshots(
     pending_states = iter(())
     snapshots = []
 
-    def supervisor(*arguments):
+    def supervisor(*arguments, expected_store_version=None):
         """Model cached state lag and the upstream update's restoration of its observed initial state."""
         nonlocal phase, pending_states
         if arguments[:2] == ("apps", "stop"):
@@ -965,7 +970,9 @@ def test_update_observes_stopped_state_before_both_database_snapshots(
         elif arguments[:2] == ("core", "restart"):
             assert phase == "updated_stopped"
             assert snapshots == ["stopped", "updated_stopped"]
-        elif arguments[:2] not in (("store", "reload"), ("apps", "start")):
+        elif arguments[:2] == ("store", "reload"):
+            assert expected_store_version == "0.0.0.dev1"
+        elif arguments[:2] != ("apps", "start"):
             pytest.fail("Unexpected Supervisor operation")
         return {}
 
