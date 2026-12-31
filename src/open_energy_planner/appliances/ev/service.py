@@ -120,14 +120,29 @@ def _scheduled_startup(plan, point_id, session, now):
     """Cover a valid planned start that precedes the reporting of its local request."""
     if not plan or now >= instant(plan["valid_until"]):
         return None
-    if any(
-        row["point_id"] == point_id and "continuation_until" in row
-        for row in plan.get("ev_context", {}).get("work", [])
-    ):
-        return None
     started = _contiguous_request_start(plan["steps"], point_id, session, now)
-    until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS) if started else None
+    if not started:
+        return None
+    work = next(
+        (row for row in plan.get("ev_context", {}).get("work", []) if row["point_id"] == point_id),
+        {},
+    )
+    until = (
+        _archived_startup_until(plan, point_id, session)
+        if "continuation_until" in work
+        else started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
+    )
     return until if until and now < until else None
+
+
+def _archived_startup_until(plan, point_id, session):
+    """Reuse the original startup deadline carried in the prior immutable EV work."""
+    problem = plan.get("input_snapshot", {}).get("problem", {})
+    for row in problem.get("ev_work", ()):
+        if (row["point_id"], row["session_id"], row["vehicle_id"]) == (point_id, *session):
+            delay = row.get("startup_delay_s", 0)
+            return instant(row["ready_at"]) + timedelta(seconds=delay) if delay else None
+    return None
 
 
 def _contiguous_request_start(steps, point_id, session, now):

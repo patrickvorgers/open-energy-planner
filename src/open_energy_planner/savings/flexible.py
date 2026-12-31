@@ -7,7 +7,7 @@ from math import exp, expm1, fsum
 from open_energy_planner.appliances.ev.model import EV_ENERGY_TOLERANCE_KWH, EVWork, delivered_power
 from open_energy_planner.appliances.thermal.model import ThermalWork, active_hours
 from open_energy_planner.core.electrical import PHASES, phase_share
-from open_energy_planner.core.units import WATTS_PER_KW
+from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 
 from .context import physical_context
 from .model import ENERGY_TOLERANCE_KWH
@@ -118,7 +118,8 @@ def _charge(work, step, remaining, available_w):
     while connection admission uses the actual on-power. No prices are read.
     """
     end = step.start + timedelta(hours=step.duration_h)
-    hours = work.credited_hours(step.start, min(end, work.deadline))
+    start = max(step.start, work.ready_at)
+    hours = max(0, (min(end, work.deadline) - start).total_seconds()) / SECONDS_PER_HOUR
     power = min(work.maximum_w, max(0, int(available_w + REFERENCE_POWER_TOLERANCE_W)))
     minimum_w = work.maximum_w if work.control == "on_off" else work.minimum_w
     if power < minimum_w or remaining <= ENERGY_TOLERANCE_KWH:
@@ -126,12 +127,17 @@ def _charge(work, step, remaining, available_w):
     rate = delivered_power(power, work.delivery_points) / WATTS_PER_KW
     duration = min(hours, remaining / rate) if rate else 0.0
     energy = power * duration / WATTS_PER_KW
-    return {
-        "session_id": work.session_id,
-        "ac_kwh": energy,
-        "stored_kwh": rate * duration,
-        "power_w": energy * WATTS_PER_KW / step.duration_h,
-    }, power if duration else 0.0
+    credited_hours = work.credited_hours(start, start + timedelta(hours=duration))
+    return (
+        {
+            "session_id": work.session_id,
+            "ac_kwh": energy,
+            "stored_kwh": rate * credited_hours,
+            "power_w": energy * WATTS_PER_KW / step.duration_h,
+        },
+        power if duration else 0.0,
+        rate * duration,
+    )
 
 
 def _phase_headroom(problem, step, vehicles, thermal, heaters):
@@ -161,10 +167,10 @@ def _charge_vehicles(vehicles, step, remaining, available_w, headroom):
             (headroom[phase] / share for phase, share in shares.items() if share),
             default=available_w,
         )
-        row, on_power = _charge(
+        row, on_power, maximum_receipt = _charge(
             work, step, remaining[work.session_id], min(available_w, phase_power)
         )
-        remaining[work.session_id] -= row["stored_kwh"]
+        remaining[work.session_id] -= maximum_receipt
         available_w = max(0, available_w - on_power)
         for phase, share in shares.items():
             headroom[phase] -= share * on_power

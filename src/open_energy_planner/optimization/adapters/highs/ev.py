@@ -123,6 +123,7 @@ def declare(context, problem):
             binding.ports.update(
                 ac=(0,) * len(problem.intervals),
                 stored=(0,) * len(problem.intervals),
+                receipt=(0,) * len(problem.intervals),
                 power=(0,) * len(problem.intervals),
                 on=(0,) * len(problem.intervals),
             )
@@ -138,7 +139,11 @@ def declare(context, problem):
             power_rows.append(power)
             on_rows.append(on)
         binding.ports.update(
-            ac=tuple(ac_rows), stored=tuple(stored_rows), power=tuple(power_rows), on=tuple(on_rows)
+            ac=tuple(ac_rows),
+            stored=tuple(stored_rows),
+            receipt=tuple(max_rows),
+            power=tuple(power_rows),
+            on=tuple(on_rows),
         )
         if controls:
             native.addConstr(sum(max_rows) <= work.required_kwh)
@@ -251,11 +256,11 @@ def _feasible_ev_solution(native, solution):
 
 
 def _departure_priorities(context, ev_work):
-    """Yield the useful energy objective and target for each active departure group."""
+    """Rank possible useful delivery without penalizing uncertainty about an active start."""
     for departure in sorted({work.deadline for work in ev_work}):
         matching = tuple(work for work in ev_work if work.deadline == departure)
         expression = sum(
-            sum(context.binding("ev:" + work.session_id).ports["stored"]) for work in matching
+            sum(context.binding("ev:" + work.session_id).ports["receipt"]) for work in matching
         )
         if not isinstance(expression, (int, float)):
             yield expression, sum(work.required_kwh for work in matching)

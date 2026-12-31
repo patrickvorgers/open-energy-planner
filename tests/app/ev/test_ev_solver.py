@@ -455,3 +455,13 @@ def test_startup_reserves_full_grid_power_without_crediting_unconfirmed_energy()
     assert plan.flows[0].ev[0].power_w == 11000
     assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(2.75)
     assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(2.31)
+
+
+def test_startup_credit_uncertainty_does_not_move_a_cheaper_safe_opening_charge():
+    """A 0.6 kWh maximum receipt stays in the cheap opening pulse and credits 0.435 kWh."""
+    inputs = problem((work(startup_delay_s=60),), prices=(0.10, 0.50))
+    plan = solve(inputs)
+    assert plan.flows[0].ev[0].power_w == 11000
+    assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(2 / 3)
+    assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(0.435)
+    assert plan.costs.cash_cost == pytest.approx(1 / 15)

@@ -719,6 +719,29 @@ def test_scheduled_start_can_overlap_replanning_before_the_first_power_report(se
     (replacement,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
     assert replacement.ready_at == now
     assert replacement.startup_delay_s == 59
+    plan["ev_context"] = {
+        "work": [
+            {"point_id": POINT, "continuation_until": (now + timedelta(seconds=155)).isoformat()}
+        ]
+    }
+    plan["input_snapshot"] = {
+        "problem": {
+            "ev_work": [
+                {
+                    "point_id": POINT,
+                    "session_id": SESSION,
+                    "vehicle_id": CAR,
+                    "ready_at": replacement.ready_at.isoformat(),
+                    "startup_delay_s": replacement.startup_delay_s,
+                }
+            ]
+        }
+    }
+    plan["steps"][0]["start"] = now.isoformat()
+    second = NOW + timedelta(seconds=44)
+    (continued,) = service.work(second, "Europe/Amsterdam", current_plan=plan)
+    assert continued.ready_at == second
+    assert continued.startup_delay_s == 16
     now = NOW + timedelta(seconds=60)
     (expired,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
     assert expired.ready_at == now + timedelta(seconds=155)

@@ -464,11 +464,15 @@ allowance. Adjacent plan versions and nonzero setpoint changes do not reset it.
 
 The planner can provisionally use the start of the still-valid published command
 when a planning boundary falls before that request reaches the next Home
-Assistant capture. The integration admits early startup continuation only while
+Assistant capture. A further replacement reads the deadline from the prior
+plan's immutable startup input. The integration admits early startup continuation only while
 its own already-published request still qualifies. The optimizer reserves the
 full requested AC capacity and discounts unconfirmed useful energy during the
 remaining startup time. The independent validator checks both the credited
 energy and the target limit using the maximum possible actual energy.
+Departure priorities use that same maximum possible delivery so uncertainty
+cannot push an otherwise preferable opening charge to a later interval. The
+Savings reference applies the same physical capacity and credits.
 
 A continuing on/off point requires measured power within 500 W of its fixed
 rating. A variable point requires measured power within its configured range
