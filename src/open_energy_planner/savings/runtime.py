@@ -525,7 +525,7 @@ class SavingsRuntime:
         frames, start, scanned = _settlement_frames(pending, body, now)
         _validate_meter_bindings(pending["bindings"], body, frames)
         if pending.get("battery_timing"):
-            self._receive_timing(pending, body, (start, scanned), now)
+            self._receive_timing(pending, body, (start, scanned))
             return
         context = json.loads(
             json.dumps(
@@ -557,7 +557,7 @@ class SavingsRuntime:
             if start < previous:
                 self.documents.write("recovery.json", {"end": scanned.isoformat()})
 
-    def _receive_timing(self, pending, body, window, now):
+    def _receive_timing(self, pending, body, window):
         """Commit a comparison witness and recovery cursor independently of raw quarter frames."""
         start, scanned = window
         boundary = start + SETTLEMENT_INTERVAL
@@ -570,9 +570,12 @@ class SavingsRuntime:
         admitted = admit_timing(pending, body["battery_timing"], start, scanned)
         rows = self.store.frames(boundary, end=scanned, limit=1) if admitted else []
         frame = parse_frame(rows[0]["frame"]) if rows else None
+        provisional = self.store.day(finalized=False) if frame is not None else None
         with self.documents.transaction():
-            if frame is not None and frame.start == boundary:
-                retain_timing(self.documents, frame, admitted, now)
+            if provisional is not None and frame.start == boundary:
+                retain_timing(
+                    self.documents, frame, admitted, datetime.fromisoformat(provisional["start"])
+                )
             self.documents.write("recovery.json", {"end": scanned.isoformat()})
 
     def overview(self, start, end, revision=None):

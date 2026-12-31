@@ -277,11 +277,14 @@ def _assert_timing_cash(report, original, case):
         assert cash["coverage_seconds"] == 900
 
 
-def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("day_age", [1, 10])
+def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(
+    tmp_path, monkeypatch, day_age
+):
     """The first 0.6 kWh move is insufficient. A later 0.5 kWh witness repairs both quarters."""
     before, after, context = _late_battery_quarters()
     boundary = after.start
-    now = START + timedelta(days=1)
+    now = START + timedelta(days=day_age)
     charge = "sensor.second_charge"
     before = replace(before, channels={**before.channels, "sensor.import": 1.2, charge: 0})
     after = replace(
@@ -319,7 +322,8 @@ def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(tmp_
         runtime = SavingsRuntime(store, documents, plans)
         # A retained tail lets the recovery cursor wrap without competing measurement gaps.
         quarter = timedelta(minutes=15)
-        tail_count = (now.replace(hour=0) - after.end) // quarter
+        day_end = START.replace(hour=0) + timedelta(days=1)
+        tail_count = (day_end - after.end) // quarter
         tail = [
             replace(
                 before, start=after.end + index * quarter, end=after.end + (index + 1) * quarter
@@ -329,7 +333,11 @@ def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(tmp_
         store.put_frames((before, after, *tail), context)
         original = store.frames()
         documents.write("capture.json", {"end": now.isoformat()})
-        daily.DailySavings(runtime).process(selected_contract, now, site)
+        first_report = daily.DailySavings(runtime).process(selected_contract, now, site)
+        assert first_report["finalized_at"] is None
+        # Revisit the old provisional day once the worker has caught up to today.
+        caught_up = {"timezone": site.timezone, "next": now.date().isoformat()}
+        documents.write("daily-progress.json", caught_up)
         first = runtime.request(settings)
         assert set(first["battery_timing"]) == {"sensor.charge", charge}
         runtime.receive(first, _timing_reply(first, boundary, "valid"), now, site)
@@ -345,7 +353,9 @@ def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(tmp_
         reply["battery_timing"][0][0] = charge
         reply["battery_timing"][0][3:] = [20, 20.5, 0.5, 0]
         restarted.receive(second, reply, now, site)
+        documents.write("daily-progress.json", caught_up)
         repaired = savings.process(selected_contract, now, site)
+        assert repaired["day"] == first_report["day"]
         assert repaired["cash"]["actual_cost"] == pytest.approx(0.416)
         assert repaired["cash"]["without_battery_cost"] == pytest.approx(0.036)
         assert repaired["cash"]["coverage_seconds"] == repaired["cash"]["estimated_seconds"] == 1800

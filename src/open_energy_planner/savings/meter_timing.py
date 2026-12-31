@@ -1,7 +1,7 @@
 """Use bounded battery timing evidence only for the measured cash comparison."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from math import isclose, isfinite
 
 from open_energy_planner.history.model import MAX_CUMULATIVE_ENERGY_KWH
@@ -10,7 +10,6 @@ from .accounting import measured_cash_flows
 from .model import ENERGY_TOLERANCE_KWH, MAX_ENERGY_KWH, SETTLEMENT_INTERVAL, energy
 
 TIMING_DOCUMENT = "meter-timing.json"
-TIMING_HISTORY = timedelta(days=6)
 MAX_TIMING_BOUNDARIES = 6 * 96
 TIMING_GAP = (
     "The energy meters imply negative household consumption. "
@@ -100,21 +99,22 @@ def _witness_meter(row, meters, seen):
     return meter
 
 
-def retain_timing(documents, frame, admitted, now):
-    """Keep original-counter-matched witnesses and fill in missing meters on later attempts."""
+def retain_timing(documents, frame, admitted, oldest_provisional_start):
+    """Keep accepted witnesses for open days, without evicting them to admit another boundary."""
     matched = {
         meter: witness
         for meter, witness in admitted.items()
         if meter in frame.channels and _matches_counter(frame, meter, witness[1:])
     }
-    if not matched:
+    if not matched or frame.start < oldest_provisional_start:
         return
-    cutoff = boundary_key(now - TIMING_HISTORY)
+    cutoff = boundary_key(oldest_provisional_start)
     retained = {key: value for key, value in read_timing(documents).items() if key >= cutoff}
     boundary = boundary_key(frame.start)
+    if boundary not in retained and len(retained) >= MAX_TIMING_BOUNDARIES:
+        return
     retained[boundary] = {**matched, **retained.get(boundary, {})}
-    dates = sorted(retained)[-MAX_TIMING_BOUNDARIES:]
-    documents.write(TIMING_DOCUMENT, {key: retained[key] for key in dates})
+    documents.write(TIMING_DOCUMENT, retained)
 
 
 def _apply_charge_shift(before, after, bindings, evidence):

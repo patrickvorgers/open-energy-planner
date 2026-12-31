@@ -1684,8 +1684,10 @@ observed cumulative counter increment and `shifted_kwh` is its independently
 supported share before the boundary. All three energy fields are in kWh. Intake
 checks the witness against the archived start meter reading and delta. Later
 receipts can add missing meters without replacing an accepted witness. Writes
-advance `recovery.json` in the same transaction, retain at most 576 boundaries
-and prune entries older than six days. Only provisional daily comparisons use
+advance `recovery.json` in the same transaction and prune boundaries earlier
+than the oldest provisional day. At the limit of 576 boundaries, existing
+provisional witnesses can be completed while new boundaries wait for capacity.
+Only provisional daily comparisons use
 this evidence. It leaves original `oep_settlement_frames`, `capture.json` and
 the measured grid cost untouched. The document uses the existing JSON store
 and transfers with the archive.
