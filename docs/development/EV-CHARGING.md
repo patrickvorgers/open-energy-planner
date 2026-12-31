@@ -457,7 +457,9 @@ Assistant handover. After Home Assistant first publishes positive requested powe
 the physical start has a separate 60-second allowance. The integration records the
 original request time for the same car, charge point and physical session. Zero
 or different measured power during that allowance does not constitute a sustained
-deviation. A replacement can continue the same request during the remaining
+deviation. The separate grid-deviation check only discounts the unconfirmed
+charging demand that can explain lower net draw. Excess draw and other device
+changes are evaluated as usual. A replacement can continue the same request during the remaining
 allowance. Adjacent plan versions and nonzero setpoint changes do not reset it.
 
 The planner can provisionally use the start of the still-valid published command

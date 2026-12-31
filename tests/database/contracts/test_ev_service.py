@@ -690,6 +690,7 @@ def test_startup_does_not_trigger_a_power_deviation_until_its_original_deadline(
             body["points"][0].pop("startup")
         service.receive(body, now)
         assert service.execution_deviated(plan, now) is deviated
+        assert service.startup_grid_allowance(plan, now) == (11000 if seconds < 60 else 0)
 
 
 @pytest.mark.parametrize("control", ["on_off", "variable"])

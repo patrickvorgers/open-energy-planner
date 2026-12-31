@@ -145,6 +145,18 @@ def _scheduled_startup(plan, point_id, session_id, vehicle_id, now):
     return None
 
 
+def _unconfirmed_startup_power(actual, command, now):
+    """Bound the explainable decrease in grid draw to the unsettled EV setpoint."""
+    power = command.get("power_w") or 0
+    if (
+        power <= 0
+        or actual.get("session_id") != command.get("session_id")
+        or not _reported_startup(actual, command.get("vehicle_id"), now)
+    ):
+        return 0
+    return max(0, power - (actual.get("power_w") or 0))
+
+
 def _execution_advice(deviation):
     """Explain a sustained charging mismatch using only the admitted evidence."""
     if deviation is None:
@@ -776,6 +788,16 @@ class EVService:
         return any(
             not deviation["acknowledged"]
             for deviation in self.confirmed_power_deviations(now).values()
+        )
+
+    def startup_grid_allowance(self, plan, now):
+        """Explain only the missing AC demand of currently starting, commanded sessions."""
+        active = self._current_execution_step(plan, now)
+        if active is None:
+            return 0
+        return sum(
+            _unconfirmed_startup_power(actual, active["devices"].get(actual["id"], {}), now)
+            for actual in self.live(now)
         )
 
     @staticmethod
