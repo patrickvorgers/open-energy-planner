@@ -27,7 +27,7 @@ const monthlyEditors = new WeakMap();
 const locationEditors = new WeakMap();
 let installationPlace = {};
 const activeStarts = {};
-const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
+const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, canDiscard: () => editing, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
 async function api(path, method = "GET", body, signal) {
@@ -35,8 +35,14 @@ async function api(path, method = "GET", body, signal) {
         method, headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${message(await response.text())}`, {cause: response.status});
+    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${contractErrorMessage(await response.text())}`, {cause: response.status});
     return response.json();
+}
+
+/** Translate indexed validation messages while retaining the position from the API. */
+function contractErrorMessage(text) {
+    const rule = /^(Price rule|Bonus rule) (\d+): (.+)$/.exec(text);
+    return rule ? message(`${rule[1]} {0}: ${rule[3]}`, rule[2]) : message(text);
 }
 
 function changed(event) {
@@ -533,7 +539,7 @@ function showPreviewFailure(error) {
     const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
     find("preview-contract").hidden = !retryable;
     const reason = timedOut ? message("The rate check timed out") : error.message;
-    say(message("{0}. Changes remain unsaved.", reason));
+    say(message("{0}. Changes remain unsaved.", reason.replace(/\.$/, "")));
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
@@ -979,7 +985,7 @@ find("contract-editor").onsubmit = async (event) => {
         if (revision === savedRevision) { previewed = -1; showSavedRules(result); editing = false; saveState.loaded(); selectPeriod(selectedPeriod); say("Contract saved. New planning and affected cost evaluations use this revision. Original plans are preserved."); }
         else say("Previous draft saved. Your newer edits remain unsaved. Preview them before saving.");
         await budgets();
-    } catch (error) { say(message("{0}. Your edits are retained.", error.message)); }
+    } catch (error) { say(message("{0}. Your edits are retained.", error.message.replace(/\.$/, ""))); }
     finally { busy = false; saveState.end(); syncEditor(); if (revision !== savedRevision) previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS); }
 };
 
@@ -1035,8 +1041,7 @@ function syncEditorActions(locked) {
     for (const id of ["edit-period", "add-period"]) find(id).disabled = locked;
     find("price-rule-select").disabled = locked || editing;
     for (const id of ["duplicate-period", "delete-period"]) find(id).disabled = locked;
-    // Cancel also exits explicit edit mode when no values changed.
-    if (editing && !locked) find("reload-contract").disabled = false;
+    saveState.update();
 }
 
 find("reload-contract").textContent = message("Cancel");

@@ -1334,7 +1334,12 @@ def test_legacy_contract_with_undefined_added_example_remains_readable(archive, 
     assert sample["market"] == 0.2
     assert sample["buy_price" if kind == "import" else "extra_rate"] is None
     assert sample["issue"] == "undefined_rate_example"
-    with pytest.raises(ValueError, match="Undefined illustrative contract rate"):
+    guidance = (
+        "Price rule 1: Correct the import formula."
+        if kind == "import"
+        else "Bonus rule 1: Check the bonus settings."
+    )
+    with pytest.raises(ValueError, match=guidance):
         parse_contract(body, NOW)
 
 

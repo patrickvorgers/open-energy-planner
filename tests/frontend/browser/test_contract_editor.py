@@ -302,7 +302,9 @@ def test_contract_editor_previews_saves_and_preserves_conflicting_edits(app_page
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     edit_price_rule(page)
     page.get_by_label("Import formula", exact=True).fill("__import__('os')")
-    expect(page.locator("#contract-status")).to_contain_text("Invalid or unsupported")
+    expect(page.locator("#contract-status")).to_contain_text(
+        "Price rule 1: Correct the import formula."
+    )
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()
 
 
@@ -912,6 +914,36 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
 
     _save_and_check_copied_price_rule(page, url, headers, draft)
+
+
+def test_cancel_restored_contract_edit_allows_selecting_another_rule(app_page):
+    """Exit an unchanged edit without writing and reopen another saved price rule."""
+    page, url = app_page
+    headers, before = _seed_duplicate_price_rules(page, url, 2026)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+
+    selector = page.locator("#price-rule-select")
+    selector.select_option("0")
+    page.get_by_role("button", name="Edit price rule", exact=True).click()
+    formula = page.locator("#contract-periods > details:not([hidden])").get_by_label(
+        "Import formula", exact=True
+    )
+    original = formula.input_value()
+    formula.fill("market +")
+    expect(page.locator("#contract-save-state")).to_contain_text(
+        "Price rule 1: Correct the import formula."
+    )
+    formula.fill(original)
+    expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()
+    cancel = page.get_by_role("button", name="Cancel", exact=True)
+    expect(cancel).to_be_enabled()
+    cancel.click()
+    expect(page.locator("#contract-summary")).to_contain_text(original)
+    selector.select_option("1")
+    expect(selector).to_have_value("1")
+    assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
 
 
 def _save_three_price_rule_periods(page, url):

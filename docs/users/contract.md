@@ -29,6 +29,8 @@ in Home Assistant general settings before editing the contract.
 
 Give a price rule an optional name of up to 80 characters, such as **Winter 2027**. The rule selector shows the name alongside the start date and status. Clear the name to return to the default **Price rule** label. The name is for recognition and has no effect on rates or planning decisions. Older app versions can still read the tariffs after a rollback and use the standard unnamed label.
 
+If the rate check identifies a price rule or bonus rule, correct the indicated field. Rule numbers in validation messages count from the oldest rule in the submitted list. Choose **Cancel** to close the editor and select another saved rule, including after restoring the original values.
+
 To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same optional name, supplier start, import and export formulas, and optional export bonus settings. The default is 1 January of the year after the latest saved rule starts, even when you copy an older rule. Adjust the date and any changed terms, check the rate examples, then choose **Save contract** to apply them.
 
 [![A saved January 2027 bonus rule with separate base export and bonus formulas, monthly hours, annual allowance and battery-export protection.](../assets/contract-rule.png)](../assets/contract-rule.png)
