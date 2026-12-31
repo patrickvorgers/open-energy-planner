@@ -361,6 +361,90 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "guidance"),
+    [
+        ("import_formula", "market +", "Price rule 2: Correct the import formula."),
+        ("export_formula", "1 / market", "Price rule 2: Correct the export formula."),
+        (
+            "contract_start",
+            "2026-02-30T00:00:00+00:00",
+            "Price rule 2: Enter a valid contract start date.",
+        ),
+        (
+            "bonuses",
+            [
+                {
+                    "rule_id": "annual-cap",
+                    "effective_from": "2030-01-01T00:00:00+00:00",
+                    "rate_formula": "0.03",
+                    "cap_kwh": -1,
+                }
+            ],
+            "Bonus rule 1: Enter a valid annual export cap.",
+        ),
+        (
+            "bonuses",
+            [
+                {
+                    "rule_id": "negative-bonus",
+                    "effective_from": "2030-01-01T00:00:00+00:00",
+                    "rate_formula": "-0.03",
+                    "cap_kwh": 1000,
+                }
+            ],
+            "Bonus rule 1: Check the bonus settings.",
+        ),
+    ],
+)
+def test_new_contract_rule_reports_the_same_input_problem_in_preview_and_save(
+    tmp_path, field, value, guidance
+):
+    """Report the affected field on both routes, then accept the corrected new-year rule."""
+
+    async def scenario():
+        """Keep the saved revision through rejection and save the repaired draft."""
+        async with running(tmp_path) as (session, url):
+            async with session.put(url + "/v1/contracts", json=settings()) as response:
+                assert response.status == 200
+                saved = await response.json()
+
+            body = settings()
+            body["expected_version"] = saved["version"]
+            previous = body["periods"][0]
+            start = "2030-01-01T00:00:00+00:00"
+            previous["effective_until"] = start
+            new_rule = {
+                **previous,
+                "effective_from": start,
+                "effective_until": None,
+                "import_formula": "(market + 0.08802) * 1.21 + 0.020496",
+                "export_formula": "market",
+            }
+            body["periods"].append(new_rule)
+            invalid = (
+                {**body, "bonuses": value}
+                if field == "bonuses"
+                else {**body, "periods": [previous, {**new_rule, field: value}]}
+            )
+
+            for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
+                async with session.request(method, url + path, json=invalid) as response:
+                    assert response.status == 400
+                    assert await response.text() == guidance
+            assert read_current(tmp_path, ContractStore).version == saved["version"]
+
+            async with session.post(url + "/v1/contracts/preview", json=body) as response:
+                assert response.status == 200
+            async with session.put(url + "/v1/contracts", json=body) as response:
+                assert response.status == 200
+                corrected = await response.json()
+            assert corrected["periods"][1]["effective_from"] == start
+            assert corrected["periods"][1]["export_formula"] == "market"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("lookalike", [False, True])
 def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
     tmp_path, monkeypatch, caplog, lookalike
@@ -382,7 +466,11 @@ def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
         async with running(tmp_path) as (session, url):
             body = settings()
             body["periods"][0]["name"] = f"{sentinel}\nsecond line"
-            expected = "Invalid or unsupported contract formulas" if lookalike else guidance
+            expected = (
+                "Contract settings could not be validated. Check the rules and try again."
+                if lookalike
+                else guidance
+            )
             for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
                 caplog.clear()
                 async with session.request(method, url + path, json=body) as response:

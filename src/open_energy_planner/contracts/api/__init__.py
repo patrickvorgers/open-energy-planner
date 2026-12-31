@@ -24,6 +24,7 @@ from open_energy_planner.contracts.notifications import (
     negative_export_notifications,
 )
 from open_energy_planner.contracts.wire import (
+    ContractFieldError,
     bonus_document,
     contract_document,
     counter_document,
@@ -41,14 +42,25 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _contract_validation_error(error):
-    """Return a fixed name correction or the existing contract formula error."""
+    """Return only owned input guidance and keep unexpected failures private."""
+    safe_messages = (
+        PRICE_RULE_NAME_ERROR,
+        "The contract start cannot be later than its price rule",
+        "Contract period must be positive",
+        "Price rules require increasing unique starts and continuous coverage",
+        "The last price rule must remain active until replaced",
+        "Bonus rules require unique effective dates. Only one rule can be active",
+        "Bonus versions must retain a unique date and the same counter period",
+    )
+    if type(error) is ContractFieldError:
+        safe_messages = (*safe_messages, error.public_message)
     return web.HTTPBadRequest(
         text=request_error_message(
             error,
             logger=_LOGGER,
             operation="Contract validation",
-            safe_messages=(PRICE_RULE_NAME_ERROR,),
-            fallback="Invalid or unsupported contract formulas",
+            safe_messages=safe_messages,
+            fallback="Contract settings could not be validated. Check the rules and try again.",
         )
     )
 
