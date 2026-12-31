@@ -255,17 +255,11 @@ def _tariff_period_document(period):
     """Preserve the editable period boundaries and original formula text."""
     return {
         "effective_from": period.effective_from.isoformat(),
-        "effective_until": period.effective_until.isoformat()
-        if period.effective_until
-        else None,
+        "effective_until": period.effective_until.isoformat() if period.effective_until else None,
         "import_formula": period.import_formula.text,
         "export_formula": period.export_formula.text,
         **({"name": period.name} if period.name else {}),
-        **(
-            {"contract_start": period.contract_start.isoformat()}
-            if period.contract_start
-            else {}
-        ),
+        **({"contract_start": period.contract_start.isoformat()} if period.contract_start else {}),
     }
 
 
