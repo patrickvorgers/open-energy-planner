@@ -16,6 +16,8 @@ window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
 });
 const AUTO_PREVIEW_DELAY_MS = 600;
 const PREVIEW_TIMEOUT_MS = 10000;
+const TARIFF_SCRIPT_TEST_TIMEOUT_MS = 85000;
+const TARIFF_SCRIPT_TEST_POLL_MS = 750;
 const BONUS_HISTORY_REFRESH_MS = 3000;
 let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
@@ -1240,7 +1242,7 @@ async function testTariffScript() {
     clearScriptTest();
     const controller = new AbortController();
     scriptTest = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(85000)]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TARIFF_SCRIPT_TEST_TIMEOUT_MS)]);
     const status = find("script-rate-status");
     status.textContent = message("Waiting for Home Assistant script rates.");
     syncTariffSource();
@@ -1250,7 +1252,7 @@ async function testTariffScript() {
         }, signal);
         let result;
         do {
-            await new Promise(resolve => setTimeout(resolve, 750));
+            await new Promise(resolve => setTimeout(resolve, TARIFF_SCRIPT_TEST_POLL_MS));
             result = await api("v1/contracts/script-test/" + encodeURIComponent(requestId), "GET", undefined, signal);
         } while (result.pending);
         if (result.error) throw new Error(result.error);
