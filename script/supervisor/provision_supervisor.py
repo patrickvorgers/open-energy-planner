@@ -14,10 +14,9 @@ import shutil
 import socket
 import subprocess
 from functools import cache
-from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 from script.home_assistant.bootstrap import provision_ha
 from script.provisioning import device_examples as provision_device_examples
@@ -38,8 +37,6 @@ POLL_SECONDS = 2
 APP_REQUEST_TIMEOUT_SECONDS = 5
 MAX_CLI_DIAGNOSTIC_CHARACTERS = 4096
 STORE_RELOAD_TIMEOUT_SECONDS = 180
-MAX_STORE_RESPONSE_BYTES = 65536
-PRIVATE_SUPERVISOR_ADDRESS = "172.30.32.2"
 DOCKER = ["docker", "--host", "unix:///run/docker.sock"]
 
 
@@ -65,10 +62,10 @@ class IsolationError(RuntimeError):
     """Reject a permanent environment ownership failure before provisioning can mutate anything."""
 
 
-def run(*arguments):
+def run(*arguments, timeout=PROCESS_TIMEOUT_SECONDS):
     """Capture subprocess output privately. Administration credentials must never reach logs."""
     return subprocess.check_output(
-        list(arguments), text=True, stderr=subprocess.PIPE, timeout=PROCESS_TIMEOUT_SECONDS
+        list(arguments), text=True, stderr=subprocess.PIPE, timeout=timeout
     ).strip()
 
 
@@ -130,78 +127,55 @@ def wait_for(
     raise RuntimeError(f"Timed out waiting for {description}") from last_error
 
 
-class NoSupervisorRedirects(HTTPRedirectHandler):
-    """Never forward the private Supervisor credential to a redirected endpoint."""
+def _wait_for_store_version(expected_version, deadline):
+    """Verify the exact app version through a read-only CLI call after a slow store refresh."""
 
-    def redirect_request(self, *_args):
-        """Reject every redirect instead of constructing an authenticated follow-up request."""
-        return
+    def store_has_version():
+        """Ignore unrelated apps and versions still present in the store cache."""
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        apps = ha("store", "apps", timeout=remaining)["addons"]
+        return monotonic() < deadline and any(
+            app["slug"] == APP_SLUG and app["version_latest"] == expected_version for app in apps
+        )
 
-
-def _acceptance_store_token():
-    """Read the credential from the verified private Supervisor and CLI containers."""
-    try:
-        cli, supervisor = json.loads(run(*DOCKER, "inspect", "hassio_cli", "hassio_supervisor"))
-        if (
-            cli["Name"] != "/hassio_cli"
-            or supervisor["Name"] != "/hassio_supervisor"
-            or supervisor["NetworkSettings"]["Networks"]["hassio"]["IPAddress"]
-            != PRIVATE_SUPERVISOR_ADDRESS
-        ):
-            raise ValueError("Unexpected private Supervisor identity")
-        tokens = [
-            value.partition("=")[2]
-            for value in cli["Config"]["Env"]
-            if value.startswith("SUPERVISOR_TOKEN=")
-        ]
-        if len(tokens) != 1 or not re.fullmatch(r"[A-Za-z0-9._~-]+", tokens[0]):
-            raise ValueError("Invalid private Supervisor credential")
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
-        raise RuntimeError("Cannot verify private Supervisor store access") from None
-    return tokens[0]
-
-
-def reload_acceptance_store():
-    """Reload only the disposable Supervisor store without the CLI's fixed 30-second timeout."""
-    if os.environ.get("OEP_SUPERVISOR_SMOKE") != "1":
-        raise IsolationError("Direct store reload requires disposable Supervisor acceptance")
-    require_private_engine()
-    token = _acceptance_store_token()
-    request = Request(
-        f"http://{PRIVATE_SUPERVISOR_ADDRESS}/store/reload",
-        method="POST",
-        headers={"Authorization": f"Bearer {token}"},
+    wait_for(
+        store_has_version,
+        "the expected local app version in the store",
+        timeout=deadline - monotonic(),
     )
-    opener = build_opener(ProxyHandler({}), NoSupervisorRedirects())
-    try:
-        with opener.open(request, timeout=STORE_RELOAD_TIMEOUT_SECONDS) as response:
-            if response.status != 200:
-                raise ValueError("Unsuccessful HTTP response")
-            payload = response.read(MAX_STORE_RESPONSE_BYTES + 1)
-        if len(payload) > MAX_STORE_RESPONSE_BYTES:
-            raise ValueError("Oversized Supervisor response")
-        result = json.loads(payload)
-        if not isinstance(result, dict) or result.get("result") != "ok":
-            raise ValueError("Unsuccessful Supervisor response")
-    except (OSError, ValueError, HTTPException):
-        # Response bodies and transport exceptions may contain the private credential.
-        raise RuntimeError("Private Supervisor store reload failed or timed out") from None
-    return result.get("data", {})
 
 
-def ha(*arguments):
+def _recover_store_reload(arguments, expected_version, diagnostic, started):
+    """Wait for version evidence only when the CLI timed out reading the reload response."""
+    if arguments != ("store", "reload") or expected_version is None:
+        return False
+    if not re.search(
+        r'Post "[^"\r\n]+/store/reload": (?:'
+        r"read (?:tcp\S*|unix) [^\r\n]+: i/o timeout"
+        r"|context deadline exceeded \(Client\.Timeout exceeded while awaiting headers\))",
+        diagnostic,
+    ):
+        return False
+    _wait_for_store_version(expected_version, started + STORE_RELOAD_TIMEOUT_SECONDS)
+    return True
+
+
+def ha(*arguments, expected_store_version=None, timeout=None):
     """Require a successful actual Supervisor response, without printing potentially private fields."""
     from script.supervisor.diagnostics import redact_diagnostics
 
-    if arguments == ("store", "reload") and os.environ.get("OEP_SUPERVISOR_SMOKE") == "1":
-        return reload_acceptance_store()
     operation = " ".join(arguments[:2])
+    started = monotonic()
     try:
-        result = json.loads(run("ha", *arguments, "--raw-json"))
+        options = {} if timeout is None else {"timeout": timeout}
+        result = json.loads(run("ha", *arguments, "--raw-json", **options))
     except subprocess.CalledProcessError as error:
-        details = redact_diagnostics((error.output or "") + "\n" + (error.stderr or ""))[
-            :MAX_CLI_DIAGNOSTIC_CHARACTERS
-        ]
+        diagnostic = (error.output or "") + "\n" + (error.stderr or "")
+        if _recover_store_reload(arguments, expected_store_version, diagnostic, started):
+            return {}
+        details = redact_diagnostics(diagnostic)[:MAX_CLI_DIAGNOSTIC_CHARACTERS]
         # CLI arguments can contain private options. Retain only the action and redacted response.
         raise RuntimeError(
             f"Supervisor command failed ({operation}, exit {error.returncode}): {details}"
@@ -519,7 +493,10 @@ def _ensure_app_started(app_changed):
     """Reconcile the app source and wait for the installed app to start."""
     installed_apps = ha("apps").get("addons", [])
     app_installed = any(app_record["slug"] == APP_SLUG for app_record in installed_apps)
-    if not app_installed or app_changed:
+    if not app_installed and os.environ.get("OEP_SUPERVISOR_SMOKE") == "1":
+        config = SUPERVISOR_ROOT / "apps/local/open-energy-planner/config.yaml"
+        ha("store", "reload", expected_store_version=json.loads(config.read_text())["version"])
+    elif not app_installed or app_changed:
         ha("store", "reload")
     if not app_installed:
         ha("apps", "install", APP_SLUG)

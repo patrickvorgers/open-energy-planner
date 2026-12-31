@@ -248,14 +248,14 @@ Run with `--base` to replay the recorded fallback when present. Compare solver
 timings under the same resource limits and input bytes. Keep the build identity
 check enabled for ordinary replay.
 
-Only disposable Supervisor acceptance (`OEP_SUPERVISOR_SMOKE=1`) reloads the
-store through a direct POST with a 180-second request timeout. The pinned CLI
-otherwise stops waiting after 30 seconds. Before reading its own CLI container's
-token, the test verifies ownership of the private Docker engine and the inner
-Supervisor container's fixed local network address. The token stays in memory.
-Proxies and redirects are disabled. Responses are limited to 64 KiB and must
-report both HTTP and Supervisor success. Failure stops acceptance without retry
-or skipped checks. Other commands and environments retain the normal CLI.
+Store reload uses `ha store reload`, the same CLI interface available on older
+HAOS releases and on HAOS 19, where the CLI runs directly on the host. The test
+does not inspect a CLI container or read its credential. If the CLI times out
+waiting for a reload response during disposable cold installation or update,
+acceptance uses `ha store apps` to wait for the exact expected local app
+version. The total readiness deadline is 180 seconds from the original reload
+request. Acceptance does not issue a second reload. A different failure or a
+version that never appears stops the test.
 
 At first startup, heat-pump and dishwasher forecasts retain weekday baselines
 until preserved matching local-day accuracy admits a fitted alternative. The
