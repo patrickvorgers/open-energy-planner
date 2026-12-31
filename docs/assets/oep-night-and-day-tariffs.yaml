@@ -1,3 +1,12 @@
+# OEP response:
+# prices:
+#   - start: "2027-01-08T05:30:00+00:00"
+#     end: "2027-01-08T05:45:00+00:00"
+#     import: 0.18
+#     export: 0.08
+# Preserve the requested start and end. Rates are final amounts per kWh.
+# OEP reads the currency from Home Assistant.
+
 alias: OEP night and day tariffs
 description: Return effective grid rates for the quarters requested by Open Energy Planner.
 variables:

@@ -131,14 +131,25 @@ applies across the dated price rules in that contract.
 
 The script receives an ordered list named `slots` with an ISO 8601 `start` and
 `end` for each requested quarter. Each timestamp includes its UTC offset. Return
-a mapping with a list named `prices`. Every requested interval must occur
-exactly once with both `import` and `export` values. If the provider publishes
-only part of the horizon, return `available_until` set to the last available
-requested slot end. OEP can use that shorter horizon. Every quarter from the
-start up to that boundary is still required. If the script also returns a
-`currency` code, it must match Home Assistant.
+a mapping with a `prices` list. Keep the requested timestamps and offsets.
+Each price row contains both `import` and `export` as numbers.
 
-Return final marginal amounts per kWh in the Home Assistant currency, including applicable taxes, VAT
+```yaml
+prices:
+  - start: "2027-01-08T05:30:00+00:00"
+    end: "2027-01-08T05:45:00+00:00"
+    import: 0.18
+    export: 0.08
+available_until: "2027-01-08T05:45:00+00:00"
+```
+
+Include `available_until` only when the provider publishes a shorter horizon.
+Set it to the last covered requested slot end. Return every requested quarter
+from the start through that boundary, without gaps or duplicates. For full
+coverage, omit `available_until`.
+
+OEP reads the currency from Home Assistant. The script only needs to return
+the final amounts per kWh in that currency, including applicable taxes, VAT
 and per-kWh surcharges. A negative import rate pays for using electricity. A
 negative export rate charges for returning it. Include any per-kWh export
 premium that the script can model in the export rate. OEP suspends its separate
@@ -197,7 +208,8 @@ IDs at the top of the file. If your export tariff is fixed, set
 `fixed_export_gbp_per_kwh` to its actual rate instead. Set it to `0` only if you
 receive no payment for export.
 
-The script uses the integration's VAT-inclusive values in GBP/kWh. A half-hour
+Set the Home Assistant currency to **GBP** for this example. The script uses
+the integration's VAT-inclusive values in GBP/kWh. A half-hour
 rate covers both quarters within it. The script omits any quarter it cannot
 match in full for both import and export. Octopus only publishes rates for a
 limited period. The script reports the last quarter covered by both tariffs,

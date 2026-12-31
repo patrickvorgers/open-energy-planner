@@ -1,3 +1,16 @@
+# OEP response:
+# prices:
+#   - start: "2027-01-08T05:30:00+00:00"
+#     end: "2027-01-08T05:45:00+00:00"
+#     import: 0.18
+#     export: 0.08
+# available_until: "2027-01-08T05:45:00+00:00"  # Only for a shorter horizon.
+# Preserve the requested start and end. Rates are final amounts per kWh.
+# OEP reads the currency from Home Assistant.
+
+# Every requested quarter through this boundary needs both rates.
+# Set the Home Assistant currency to GBP for this template.
+
 alias: OEP Octopus UK tariffs
 description: Return final GBP rates from Home Assistant Octopus Energy rate events.
 variables:
@@ -48,6 +61,10 @@ sequence:
             }] %}
           {% endif %}
         {% endfor %}
-        {{ {'currency': 'GBP', 'prices': result.prices, 'available_until': result.available_until} }}
+        {% if result.available_until and result.available_until != slots[-1].end %}
+          {{ {'prices': result.prices, 'available_until': result.available_until} }}
+        {% else %}
+          {{ {'prices': result.prices} }}
+        {% endif %}
   - stop: Tariff rates ready
     response_variable: tariff_response

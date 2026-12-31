@@ -94,8 +94,10 @@ def test_octopus_example_uses_half_hour_rates_and_leaves_unpublished_quarters_ou
             bridge = TariffScriptBridge(hass)
             job = {"entity_id": "script.oep_octopus_test", "slots": slots, "currency": "GBP"}
             assert await bridge.call(job) == {
-                "currency": "GBP",
                 "available_until": end,
+                "prices": [{**slot, "import": -0.02, "export": 0.08} for slot in slots[:2]],
+            }
+            assert await bridge.call({**job, "slots": slots[:2]}) == {
                 "prices": [{**slot, "import": -0.02, "export": 0.08} for slot in slots[:2]],
             }
             assert await bridge.call({**job, "currency": "EUR"}) is None
