@@ -112,7 +112,7 @@ Return to **Planning**. **Price inputs** shows the original prices of the select
 ## Use a Home Assistant script for tariff rates
 
 A script can supply local supplier rates outside the built-in market coverage,
-including Octopus Energy in the UK. Use the country and currency under
+for example, Octopus Energy in the UK. Use the country and currency under
 **Settings > System > General** in Home Assistant. OEP uses that currency for
 script rates and shows it under **Your contract**. Built-in sources use the
 Home Assistant currency when supported, otherwise they use EUR.
@@ -122,7 +122,7 @@ Open **Settings > Contract > Edit price rule** and set **Tariff source** to
 Download the [fixed night and day tariff script](../assets/oep-night-and-day-tariffs.yaml){:download}
 as a starting point.
 
-**Rule name** stays at the top. When editing a saved rule, OEP hides the
+When editing a saved rule, OEP hides the
 effective dates, market formulas, export-bonus controls and current bonus
 budget for this source. **Add price rule** still asks for the new rule's dates.
 Select **Test script** and check the returned import and export rates in the
@@ -151,7 +151,8 @@ Set it to the last covered requested slot end. Return every requested quarter
 from the start through that boundary, without gaps or duplicates. For full
 coverage, omit `available_until`.
 
-OEP reads the currency from Home Assistant. The script only needs to return
+The script action receives only `start` and `end`. The app and its Home Assistant
+integration confirm the currency separately. The script only needs to return
 the final amounts per kWh in that currency, including applicable taxes, VAT
 and per-kWh surcharges. A negative import rate pays for using electricity. A
 negative export rate charges for returning it. Include any per-kWh export

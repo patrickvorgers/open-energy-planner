@@ -69,11 +69,13 @@ class ContractBasisSource:
         counters=lambda: None,
         *,
         effective_prices=None,
+        effective_price_problem=None,
     ):
         """Borrow nonblocking current-state views without owning adapters or persistence."""
         self.future, self.prices, self.contract = future, prices, contract
         self.counters = counters
         self.effective_prices = effective_prices
+        self.effective_price_problem = effective_price_problem
 
     def current(
         self, configuration: SourceConfiguration, now: datetime, *, report=None, island_mode=False
@@ -89,7 +91,11 @@ class ContractBasisSource:
             end = last.start + timedelta(hours=last.duration_h)
             prices = self.effective_prices(contract, now, end) if self.effective_prices else None
             if prices is None or prices.basis is not PriceBasis.EFFECTIVE:
-                raise InputsUnavailable("home_assistant_tariffs_unavailable")
+                problem = self.effective_price_problem
+                raise InputsUnavailable(
+                    "home_assistant_tariffs_unavailable",
+                    block_text=problem(contract) if problem else None,
+                )
         coverage = _command_tariffs(prices, contract, problem.intervals, now)
 
         include_bonus = not island_mode and not effective

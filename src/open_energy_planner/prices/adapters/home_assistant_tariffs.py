@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from re import fullmatch
 from uuid import uuid4
 
+from open_energy_planner.notifications.model import NoticeText
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
 from open_energy_planner.prices.model import PriceBasis, PriceKind, PricePoint, PriceSeries
 
@@ -60,27 +61,31 @@ class ScriptRate:
         }
 
 
+class ScriptResponseError(ValueError):
+    """Owned rate validation guidance suitable for the user interface."""
+
+
 def _available_slots(slots, available_until):
     """Shorten the request only at a declared, requested quarter boundary."""
     if available_until is None:
         return slots
     if not isinstance(available_until, str):
-        raise TypeError("Script availability must end at a requested quarter boundary")
+        raise ScriptResponseError("Script availability must end at a requested quarter boundary")
     limit = datetime.fromisoformat(available_until)
     for count, (_, end) in enumerate(slots, start=1):
         if end == limit:
             return slots[:count]
-    raise ValueError("Script availability must end at a requested quarter boundary")
+    raise ScriptResponseError("Script availability must end at a requested quarter boundary")
 
 
 def _price_row(row):
     """Validate a single interval and both bounded final rates."""
     if not isinstance(row, dict) or set(row) != {"start", "end", "import", "export"}:
-        raise ValueError("Invalid script price interval")
+        raise ScriptResponseError("Invalid script price interval")
     start, end = (datetime.fromisoformat(row[key]) for key in ("start", "end"))
     values = (row["import"], row["export"])
     if any(type(value) not in (int, float) or not abs(value) <= MAX_PRICE for value in values):
-        raise ValueError(f"Invalid script price at {start.isoformat()}")
+        raise ScriptResponseError(f"Invalid script price at {start.isoformat()}")
     return ScriptRate(start, end, *values)
 
 
@@ -89,26 +94,28 @@ def script_rates(response, slots, currency):
     if not isinstance(response, dict) or set(response) - {"currency", "available_until"} != {
         "prices"
     }:
-        raise ValueError("Expected prices from the Home Assistant script")
+        raise ScriptResponseError("Expected prices from the Home Assistant script")
     if response.get("currency", currency) != currency:
-        raise ValueError(f"Expected script prices in {currency}")
+        raise ScriptResponseError(f"Expected script prices in {currency}")
     slots = _available_slots(slots, response.get("available_until"))
     rows = response["prices"]
     if not isinstance(rows, list) or len(rows) > len(slots):
-        raise ValueError("Unexpected number of script price intervals")
+        raise ScriptResponseError("Unexpected number of script price intervals")
     expected = frozenset(slots)
     rates = {}
     for row in rows:
         rate = _price_row(row)
         interval = (rate.start, rate.end)
         if interval not in expected or interval in rates:
-            raise ValueError(
+            raise ScriptResponseError(
                 f"Unexpected or overlapping script interval at {rate.start.isoformat()}"
             )
         rates[interval] = rate
     for start, end in slots:
         if (start, end) not in rates:
-            raise ValueError(f"Missing script prices for {start.isoformat()} to {end.isoformat()}")
+            raise ScriptResponseError(
+                f"Missing script prices for {start.isoformat()} to {end.isoformat()}"
+            )
     return tuple(rates[slot] for slot in slots)
 
 
@@ -190,36 +197,37 @@ class TariffScripts:
             and now < test.created_at + RATE_LIFETIME
         )
 
-    def coverage(self, entity, currency, now, end):
-        """Schedule one full-horizon action and serve only unexpired matching rates."""
+    def _refresh(self, entity, currency, now, end):
+        """Schedule one bounded action when cached requests are no longer sufficient."""
         runtime = self.runtime
         same_source = runtime and (runtime.entity, runtime.currency) == (entity, currency)
         if not same_source or runtime.needs_refresh(now, end):
             slots = requested_slots(now, end + COVERAGE_BUFFER)
             self.runtime = self._new_request(entity, currency, slots, now)
-        accepted = self.accepted
-        if (
-            accepted is None
-            or (accepted.entity, accepted.currency) != (entity, currency)
-            or not accepted.available_at(now)
-        ):
-            return (), None
-        return accepted.rates, accepted.created_at + RATE_LIFETIME
 
     def prices(self, contract, now, end):
-        """Publish the latest eligible HA response as an ordinary typed price series."""
+        """Schedule fresh script rates and use previously accepted coverage if available."""
         if contract.currency != self.currency:
             return None
-        rates, expires = self.coverage(contract.tariff_script, contract.currency, now, end)
-        if not rates:
+        self._refresh(contract.tariff_script, contract.currency, now, end)
+        return self.accepted_prices(contract, now)
+
+    def accepted_prices(self, contract, now):
+        """Read current script rates without issuing any new work."""
+        accepted = self.accepted
+        if accepted is None or self.currency != contract.currency:
+            return None
+        if (accepted.entity, accepted.currency) != (contract.tariff_script, contract.currency):
+            return None
+        if not accepted.available_at(now):
             return None
         return PriceSeries(
             "home_assistant_script",
             contract.market_area,
             contract.currency,
-            self.accepted.created_at,
+            accepted.created_at,
             None,
-            expires,
+            accepted.created_at + RATE_LIFETIME,
             tuple(
                 PricePoint(
                     rate.start,
@@ -229,9 +237,24 @@ class TariffScripts:
                     FINE_INTERVAL_MINUTES,
                     export_value=rate.export_rate,
                 )
-                for rate in rates
+                for rate in accepted.rates
             ),
             basis=PriceBasis.EFFECTIVE,
+        )
+
+    def problem(self, contract):
+        """Name the script and distinguish missing evidence from rejected rates."""
+        detail = "It has not supplied usable rates for the current period."
+        job = self.runtime
+        if contract.currency != self.currency:
+            detail = "The Home Assistant currency is unavailable or has changed."
+        elif job and job.entity == contract.tariff_script and job.error:
+            detail = job.error
+        return NoticeText(
+            "Home Assistant script rates are unavailable",
+            f"{contract.tariff_script}. {detail} Test the script in Contract settings.",
+            "Check tariff source",
+            "/contract",
         )
 
     def request(self, now, entity):
@@ -257,10 +280,12 @@ class TariffScripts:
             return
         try:
             if response is None:
-                raise ValueError("The Home Assistant script did not return rates")
+                raise ScriptResponseError("The Home Assistant script did not return rates.")
             job.rates = script_rates(response, job.slots, job.currency)
-        except (ValueError, TypeError, OverflowError) as error:
+        except ScriptResponseError as error:
             job.error = str(error)
+        except (ValueError, TypeError, OverflowError):
+            job.error = "The script returned an invalid timestamp. Use ISO 8601 with a UTC offset."
         if job is self.runtime:
             self.accepted = job if job.rates else None
 

@@ -344,7 +344,7 @@ _PLANNING_NOTICES = {
     ),
     "home_assistant_tariffs_unavailable": NoticeText(
         "Home Assistant script rates are unavailable",
-        "The selected script did not supply all planning rates. Test the script in Contract settings.",
+        "The selected script did not supply usable current rates. Test the script in Contract settings.",
         "Check tariff source",
         "/contract",
     ),

@@ -1167,7 +1167,7 @@ function syncTariffCurrency(scriptMode) {
     find("tariff-currency-unavailable").hidden = Boolean(haCurrency);
     find("tariff-currency-preference").hidden = scriptMode || !haCurrency || currency === haCurrency;
     find("tariff-currency-preference").textContent = haCurrency && currency
-        ? message("Home Assistant uses {0}. The OEP price source uses {1}.", haCurrency, currency) : "";
+        ? message("Home Assistant uses {0}. Your market price source uses {1}.", haCurrency, currency) : "";
 }
 
 /** Keep source editing and preview aligned with the existing contract edit session. */
@@ -1255,6 +1255,7 @@ async function testTariffScript() {
 for (const id of ["tariff-source", "tariff-script"]) find(id).addEventListener("change", () => {
     clearScriptTest();
     syncTariffSource();
+    changed();
 });
 find("test-tariff-script").onclick = testTariffScript;
 

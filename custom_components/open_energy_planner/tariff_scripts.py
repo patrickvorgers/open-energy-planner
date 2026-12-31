@@ -10,6 +10,10 @@ from homeassistant.exceptions import HomeAssistantError
 
 _LOGGER = logging.getLogger(__name__)
 QUARTER_SECONDS = 15 * 60
+MAX_REQUEST_QUARTERS = 200
+MAX_DISCOVERED_SCRIPTS = 1024
+MAX_JOBS_PER_POLL = 2
+SCRIPT_ACTION_TIMEOUT_SECONDS = 15
 
 
 def _script_period(job):
@@ -21,7 +25,7 @@ def _script_period(job):
     first_second, last_second = first.timestamp(), last.timestamp()
     if any(value % QUARTER_SECONDS for value in (first_second, last_second)):
         raise ValueError("A tariff request needs quarter-aligned boundaries")
-    if not 0 < last_second - first_second <= 200 * QUARTER_SECONDS:
+    if not 0 < last_second - first_second <= MAX_REQUEST_QUARTERS * QUARTER_SECONDS:
         raise ValueError("Tariff request duration is outside its supported range")
     return {"start": start, "end": end}
 
@@ -56,7 +60,7 @@ class TariffScriptBridge:
 
     def _pending_jobs(self, jobs):
         """Keep only acknowledged request IDs still offered by the paired app."""
-        if not isinstance(jobs, list) or len(jobs) > 2:
+        if not isinstance(jobs, list) or len(jobs) > MAX_JOBS_PER_POLL:
             return ()
         offers = {job["request_id"]: job for job in jobs if _valid_job(job)}
         self.completed.intersection_update(offers)
@@ -74,7 +78,7 @@ class TariffScriptBridge:
             if discover is True:
                 rows = [
                     {"entity_id": state.entity_id, "name": state.name[:200]}
-                    for state in self.hass.states.async_all("script")[:1024]
+                    for state in self.hass.states.async_all("script")[:MAX_DISCOVERED_SCRIPTS]
                     if state.state not in {"unknown", "unavailable"}
                 ]
                 await client.request(
@@ -90,7 +94,8 @@ class TariffScriptBridge:
                 )
                 self.completed.add(request_id)
         except (ClientError, TimeoutError, ValueError, TypeError):
-            _LOGGER.warning("Home Assistant tariff script transfer failed")
+            # The shared app client owns request failure, retry and recovery logging.
+            _LOGGER.debug("Tariff script transfer will retry on a subsequent request.")
 
     async def call(self, job):
         """Call only a registered script action and request its response data."""
@@ -101,7 +106,7 @@ class TariffScriptBridge:
             return None
         try:
             period = _script_period(job)
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(SCRIPT_ACTION_TIMEOUT_SECONDS):
                 return await self.hass.services.async_call(
                     "script", action, period, blocking=True, return_response=True
                 )

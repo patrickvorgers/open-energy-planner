@@ -125,8 +125,14 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     expect(page.get_by_label("Price rule starts", exact=True)).to_be_visible()
     rule_name = page.get_by_label("Rule name (optional)", exact=True).locator("..")
     assert rule_name.evaluate("name => name.nextElementSibling.id === 'tariff-source-settings'")
-    source.select_option("script")
-    script.select_option("script.night_tariff")
+    with page.expect_request(
+        lambda request: (
+            request.url.endswith("/v1/contracts/preview")
+            and request.post_data_json["tariff_script"] == "script.night_tariff"
+        )
+    ):
+        source.select_option("script")
+        script.select_option("script.night_tariff")
     test.click()
     expect(page.locator("#tariff-currency")).to_have_text("EUR")
     expect(page.locator("#script-rate-status")).to_contain_text("Rates available until")

@@ -3,9 +3,11 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiohttp import web
 
 from open_energy_planner.contracts.model import TariffCalculator
 from open_energy_planner.contracts.planning_basis import ContractBasisSource
@@ -19,6 +21,7 @@ from open_energy_planner.prices.adapters.home_assistant_tariffs import (
     requested_slots,
     script_rates,
 )
+from open_energy_planner.prices.api import CURRENT_PRICE_INPUTS, EFFECTIVE_PRICE_INPUTS, register
 from open_energy_planner.prices.model import PriceBasis, PriceKind, PricePoint, PriceSeries, combine
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_app import running
@@ -162,6 +165,65 @@ def test_late_test_response_does_not_authorize_saving():
     scripts.complete(request_id, reply(wire_slots(job)), renewed, None)
     assert scripts.proved("script.oep_rates", "EUR", "base", renewed)
     assert not scripts.proved("script.oep_rates", "EUR", "next", renewed)
+
+
+def test_cached_price_preview_uses_only_effective_script_rates():
+    """Expose accepted tariffs independently of market cache, bonuses or a selected plan."""
+
+    async def scenario():
+        current = replace(contract(), currency="GBP", tariff_script="script.uk_tariffs")
+        scripts = TariffScripts()
+        scripts.currency = "GBP"
+        now = datetime.now(UTC)
+        end = now + timedelta(minutes=15)
+        app = web.Application()
+        app[EFFECTIVE_PRICE_INPUTS] = scripts.accepted_prices
+        register(
+            app,
+            lambda: None,
+            SimpleNamespace(current=current, issue=None),
+            None,
+            asyncio.Lock(),
+            None,
+            lambda: None,
+        )
+        reader = app[CURRENT_PRICE_INPUTS]
+        assert await reader() == {"issue": "home_assistant_tariffs_unavailable", "intervals": []}
+        assert scripts.runtime is None
+        scripts.prices(current, now, end)
+        job = scripts.request(now, current.tariff_script)["jobs"][0]
+        scripts.complete(
+            job["request_id"],
+            {"prices": reply(wire_slots(job))["prices"]},
+            now,
+            current.tariff_script,
+        )
+        result = await reader()
+        assert result["currency"] == "GBP"
+        assert not result["has_bonus"]
+        assert result["intervals"][0]["market_price"] is None
+        assert result["intervals"][0]["buy_price"] == -0.02
+        assert result["intervals"][0]["sell_price"] == -0.08
+
+    asyncio.run(scenario())
+
+
+def test_script_failure_uses_owned_guidance_and_names_the_source():
+    """Reject malformed timestamps without reflecting their text into a notice."""
+    current = replace(contract(), tariff_script="script.test_rates")
+    scripts = TariffScripts()
+    scripts.currency = "EUR"
+    scripts.prices(current, NOW, NOW + timedelta(minutes=15))
+    job = scripts.request(NOW, current.tariff_script)["jobs"][0]
+    rows = reply(wire_slots(job))
+    rows["prices"][0]["start"] = "untrusted source text"
+    scripts.complete(job["request_id"], rows, NOW, current.tariff_script)
+    assert scripts.accepted is None
+    status = scripts.problem(current)
+    assert "script.test_rates" in status.message
+    assert "invalid timestamp" in status.message
+    assert "untrusted source text" not in scripts.runtime.error
+    assert "untrusted source text" not in status.message
 
 
 def test_optional_source_round_trips_without_changing_normal_contract_schema():

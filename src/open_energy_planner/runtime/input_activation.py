@@ -38,6 +38,7 @@ class ContractInputBinding:
             lambda: self.contracts.current,
             lambda: self.bonus_counters.current,
             effective_prices=self.tariff_scripts.prices if self.tariff_scripts else None,
+            effective_price_problem=self.tariff_scripts.problem if self.tariff_scripts else None,
         )
         if live and self._contract_authority_available(installation):
             live.basis_source = basis

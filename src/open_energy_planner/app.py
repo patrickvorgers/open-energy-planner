@@ -87,6 +87,7 @@ from .notifications.api import register as register_notifications
 from .notifications.collection import NotificationCenter
 from .optimization.storage import StrategyStore
 from .optimization.strategy_api import register as register_strategy
+from .prices.api import EFFECTIVE_PRICE_INPUTS
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
 from .runtime.connection_check import register_connection_check
@@ -1882,6 +1883,7 @@ def create_app(
         ),
     )
 
+    app[EFFECTIVE_PRICE_INPUTS] = tariff_scripts.accepted_prices
     register_prices(app, current_prices, contracts, live, lock, daily_prices, installation_timezone)
 
     async def snapshot(request):
