@@ -5,6 +5,7 @@ from datetime import timedelta
 from ..planning_policy import FINE_INTERVAL_MINUTES
 
 FORECAST_MAX_AGE_MINUTES = 30
+HOUSEHOLD_DEMAND_EXPIRY_SOURCE = "Household demand forecast"
 
 
 def next_update(now, retry_after=None):

@@ -2858,6 +2858,8 @@ export const dutch = {
     "Measurement report has a future timestamp": "Meetrapport heeft een tijdstempel in de toekomst",
     "The Home Assistant measurement report is dated after the planning check. Planning retries automatically. If this keeps happening, check the clocks.": "Het Home Assistant-meetrapport is gedateerd na de planningscontrole. De planning probeert het automatisch opnieuw. Als dit blijft gebeuren, controleer de klokken.",
     "Forecast or price input expired": "Voorspellings- of prijsinvoer is verlopen",
+    "Household demand forecast expired": "Voorspelling huishoudelijk verbruik verlopen",
+    "The household consumption forecast used by planning expired before the plan could be published. Planning retries automatically. If this keeps happening, check the household forecast in Forecast quality and its latest update in Activity.": "De voorspelling van het huishoudelijk verbruik verliep voordat het plan kon worden gepubliceerd. De planning probeert het automatisch opnieuw. Als dit blijft gebeuren, controleer dan de huishoudprognose bij Voorspellingskwaliteit en de laatste update bij Activiteit.",
     "Check planning inputs": "Planningsinvoer controleren",
     "Required planning measurement expired": "Vereiste planningsmeting is verlopen",
     "Home Assistant measurement report expired": "Home Assistant-meetrapport is verlopen",

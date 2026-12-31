@@ -1510,3 +1510,42 @@ def test_workspace_notification_read_deadline_replaces_loading_with_private_safe
     expect(content.get_by_role("region", name="Notifications")).to_be_hidden()
     for route in held_reads:
         route.abort()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_expired_household_forecast_names_the_input_and_links_to_forecast_quality(app_page):
+    """Show the specific planning blocker and recovery guidance on desktop and mobile."""
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    captured = datetime(2026, 11, 19, 9, tzinfo=UTC)
+    deadline = captured + timedelta(minutes=1)
+    snapshot = replace(
+        capture(captured),
+        source="home_assistant",
+        maximum_input_age_s=60,
+        future_valid_until=deadline,
+        future_expiry_source="Household demand forecast",
+    )
+    now = deadline + timedelta(seconds=1)
+    status = PlanningStatus(
+        "failed",
+        "input_expired_during_solve",
+        now,
+        block_text=expired_input_notice(snapshot, now),
+    )
+    (notice,) = planning_notifications(status, lambda _reason: None)
+    page.route(
+        "**/v1/notifications",
+        lambda route: route.fulfill(json={"notifications": [notice.document("planning")]}),
+    )
+
+    page.goto(url + "/planning-performance")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Voorspelling huishoudelijk verbruik verlopen")
+    expect(popup).to_contain_text("laatste update bij Activiteit")
+    expect(popup).to_contain_text("Verlopen om:")
+    expect(
+        popup.get_by_role("link", name="Voorspelling huishoudelijk verbruik verlopen", exact=True)
+    ).to_have_attribute("href", re.compile(re.escape(url) + r"/quality(?:[?#]|$)"))
+    popup.screenshot(path=f"results/ci/household-forecast-expiry-{page.viewport_size['width']}.png")

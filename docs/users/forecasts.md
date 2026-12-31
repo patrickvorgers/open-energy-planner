@@ -366,6 +366,11 @@ Older household selection evidence can contain simulated decisions. Current dema
 decision costs are not measured savings. For actual metering and retrospective
 evaluation, use [Savings](savings.md).
 
+If planning reports **Household demand forecast expired**, the prediction of
+household consumption expired before the plan could be published. Planning
+retries automatically. Check the household forecast in **Forecast quality** and
+the latest **Update consumption forecast** entry in **Activity** if it recurs.
+
 If a source or day is unavailable, check its specific reason in the page and [troubleshooting](troubleshooting.md). Developer details remain in [demand forecasting](../development/DEMAND-FORECASTING.md), [solar forecasting](../development/SOLAR-FORECASTING.md), [model selection](../development/MODEL-SELECTION.md) and [forecast quality contracts](../development/FORECAST-QUALITY.md).
 
 **Next:** [Read your plan](read-your-plan.md).

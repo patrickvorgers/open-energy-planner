@@ -1197,7 +1197,7 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
 
     poll_checks = {"demand": 0, "solar": 0}
     admitted = {"demand": 0, "solar": 0}
-    usable = True
+    usable, demand_due = True, False
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -1233,12 +1233,13 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     monkeypatch.setattr(app, "FORECAST_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(demand_basis, "forecast_usable", demand_usable)
+    monkeypatch.setattr(demand_basis, "forecast_refresh_due", lambda _forecast, _now: demand_due)
     monkeypatch.setattr(solar_api, "_forecast_flags", solar_flags)
     monkeypatch.setattr(app.DemandRuntime, "job", demand_job)
     monkeypatch.setattr(app.SolarRuntime, "job", solar_job)
 
     async def scenario():
-        nonlocal usable
+        nonlocal usable, demand_due
         async with running_app(tmp_path, FutureSource(), HeldSolver()) as (session, url):
             await wait_for_workers(admitted, admitted.copy())
             config = (await configure(session, url))["measurement_config"]
@@ -1248,6 +1249,11 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
                 before = admitted.copy()
                 await wait_for_workers(poll_checks, poll_checks.copy(), increments=4)
                 assert admitted == before
+
+                demand_due = True
+                await wait_for_workers(poll_checks, poll_checks.copy(), increments=4)
+                assert admitted["demand"] > before["demand"]
+                assert admitted["solar"] == before["solar"]
 
                 usable = False
                 await wait_for_workers(admitted, before)
