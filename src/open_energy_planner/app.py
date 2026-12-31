@@ -665,7 +665,7 @@ def _create_http_application(token, repository, lock, save_state):
             generation = changes.generation
             response = await handler(request)
             if login:
-                set_session_cookie(
+                await set_session_cookie(
                     response,
                     request,
                     token,

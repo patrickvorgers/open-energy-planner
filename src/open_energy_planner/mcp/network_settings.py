@@ -1,5 +1,6 @@
 """Manage the HTTPS network policy from authenticated Home Assistant ingress."""
 
+import asyncio
 import logging
 
 from aiohttp import web
@@ -7,6 +8,7 @@ from aiohttp import web
 from ..ingress import prefix
 from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
+from ..storage.writes import complete_write
 from ..supervisor import primary_network_addresses, supervisor_access
 from .access import NO_STORE
 from .network_access import INVALID_NETWORK_POLICY, network_document, suggested_local_networks
@@ -15,12 +17,18 @@ NETWORK_PATH = "/v1/mcp-oauth/network"
 _LOGGER = logging.getLogger(__name__)
 
 
-async def _write(request, network):
+async def _write(request, network, lock):
     """Report input errors without touching the previously saved policy."""
     if request.content_type != "application/json":
         raise web.HTTPBadRequest(headers=NO_STORE)
     try:
-        document = network.write(await request.json())
+        body = await request.json()
+        result = []
+        async with lock:
+            cancellation = await complete_write(lambda: result.append(network.write(body)))
+            if cancellation:
+                raise cancellation
+        document = result[0]
     except ValueError as error:
         message = request_error_message(
             error,
@@ -36,6 +44,8 @@ async def _write(request, network):
 def register_network(app, network):
     """Expose the policy through the Access page only."""
 
+    lock = asyncio.Lock()
+
     async def settings(request):
         """Read or replace the network policy through trusted ingress."""
         mark_command_free(request)
@@ -43,11 +53,11 @@ def register_network(app, network):
             raise web.HTTPForbidden(headers=NO_STORE)
         try:
             if request.method == "PUT":
-                return await _write(request, network)
-            policy = network_document(network.read())
+                return await _write(request, network, lock)
+            policy = network_document(await asyncio.to_thread(network.read))
         except (OSError, ValueError):
             raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
-        if not policy["networks"] and supervisor_access():
+        if not policy["networks"] and await asyncio.to_thread(supervisor_access):
             suggestions = suggested_local_networks(await primary_network_addresses())
             if suggestions:
                 policy["suggested_networks"] = suggestions

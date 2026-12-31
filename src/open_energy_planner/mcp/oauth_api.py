@@ -10,6 +10,7 @@ from aiohttp import web
 from ..ingress import INGRESS_PEER, administrator, prefix
 from ..runtime.settings_reads import mark_command_free
 from ..storage.adapters.lifecycle.files import BootstrapDurabilityError
+from ..storage.writes import complete_write
 from .access import NO_STORE
 from .network_settings import register_network
 from .oauth import (
@@ -90,10 +91,10 @@ def _reply(status=200, body=None, *, challenge=None):
     )
 
 
-async def _rpc(oauth, origin, body, dispatch):
+async def _rpc(oauth, origin, body, dispatch, run):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
     authorization = body.get("authorization")
-    snapshot = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
+    snapshot = await run(oauth.rpc_authorization, origin, authorization)
     if not oauth.current(snapshot):
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
@@ -128,6 +129,17 @@ async def _bridge_input(request):
 def register_oauth(app, oauth, dispatch, app_details):
     """Register paired transport and the ingress-only administration surface."""
 
+    lock = asyncio.Lock()
+
+    async def run(operation, *arguments):
+        """Serialize stateful OAuth operations until their worker has actually finished."""
+        result = []
+        async with lock:
+            cancellation = await complete_write(lambda: result.append(operation(*arguments)))
+            if cancellation:
+                raise cancellation
+        return result[0]
+
     async def exchange(origin, body):
         """Dispatch only the explicit HTTPS authorization and resource operations."""
         operation = body.get("operation")
@@ -136,16 +148,16 @@ def register_oauth(app, oauth, dispatch, app_details):
         if operation == "server":
             return _reply(body=server_metadata(origin))
         if operation == "rpc":
-            return await _rpc(oauth, origin, body, dispatch)
+            return await _rpc(oauth, origin, body, dispatch, run)
         if operation == "register":
             args = body.get("args")
             if not isinstance(args, dict):
                 raise OAuthError("invalid_client_metadata")
-            return _reply(201, oauth.register_client(origin, args))
+            return _reply(201, await run(oauth.register_client, origin, args))
         if operation == "authorize":
-            return _authorize(oauth, origin, _string_args(body), app_details())
+            return await run(_authorize, oauth, origin, _string_args(body), app_details())
         if operation == "token":
-            return _reply(body=oauth.token(origin, _string_args(body)))
+            return _reply(body=await run(oauth.token, origin, _string_args(body)))
         raise OAuthError("invalid_request")
 
     async def bridge(request):
@@ -157,7 +169,7 @@ def register_oauth(app, oauth, dispatch, app_details):
             return _reply(404)
         try:
             origin, body = await _bridge_input(request)
-            if not oauth.network.allows(body.get("source")):
+            if not await asyncio.to_thread(oauth.network.allows, body.get("source")):
                 return _reply(403, {"error": "local_network_required"})
             return await exchange(origin, body)
         except OAuthError as error:
@@ -171,7 +183,7 @@ def register_oauth(app, oauth, dispatch, app_details):
         if not prefix(request):
             raise web.HTTPForbidden(headers=NO_STORE)
         try:
-            return await _consent(request, oauth)
+            return await _consent(request, oauth, run)
         except OAuthError:
             raise web.HTTPNotFound(headers=NO_STORE) from None
         except (ValueError, TypeError, KeyError):
@@ -181,7 +193,7 @@ def register_oauth(app, oauth, dispatch, app_details):
 
     async def sharing(request):
         """Keep the exact-capture policy on the verified administrator surface."""
-        return await _solver_sharing(request, oauth)
+        return await _solver_sharing(request, oauth, run)
 
     register_network(app, oauth.network)
     app.router.add_post(BRIDGE_PATH, bridge)
@@ -192,16 +204,16 @@ def register_oauth(app, oauth, dispatch, app_details):
     app.router.add_put(SOLVER_SHARING_PATH, sharing)
 
 
-async def _solver_sharing(request, oauth):
+async def _solver_sharing(request, oauth, run):
     """Allow only verified Home Assistant administrators to change the export policy."""
     mark_command_free(request)
     if not administrator(request):
         raise web.HTTPForbidden(headers=NO_STORE)
     try:
         settings = (
-            await _save_solver_sharing(request, oauth)
+            await _save_solver_sharing(request, oauth, run)
             if request.method == "PUT"
-            else {"enabled": oauth.solver_sharing()}
+            else {"enabled": await run(oauth.solver_sharing)}
         )
         return web.json_response(settings, headers=NO_STORE)
     except (ValueError, TypeError):
@@ -210,14 +222,14 @@ async def _solver_sharing(request, oauth):
         raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
 
 
-async def _save_solver_sharing(request, oauth):
+async def _save_solver_sharing(request, oauth, run):
     """Apply only an exact boolean setting and return the storage result."""
     body = await request.json() if request.content_type == "application/json" else None
     if not isinstance(body, dict) or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
         raise ValueError
     enabled = body["enabled"]
     try:
-        oauth.set_solver_sharing(enabled)
+        await run(oauth.set_solver_sharing, enabled)
     except BootstrapDurabilityError:
         return {"enabled": enabled, "durability_uncertain": True}
     return {"enabled": enabled}
@@ -233,18 +245,25 @@ def _authorize(oauth, origin, args, details):
     return _reply(body={**result, "panel": panel})
 
 
-async def _consent(request, oauth):
+async def _consent(request, oauth, run):
     """Display, consume or revoke an OAuth grant through authenticated ingress."""
     if request.method == "GET":
         handle = request.query.get("request", "")
         if handle:
-            result = oauth.consent(handle)
+            result = await run(oauth.consent, handle)
         else:
-            result = _client_inventory(oauth)
+            result = await run(_client_inventory, oauth)
     else:
         if request.content_type != "application/json":
             raise ValueError("Invalid OAuth consent request")
-        result = _change_consent(request, oauth, await request.json())
+        result = await run(
+            _change_consent,
+            oauth,
+            await request.json(),
+            request.method,
+            request.headers.get("Origin"),
+            administrator(request),
+        )
     return web.json_response(result, headers=NO_STORE)
 
 
@@ -273,16 +292,16 @@ def _disconnect(oauth, body):
     return _client_inventory(oauth)
 
 
-def _change_consent(request, oauth, body):
+def _change_consent(oauth, body, method, origin, admin):
     """Admit an explicit revocation or a decision bound to the browser's HTTPS origin."""
-    if request.method == "DELETE":
+    if method == "DELETE":
         return _disconnect(oauth, body)
     if not isinstance(body, dict) or type(body.get("allow")) is not bool:
         raise ValueError("Invalid OAuth consent request")
     handle = body.get("request")
     if not isinstance(handle, str) or len(handle) != SECRET_LENGTH:
         raise ValueError("Invalid OAuth request handle")
-    origin = https_origin(request.headers.get("Origin"))
+    origin = https_origin(origin)
     if origin is None:
         raise web.HTTPForbidden(headers=NO_STORE)
-    return {"redirect": oauth.decide(handle, origin, body["allow"], admin=administrator(request))}
+    return {"redirect": oauth.decide(handle, origin, body["allow"], admin=admin)}

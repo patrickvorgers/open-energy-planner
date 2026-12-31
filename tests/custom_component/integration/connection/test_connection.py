@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from threading import get_ident
 from uuid import uuid4
 
 import pytest
@@ -709,5 +710,30 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
         peer.history_failures["/v1/settlement"] = (0, True, "TimeoutError")
         PlanCoordinator._observe_settlement_start(peer, "/v1/settlement", {"start": "later"})
         assert "/v1/settlement" not in peer.history_failures
+
+    asyncio.run(scenario())
+
+
+def test_integration_bootstrap_imports_outside_the_event_loop(monkeypatch):
+    """Real Home Assistant loads OEP bootstrap and config-entry implementation off-loop."""
+    import custom_components.open_energy_planner as integration
+
+    imported = []
+    original_import = integration.import_module
+
+    def track_import(name):
+        """Record the integration's dynamic imports while loading the actual modules."""
+        imported.append((name.rsplit(".", 1)[-1], get_ident()))
+        return original_import(name)
+
+    monkeypatch.setattr(integration, "import_module", track_import)
+
+    async def scenario():
+        """Set up an authenticated entry using the installed Home Assistant."""
+        owner = get_ident()
+        async with running_chain() as (_hass, entry, _url, _root):
+            assert entry.state.value == "loaded"
+            assert {"supervisor", "mcp_https", "entry"} <= {name for name, _ in imported}
+            assert all(thread != owner for _, thread in imported)
 
     asyncio.run(scenario())
