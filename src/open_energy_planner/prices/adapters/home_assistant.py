@@ -85,14 +85,14 @@ def _require_complete_day(candidate, day, zone):
         raise ValueError("Incomplete HA price day")
 
 
-def _published_day(payload, market_area, day, now, zone):
+def _published_day(payload, market_area, now):
     """Normalize one response independently of whether its request is still pending."""
     if not isinstance(payload, dict) or set(payload) != {market_area}:
         raise ValueError("Unexpected HA price area")
     points = payload[market_area]
     if not isinstance(points, list) or not points or len(points) > MAX_PRICE_POINTS:
         raise ValueError("Invalid HA price intervals")
-    candidate = PriceSeries(
+    return PriceSeries(
         "nord_pool",
         market_area,
         "EUR",
@@ -101,8 +101,6 @@ def _published_day(payload, market_area, day, now, zone):
         None,
         tuple(_market_point(point) for point in points),
     )
-    _require_complete_day(candidate, day, zone)
-    return candidate
 
 
 class AutomaticPublishedPrices:
@@ -211,7 +209,8 @@ class AutomaticPublishedPrices:
             if not body["available"] or day in seen:
                 raise ValueError("Unrequested HA price day")
             seen.add(day)
-            candidate = _published_day(row["data"], self.market_area, day, now, self.zone)
+            candidate = _published_day(row["data"], self.market_area, now)
+            _require_complete_day(candidate, day, self.zone)
             if day in self.pending and row["request_id"] == self.pending[day]:
                 candidates.append((day, candidate))
         return candidates

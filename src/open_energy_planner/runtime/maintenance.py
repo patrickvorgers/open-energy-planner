@@ -567,6 +567,12 @@ class MaintenanceHost:
                 "Interrupted migration status could not be saved. Check free space and write permissions on the application data volume, then retry recovery."
             )
 
+    async def _record_transfer_phase(self, phase, **changes):
+        """Pass cancellation on only after the new recovery phase is durable."""
+        cancellation = await self.record(phase=phase, **changes)
+        if cancellation:
+            raise cancellation
+
     async def transfer(self):
         """Drain fully, copy and verify off-loop, then persist release before starting any workers."""
         source = target = None
@@ -592,23 +598,17 @@ class MaintenanceHost:
             )
             if cancellation:
                 raise cancellation
-            cancellation = await self.record(phase=MigrationPhase.CHECKING)
-            if cancellation:
-                raise cancellation
+            await self._record_transfer_phase(MigrationPhase.CHECKING)
             self.progress = None
             self.engine = await asyncio.to_thread(
                 check_candidate, self.root, self.journal["target_url"]
             )
             application = await self._build_runtime()
             # Release intent precedes workers: a crash must never make old-source rollback appear safe.
-            cancellation = await self.record(phase=MigrationPhase.RESTARTING, released=True)
-            if cancellation:
-                raise cancellation
+            await self._record_transfer_phase(MigrationPhase.RESTARTING, released=True)
             await self._activate_target()
             await self.start_runtime(self.active_url, application)
-            cancellation = await self.record(phase=MigrationPhase.COMPLETED, error=None)
-            if cancellation:
-                raise cancellation
+            await self._record_transfer_phase(MigrationPhase.COMPLETED, error=None)
             self._admit_runtime()
         except SourceArchiveNeedsUpgrade:
             await self._record_migration_failure(
