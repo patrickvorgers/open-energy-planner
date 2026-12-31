@@ -174,26 +174,28 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                             and recipients.needs_original_runs()
                         ):
                             await recipients.receive_original_runs(location, source.forecast_runs)
-                        if weather:
-                            weather_logger.success(f"Received {len(weather)} weather hours.")
-                        else:
-                            cadence = timedelta(hours=WEATHER_REFRESH_HOURS)
-                            weather_logger.unavailable(
-                                "Existing forecasts keep their original validity.",
-                                reason="no usable current weather hours were returned",
-                                retry_seconds=(
-                                    archive.next_refresh(now, cadence) - now
-                                ).total_seconds(),
-                            )
-                        if events:
-                            events.availability(
-                                "solar-weather",
-                                Health.AVAILABLE if weather else Health.DEGRADED,
-                                "Live weather available."
-                                if weather
-                                else "No new usable live weather. Check forecast validity.",
-                            )
+                        report_weather_acceptance(weather, now)
                         return True
+
+                def report_weather_acceptance(weather, now):
+                    """Report new weather separately from a retained run after an empty reply."""
+                    health = Health.AVAILABLE
+                    detail = "Live weather available."
+                    if weather:
+                        weather_logger.success(f"Received {len(weather)} weather hours.")
+                    else:
+                        health = Health.DEGRADED
+                        detail = "No new usable live weather. Check forecast validity."
+                        cadence = timedelta(hours=WEATHER_REFRESH_HOURS)
+                        weather_logger.unavailable(
+                            "Existing forecasts keep their original validity.",
+                            reason="no usable current weather hours were returned",
+                            retry_seconds=(
+                                archive.next_refresh(now, cadence) - now
+                            ).total_seconds(),
+                        )
+                    if events:
+                        events.availability("solar-weather", health, detail)
 
                 async def finish_weather(activity, installed, weather):
                     """Report the admitted, empty or superseded outcome without crossing the app lock."""
@@ -236,11 +238,12 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                             raise asyncio.CancelledError from error
                         if getattr(error, "status", None) == 429:
                             due = now + cadence
-                        if not await report_live_failure(location, activity, error, now, due):
+                        delay = (due - now).total_seconds()
+                        if not await report_live_failure(location, activity, error, delay):
                             due = None
                     return due
 
-                async def report_live_failure(location, activity, error, now, due):
+                async def report_live_failure(location, activity, error, delay):
                     """Report failure only while that request owns the active weather target."""
                     async with lock:
                         current = bool(owns_live_weather(location))
@@ -249,7 +252,7 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                             invalid = isinstance(error, ValueError)
                             weather_logger.exception(
                                 "Existing forecasts keep their original validity.",
-                                retry_seconds=(due - now).total_seconds(),
+                                retry_seconds=delay,
                                 expected=invalid,
                                 reason="invalid weather data" if invalid else None,
                             )

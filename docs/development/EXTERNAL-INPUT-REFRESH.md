@@ -29,7 +29,7 @@ authority changes retain their direct checks.
 
 | Source | Appropriate refresh and recovery |
 |---|---|
-| Energy Price Forecast EU, Epex Predictor and Jeroen.nl | Poll against the accepted source's own deadline. Healthy price comparison providers still provide genuinely simultaneous hourly observations. Additional retries never manufacture a comparison pair from cached prices. |
+| Energy Price Forecast EU, Epex Predictor and Jeroen.nl | Poll against the accepted source's own deadline. Healthy price comparison providers still provide genuine observations from the same hourly polling round. Additional retries never manufacture a comparison pair from cached prices. |
 | Nord Pool published day-ahead prices, through Home Assistant or directly | Request tomorrow's published prices at the market publication time, well before its delivery day begins. Keep 30-minute missing-day retries and the post-publication correction check. Final delivery prices have no forecast receipt expiry. Existing forecast fallback covers delivery intervals where final prices are absent. |
 | Open-Meteo live ECMWF IFS metadata and forecasts | Refresh the admitted run in advance. Keep usable weather through failed and empty replies. Only a genuinely new applicable run can move its model deadline. PVWatts and demand use the same weather source. |
 | Forecast.Solar, Solcast Solar and Open-Meteo Solar Forecast via Home Assistant Energy | The upstream HA integration owns its requests and quota. OEP reads the cache on provider events and on its existing five-minute cadence. A temporary coordinator failure can reuse a previously observed receipt from the same active configuration and coordinator until its original two-hour age limit. Use the existing PVWatts fallback when applicable. |

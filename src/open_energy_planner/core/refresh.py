@@ -14,9 +14,9 @@ def next_external_refresh(
 ) -> datetime:
     """Keep normal polling and reserve up to an hour for bounded recovery."""
     regular = attempted_at + cadence
-    if known_at is None or valid_until is None or not known_at < valid_until:
+    if known_at is None or valid_until is None:
         return regular
-    if attempted_at >= valid_until:
+    if valid_until <= max(known_at, attempted_at):
         return regular
     overlap = min(REFRESH_OVERLAP, (valid_until - known_at) / 2)
     return min(regular, max(attempted_at + OVERLAP_RETRY, valid_until - overlap))

@@ -171,18 +171,18 @@ def planning_notifications(state: PlanningStatus, explain, *, now=None):
     if state.status == "ready" or not state.cause:
         return ()
     text = _notice_explanation(state, explain)
-    if isinstance(text, PlanningIntervalElapsed) and (
-        state.interval_misses < INTERVAL_NOTICE_ATTEMPTS or state.has_active_plan
-    ):
-        return ()
-    if (
-        isinstance(text, ExternalForecastExpired)
-        and state.has_active_plan
-        and state.blocked_since is not None
-        and (now or datetime.now(UTC)) - state.blocked_since < EXTERNAL_RETRY_NOTICE_DELAY
-    ):
-        return ()
-    return (planning_notice(state, text),)
+    return () if _retry_without_notice(state, text, now) else (planning_notice(state, text),)
+
+
+def _retry_without_notice(state, text, now):
+    """Suppress only timing failures with an eligible automatic recovery path."""
+    if isinstance(text, PlanningIntervalElapsed):
+        return state.interval_misses < INTERVAL_NOTICE_ATTEMPTS or state.has_active_plan
+    if not isinstance(text, ExternalForecastExpired) or not state.has_active_plan:
+        return False
+    if state.blocked_since is None:
+        return False
+    return (now or datetime.now(UTC)) < state.blocked_since + EXTERNAL_RETRY_NOTICE_DELAY
 
 
 def _notice_explanation(state, explain):

@@ -622,12 +622,18 @@ class PriceService:
 
     async def _refresh_forecasts(self, now):
         """Poll due forecast sources and collect accepted receipts for assessment."""
-        paired = []
-        comparison_due = self.selection is not None and (
-            self.next_forecast_comparison is None or now >= self.next_forecast_comparison
-        )
-        if comparison_due:
+        due = tuple(self._due_forecasts(now))
+        if self.selection is not None and now >= (self.next_forecast_comparison or now):
             self.next_forecast_comparison = now + timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
+        paired = []
+        for key, source in due:
+            candidate = await self._refresh_forecast_source(key, source, now)
+            if candidate is not None:
+                paired.append(candidate)
+        return tuple(paired)
+
+    def _due_forecasts(self, now):
+        """Freeze this poll's due sources before advancing the shared comparison clock."""
         for key, source in (
             ("forecast", self.forecast),
             ("alternative_forecast", self.alternative),
@@ -636,17 +642,8 @@ class PriceService:
             if source is None:
                 continue
             previous = self.forecast_attempts.get(key)
-            compare = comparison_due and self._forecast_comparison_source(key)
-            if (
-                previous is not None
-                and not compare
-                and now < self._forecast_due(key, source, previous)
-            ):
-                continue
-            candidate = await self._refresh_forecast_source(key, source, now)
-            if candidate is not None:
-                paired.append(candidate)
-        return tuple(paired)
+            if previous is None or now >= self._forecast_due(key, source, previous):
+                yield key, source
 
     def _forecast_comparison_source(self, key):
         """Keep the original hourly receipt pairs without retrying an unhealthy source early."""
@@ -678,8 +675,8 @@ class PriceService:
                 accepted.issued_at or accepted.received_at,
                 accepted.expires_at,
             )
-        if self.next_forecast_comparison is not None and self._forecast_comparison_source(key):
-            due = min(due, self.next_forecast_comparison)
+        if self._forecast_comparison_source(key):
+            return min(due, self.next_forecast_comparison or due)
         return due
 
     async def _refresh_forecast_source(self, key, source, now):
@@ -692,9 +689,10 @@ class PriceService:
         try:
             candidate = await self.fetch_activity(source, now)
             self.issues.pop(key, None)
+            next_refresh = self._forecast_due(key, source, now).astimezone(UTC)
             status.success(
                 f"Received {len(candidate.points)} price intervals. "
-                f"Next refresh at {self._forecast_due(key, source, now):%H:%M} UTC."
+                f"Next refresh at {next_refresh:%H:%M} UTC."
             )
             return candidate
         except (PricesUnavailable, OSError) as error:
