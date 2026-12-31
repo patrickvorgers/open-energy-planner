@@ -141,6 +141,10 @@ def _omit_default_device_evidence(problem):
         problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
         problem.pop("ev_phase_configured")
+    for battery in problem["batteries"]:
+        if battery["power_schedule"] is None:
+            battery.pop("power_schedule")
+            battery.pop("schedule_timezone")
     for row in (*problem["inverters"], *problem["ev_work"]):
         if not row["phase"]:
             row.pop("phase")

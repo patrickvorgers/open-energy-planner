@@ -105,6 +105,7 @@ def _parse_battery(body, existing_batteries):
         **{
             "charge_efficiency": default_charge,
             "discharge_efficiency": default_discharge,
+            "power_schedule": previous.power_schedule if previous else None,
             **body,
         }
     )

@@ -155,6 +155,7 @@ def _basis_version(settings, load, solar_version, states):
                     if unit.calibration_hold_until
                     else None,
                     unit.calibration_hold_hours,
+                    *((unit.schedule_timezone,) if unit.power_schedule is not None else ()),
                 )
                 for unit in states
             ),
@@ -183,7 +184,7 @@ class InstallationBasisSource:
         """Borrow app-owned settings and independent runtime caches."""
         self.store, self.demand, self.solar = store, demand, solar
 
-    def _battery_states(self, settings, observations, now):
+    def _battery_states(self, settings, observations, now, timezone):
         """Combine each battery's observed state with its configured calibration policy."""
         states = []
         for battery in settings.batteries:
@@ -205,6 +206,8 @@ class InstallationBasisSource:
                     battery.can_follow_grid,
                     charge_soc_limits=battery.charge_soc_limits,
                     discharge_soc_limits=battery.discharge_soc_limits,
+                    power_schedule=battery.power_schedule,
+                    schedule_timezone=timezone if battery.power_schedule is not None else None,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,
                     calibration_hold_hours=battery.calibration_hold_hours
@@ -256,10 +259,19 @@ class InstallationBasisSource:
             return None
         if configuration.revision != settings.version or report is None:
             raise InputsUnavailable("installation_measurements_pending")
+        if report.location is None and any(
+            battery.power_schedule for battery in settings.batteries
+        ):
+            raise InputsUnavailable("installation_measurements_pending")
         load = self._demand_forecast(now)
         solar, pv = self._solar_forecast(report, now)
         converters = _configured_converters(settings, solar)
-        states = self._battery_states(settings, _BatteryObservations(configuration, report), now)
+        states = self._battery_states(
+            settings,
+            _BatteryObservations(configuration, report),
+            now,
+            report.location.timezone if report.location else None,
+        )
         deadline, expiry_source = _current_forecast_deadline(load, pv, solar.sources, now)
         intervals, source_ids = _forecast_intervals(load, pv, solar.sources, now)
         problem = InstallationProblem(

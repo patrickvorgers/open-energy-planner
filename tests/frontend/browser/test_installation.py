@@ -4006,3 +4006,49 @@ def test_installation_diagram_shows_standalone_dc_meter_conversion(app_page):
     expect(converter.locator(".installation-diagram-converter.is-on-route")).to_have_count(1)
     expect(converter.locator(".installation-diagram-edge.is-active")).to_have_text("96.0% DC to AC")
     expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("960 W")
+
+
+def test_battery_power_schedule_sections_and_saved_limits(app_page):
+    """Edit a midnight window in ordinary sections and reopen its exact saved values."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "battery", 1)
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
+    editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
+    toggle = editor.get_by_label("Limit battery power at set times")
+    night_charge = editor.get_by_label("Scheduled charge limit (kW)", exact=True)
+    expect(editor.get_by_role("heading", name="Measurements", exact=True)).to_be_visible()
+    meter = editor.get_by_label("Energy discharged from the battery", exact=True)
+    expect(meter).to_be_disabled()
+    expect(meter).to_be_hidden()
+    expect(
+        editor.get_by_text("Energy discharged from the battery:", exact=False).last
+    ).to_be_visible()
+    expect(night_charge).to_be_hidden()
+    toggle.check()
+    night_charge.fill("2.01")
+    assert night_charge.evaluate("element => element.validity.rangeOverflow")
+    night_charge.fill("1")
+    finish(page)
+    battery = read_settings(page, url)["installation"]["batteries"][0]
+    assert battery["power_schedule"] == {
+        "start_minute": 1320,
+        "end_minute": 420,
+        "charge_limit_w": 1000,
+        "discharge_limit_w": None,
+    }
+    page.reload()
+    connect(page)
+    installation_area(page, 2)
+    expect(page.locator("#installation-summary-content")).to_contain_text("22:00–07:00")
+    installation_area(page, 2, edit=True)
+    expect(toggle).to_be_checked()
+    expect(night_charge).to_have_value("1")
+    toggle.uncheck()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert "power_schedule" not in read_settings(page, url)["installation"]["batteries"][0]

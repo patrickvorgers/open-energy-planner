@@ -1,4 +1,5 @@
 import {BROWSER_SIGN_IN_EVENT, onBrowserSignOut} from "./browser-session-events.js";
+import {addBatteryPowerSchedule, batteryPowerSchedule, batterySection} from "./battery-power-schedule.js";
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
@@ -246,7 +247,8 @@ async function installationRequestFailure(response, path, method, signal) {
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value, options.assigned);
-    const detected = options.list && value && sensorChoices(options.list, undefined, options.assigned).some(([id]) => id === value);
+    const detected = options.managed && options.choices && !options.list
+        || options.list && value && sensorChoices(options.list, undefined, options.assigned).some(([id]) => id === value);
     return installationField(parent, {
         title: translate(title), key, value, options, detected, help: translate(help[key] || ""), helpId: identity("help"),
     });
@@ -736,7 +738,7 @@ function batteryMeterLabel(entity, metadata = config.catalogue?.data?.entities?.
 }
 
 /** Show battery readings and capacity from Home Assistant as read-only. */
-function addBatteryReadings(node, old) {
+function addBatteryReadings(node, old, capacity) {
     const reserveLabels = {
         measurement_unavailable: "Waiting for usable measurements",
         reserve_satisfied: "Reserve satisfied",
@@ -748,11 +750,10 @@ function addBatteryReadings(node, old) {
     reserveNote.textContent = translate("Reserve status at last refresh: {0}", translate(reserveLabels[device?.reserve_status] || reserveLabels.measurement_unavailable));
     node.append(reserveNote);
     field(node, "Energy discharged from the battery", "energy_entity", old.energy_entity, {
-        choices: [[old.energy_entity, batteryMeterLabel(old.energy_entity)]],
-        required: true,
+        choices: [[old.energy_entity, batteryMeterLabel(old.energy_entity)]], required: true, managed: true,
     }).disabled = true;
     field(node, "Energy charged into the battery", "charge_energy_entity", old.charge_energy_entity, {
-        choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true,
+        choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true, managed: true,
     }).disabled = true;
     const energyBattery = config.catalogue.data.suggestions.batteries.find(battery => battery.energy_entity === old.energy_entity);
     field(node, "State of charge sensor", "soc_entity", old.soc_entity, {
@@ -775,7 +776,7 @@ function addBatteryReadings(node, old) {
         old.power_inverted,
         { type: "checkbox" },
     ).disabled = true;
-    field(node, "Usable capacity (kWh)", "capacity_kwh", old.capacity_kwh, {
+    field(capacity, "Usable capacity (kWh)", "capacity_kwh", old.capacity_kwh, {
         type: "number",
         min: "0.001",
         required: true,
@@ -1023,38 +1024,49 @@ function addBattery(old = {}) {
     const node = row("battery-rows", batteryRows, "Battery", old);
     node.dataset.batteryId = old.device_id;
     node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
-    addBatteryReadings(node, old);
-    const limits = addBatteryPowerControls(node, old);
-    addBatteryEfficiencies(node, old);
-    addPowerStages(node, old, "battery", {
+    const groups = Object.fromEntries(["measurements", "capacity", "power", "efficiency", "maintenance"].map(key => {
+        const {section, body} = batterySection(key, true);
+        node.append(section);
+        return [key, body];
+    }));
+    addBatteryReadings(groups.measurements, old, groups.capacity);
+    const limits = addBatteryPowerControls(groups.power, old);
+    addBatteryEfficiencies(groups.efficiency, old);
+    addPowerStages(groups.power, old, "battery", {
         limitControls:[limits.charge, limits.discharge],
         readLimit:direction => watts(limits[direction].valueAsNumber, old[direction + "_limit_w"]),
     });
+    addBatteryPowerSchedule(groups.power, field, old.power_schedule, limits);
+    addBatteryReserveAndMaintenance(groups, old);
+    addBatteryConverterFields(node, old.inverter_id, own, limits);
+}
+
+/** Group battery reserve, wear and calibration without changing their saved fields. */
+function addBatteryReserveAndMaintenance(groups, old) {
     field(
-        node,
+        groups.capacity,
         "Minimum state of charge (%)",
         "minimum_soc",
         old.minimum_soc ?? 10,
         { type: "number", max: "100", required: true },
     );
     field(
-        node,
+        groups.capacity,
         "Maximum state of charge (%)",
         "maximum_soc",
         old.maximum_soc ?? 100,
         { type: "number", max: "100", required: true },
     );
-    field(node, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
+    field(groups.capacity, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
           { type: "checkbox" });
     field(
-        node,
+        groups.maintenance,
         "Cost per kWh (optional)",
         "wear_cost_per_kwh",
         old.wear_cost_per_kwh ?? 0,
         { type: "number", required: true },
     );
-    addBatteryCalibration(node, old);
-    addBatteryConverterFields(node, old.inverter_id, own, limits);
+    addBatteryCalibration(groups.maintenance, old);
 }
 /** Show a discovered PV label without mutating its inverter's identity. */
 function solarSourceName(entity, fallback = entity) {
@@ -1089,7 +1101,7 @@ function values(node) {
             input.type === "checkbox"
                 ? input.checked
                 : input.type === "number"
-                  ? inputNumber(input)
+                  ? (input.dataset.emptyAsNull && input.value === "" ? null : inputNumber(input))
                   : input.dataset.key === "panel_name" ? input.dataset.originalPanelName ?? input.value : input.value.trim(),
         ]),
     );
@@ -1229,6 +1241,7 @@ function batteryDefinition(draft, old, converter) {
         charge_efficiency: efficiencyFraction(draft.charge_efficiency_percent, old.charge_efficiency),
         discharge_efficiency: efficiencyFraction(draft.discharge_efficiency_percent, old.discharge_efficiency),
         ...batterySocLimits(draft),
+        ...(draft.schedule_enabled || old.power_schedule ? {power_schedule: batteryPowerSchedule(draft)} : {}),
     };
 }
 

@@ -1,5 +1,17 @@
 /** Dutch translations for app-owned messages. English is the source and fallback. */
 export const dutch = {
+    "Capacity and reserve": "Capaciteit en reserve",
+    "Charge and discharge power": "Laad- en ontlaadvermogen",
+    "Wear and calibration": "Slijtage en kalibratie",
+    "Power limits by time": "Vermogenslimieten op tijd",
+    "Limit battery power at set times": "Beperk het batterijvermogen op vaste tijden",
+    "Scheduled charge limit (kW)": "Tijdelijke laadlimiet (kW)",
+    "Scheduled discharge limit (kW)": "Tijdelijke ontlaadlimiet (kW)",
+    "Repeats daily in local time. Blank uses the normal battery limit. Enter 0 to disable a direction.": "Herhaalt zich dagelijks in lokale tijd. Leeg gebruikt de gewone limiet. Vul 0 in om een richting uit te schakelen.",
+    "Choose a different end time.": "Kies een andere eindtijd.",
+    "Enter a charge or discharge limit.": "Vul een laad- of ontlaadlimiet in.",
+    "Normal limit": "Gewone limiet",
+    "Daily {0}–{1}, charge {2}, discharge {3}": "Dagelijks {0}–{1}, laden {2}, ontladen {3}",
     "New": "Nieuw",
     "Installation section": "Installatieonderdeel",
     "Grid connection type": "Type aansluiting",

@@ -1,6 +1,6 @@
 """Verify the optional Optimizer chart using a validated two-battery plan."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -153,6 +153,53 @@ def _assert_hold_chart(page, chart_id, hold):
     assert home["colored"][0][0] == home["start"]
     assert all(home["start"] <= start < end <= home["end"] for start, end in home["colored"])
     assert not garage["colored"] and not garage["edge"]
+
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_battery_power_limits_follow_the_schedule_and_use_the_soc_color(app_page):
+    """Render the stored limits as steps on the power axis, grouped with the scheduled battery."""
+    page, url = app_page
+
+    def add_schedule(route):
+        response = route.fetch()
+        body = response.json()
+        problem = body["plan"]["input_snapshot"]["problem"]
+        unit = problem["batteries"][0]
+        start = datetime.fromisoformat(problem["intervals"][0]["start"]).astimezone(UTC)
+        minute = start.hour * 60 + start.minute
+        unit.update(
+            schedule_timezone="UTC",
+            power_schedule={
+                "start_minute": minute,
+                "end_minute": (minute + 15) % 1440,
+                "charge_limit_w": 500,
+                "discharge_limit_w": 750,
+            },
+        )
+        route.fulfill(response=response, json=body)
+
+    page.route("**/v1/plans/*/comparison?view=plan", add_schedule)
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    lines = page.evaluate("""() => {
+        const datasets = Chart.getChart('battery-plan-chart').data.datasets;
+        return Object.fromEntries(datasets.filter(row => row.type === 'line').map(row => [
+            row.label, {color: row.borderColor, dash: row.borderDash,
+                points: row.data.slice(0, 3).map(({x,y}) => ({x,y})), axis: row.yAxisID},
+        ]));
+    }""")
+    limits = {name: line for name, line in lines.items() if name.endswith(" limit")}
+    assert len(limits) == 2
+    for name, line in limits.items():
+        battery, direction = name.rsplit(": ", 1)
+        watts = {"Charge limit": -0.5, "Discharge limit": 0.75}[direction]
+        assert line["color"] == lines[battery + ": SoC"]["color"]
+        assert line["dash"] == [4, 4]
+        assert line["axis"] != "soc"
+        first, end, next_start = line["points"]
+        assert first["y"] == end["y"] == watts
+        assert end["x"] == next_start["x"] and next_start["y"] != watts
 
 
 def _open_battery_plan(page, images):

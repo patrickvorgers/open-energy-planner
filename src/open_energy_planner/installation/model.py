@@ -3,6 +3,7 @@
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork
 from open_energy_planner.appliances.ev.model import EVFlow, EVWork
@@ -29,6 +30,7 @@ from .calibration import (
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
 )
+from .power_schedule import BatteryPowerSchedule
 from .soc_limits import SocPowerLimit, discharge_reserve_kwh, normalize_soc_limits, power_bands
 from .valuation import TerminalValuation
 
@@ -64,9 +66,18 @@ def _normalize_soc_limits(owner, charge_w, discharge_w):
         )
 
 
+def _validate_power_schedule(schedule, charge_w, discharge_w):
+    """Keep schedule limits in the same units as the stored battery ratings."""
+    if schedule is not None:
+        if not isinstance(schedule, BatteryPowerSchedule):
+            raise TypeError("Invalid battery power schedule")
+        schedule.validate_ratings(charge_w, discharge_w)
+
+
 def _omit_default_battery_settings(battery):
     """Keep the persisted shape and identity of settings predating optional capabilities."""
     optional_defaults = {
+        "power_schedule": None,
         "charge_soc_limits": (),
         "discharge_soc_limits": (),
         "energy_entity": None,
@@ -118,6 +129,7 @@ class InstalledBattery:
     charge_soc_limits: tuple[SocPowerLimit, ...] = ()
     discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
     maximum_soc: float = DEFAULT_MAXIMUM_SOC_PERCENT
+    power_schedule: BatteryPowerSchedule | None = None
 
     def __post_init__(self):
         """Validate finite terminal ratings and keep investment-related wear disabled by default."""
@@ -125,6 +137,9 @@ class InstalledBattery:
         identity(self.inverter_id)
         self._validate_measurement_bindings()
         self._normalize_ratings()
+        if isinstance(self.power_schedule, dict):
+            object.__setattr__(self, "power_schedule", BatteryPowerSchedule(**self.power_schedule))
+        _validate_power_schedule(self.power_schedule, self.charge_limit_w, self.discharge_limit_w)
         _normalize_soc_limits(self, self.charge_limit_w, self.discharge_limit_w)
         if type(self.power_inverted) is not bool:
             raise TypeError("Power inversion must be boolean")
@@ -399,6 +414,8 @@ class BatteryState:
     calibration_earliest_at: datetime | None = None
     charge_soc_limits: tuple[SocPowerLimit, ...] = ()
     discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
+    power_schedule: BatteryPowerSchedule | None = None
+    schedule_timezone: str | None = None
 
     def __post_init__(self):
         """Keep each battery's measured state typed and independently identified."""
@@ -411,6 +428,20 @@ class BatteryState:
         if type(self.can_follow_grid) is not bool:
             raise TypeError("Grid-following permission must be boolean")
         self._validate_calibration()
+        _validate_power_schedule(
+            self.power_schedule, self.battery.charge_limit_w, self.battery.discharge_limit_w
+        )
+        if self.power_schedule is not None:
+            ZoneInfo(self.schedule_timezone)
+
+    def terminal_power_limits(self, instant):
+        """Resolve the time limits independently of measured storage and SoC bands."""
+        charge, discharge = self.battery.charge_limit_w, self.battery.discharge_limit_w
+        if self.power_schedule is not None and self.power_schedule.contains(
+            instant, self.schedule_timezone
+        ):
+            return self.power_schedule.limits(charge, discharge)
+        return charge, discharge
 
     def _validate_calibration(self):
         """Check frozen calibration state and keep both completion bounds aware."""
@@ -429,11 +460,14 @@ class BatteryState:
                 raise ValueError("Calibration completion bounds require aware times")
         self._validate_calibration_window()
 
-    def soc_bands(self, *, charging):
+    def soc_bands(self, *, charging, cap=None):
         """Resolve optional directional terminal limits against available battery capacity."""
         limits = self.charge_soc_limits if charging else self.discharge_soc_limits
         rating = self.battery.charge_limit_w if charging else self.battery.discharge_limit_w
-        return power_bands(limits, self.battery.capacity_kwh, rating, charging=charging)
+        bands = power_bands(limits, self.battery.capacity_kwh, rating, charging=charging)
+        if cap is None:
+            return bands
+        return tuple((lower, upper, min(power, cap)) for lower, upper, power in bands)
 
     def _validate_calibration_window(self):
         """Check that the configured charging window can complete in chronological order."""

@@ -124,13 +124,13 @@ def _battery_power_w(unit, battery, duration_h, calibration_charge):
     return rounded
 
 
-def _battery_commands(units, batteries, duration_h, group, routes, *, grid_connected):
+def _battery_commands(units, batteries, interval, group, routes, *, grid_connected):
     """Map terminal DC energy to signed whole watts, keeping one calibration target per group."""
     commands = {}
     for battery in batteries:
         unit = units[battery.device_id]
         calibration_charge = unit.calibration_charge and battery.device_id in group.restricted
-        power = _battery_power_w(unit, battery, duration_h, calibration_charge)
+        power = _battery_power_w(unit, battery, interval.duration_h, calibration_charge)
         if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
@@ -141,17 +141,17 @@ def _battery_commands(units, batteries, duration_h, group, routes, *, grid_conne
         }
         if routes is not None:
             command["dispatch"] = _planned_dispatch(
-                unit, power, group, routes, grid_connected=grid_connected
+                unit, power, group, routes, interval.start, grid_connected=grid_connected
             )
         commands[battery.device_id] = command
     return commands
 
 
-def _planned_dispatch(unit, power, group, routes, *, grid_connected):
+def _planned_dispatch(unit, power, group, routes, start, *, grid_connected):
     """Use the whole-group source for calibration and the validated route otherwise."""
     identity = unit.device_id
     if identity in group.followers:
-        return grid_dispatch(unit.battery)
+        return grid_dispatch(*unit.terminal_power_limits(start))
     route = routes.get(identity, {})
     if unit.calibration_charge and identity in group.restricted:
         route = {"charge": {"grid_import": group.calibration_import[identity]}}
@@ -243,7 +243,7 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
         commands = _battery_commands(
             units,
             flow.batteries,
-            interval.duration_h,
+            interval,
             group,
             route,
             grid_connected=grid_connected,

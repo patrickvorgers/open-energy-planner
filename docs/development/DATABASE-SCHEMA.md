@@ -2659,3 +2659,14 @@ does not require another transfer of unchanged complete data. Incomplete sources
 remain unavailable and a failed publication does not replace accepted evidence.
 The normalized annual chunk cache is process-local, binds the original immutable
 reference and does not add persisted fields or migration dependencies.
+
+### Battery power windows
+
+An installation document's battery may have an optional `power_schedule`
+object. It stores `start_minute` and `end_minute` as distinct local
+quarter-hour boundaries in the range 0–1439 and `charge_limit_w` and
+`discharge_limit_w` as nullable DC terminal watt ceilings. The planning
+snapshot retains the resolved `schedule_timezone` alongside the schedule.
+A missing schedule keeps the existing serialized installation shape and
+uses the battery's ordinary ratings. The time windows require no database
+schema change.

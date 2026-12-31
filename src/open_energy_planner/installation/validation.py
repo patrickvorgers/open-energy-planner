@@ -148,10 +148,14 @@ class _BatteryTrajectories:
             return battery.charge_limit_w if charging else battery.discharge_limit_w
         return max(direction_caps(unit, endpoint, self.tolerance, charging=charging), default=0)
 
-    def _require_terminal_bounds(self, unit, flow, duration_hours):
+    def _require_terminal_bounds(self, unit, flow, step):
         """Check terminal power limits and exclusive battery direction."""
         charge_cap = self._direction_cap(unit, flow.end_kwh, charging=True)
         discharge_cap = self._direction_cap(unit, flow.end_kwh, charging=False)
+        scheduled_charge, scheduled_discharge = unit.terminal_power_limits(step.start)
+        duration_hours = step.duration_h
+        charge_cap = min(charge_cap, scheduled_charge)
+        discharge_cap = min(discharge_cap, scheduled_discharge)
         tolerance = self.tolerance
         _require(
             flow.charge_kwh <= charge_cap * duration_hours / WATTS_PER_KW + tolerance
@@ -174,12 +178,12 @@ class _BatteryTrajectories:
                 "Battery maximum state of charge",
             )
 
-    def _checked_remaining_charge(self, unit, flow, duration_hours, calibration_charge):
+    def _checked_remaining_charge(self, unit, flow, step, calibration_charge):
         """Check terminal energy bounds and update the previous state for this battery."""
         battery = unit.battery
         previous = self.stored[unit.device_id]
         self._require_finite_energy(flow)
-        self._require_terminal_bounds(unit, flow, duration_hours)
+        self._require_terminal_bounds(unit, flow, step)
         _require(
             min(battery.minimum_kwh, previous) - self.tolerance
             <= flow.end_kwh
@@ -237,15 +241,14 @@ class _BatteryTrajectories:
             self._check_calibration(unit, restricted, flow)
             calibration_charge = unit.calibration_charge and restricted
             self.calibration_active[unit.device_id] = calibration_charge
-            remaining_charge = self._checked_remaining_charge(
-                unit, flow, duration_hours, calibration_charge
-            )
+            remaining_charge = self._checked_remaining_charge(unit, flow, step, calibration_charge)
             power = self._checked_power(unit, flow, duration_hours, calibration_charge)
             if calibration_charge:
+                charge_cap, discharge_cap = unit.terminal_power_limits(step.start)
                 command_key = (group_key, unit.device_id)
                 power = self.calibration_commands.setdefault(command_key, round(power))
                 _require(
-                    -battery.charge_limit_w <= power <= battery.discharge_limit_w,
+                    -charge_cap <= power <= discharge_cap,
                     "Whole-watt calibration charge limit",
                 )
                 _require(

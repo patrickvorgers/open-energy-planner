@@ -701,9 +701,9 @@ def test_policy_opens_the_full_price_window_and_does_not_complete_from_a_plan(tr
     source = InstallationBasisSource(SimpleNamespace(calibration=tracker), None, None)
     observations = SimpleNamespace(state=lambda _battery: problem().batteries[0].battery)
     forecast = SimpleNamespace(version="forecast")
-    before = source._battery_states(settings, observations, opening)
+    before = source._battery_states(settings, observations, opening, timezone=None)
     later = target + timedelta(days=3, hours=4)
-    after = source._battery_states(settings, observations, later)
+    after = source._battery_states(settings, observations, later, timezone=None)
     assert before[0].calibration_due_at == target
     assert after[0].calibration_due_at == later + timedelta(hours=24)
     assert _basis_version(settings, forecast, "solar", before) == _basis_version(

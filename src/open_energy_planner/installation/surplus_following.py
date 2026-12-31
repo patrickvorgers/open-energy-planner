@@ -10,17 +10,18 @@ from .soc_limits import direction_caps
 ENERGY_TOLERANCE_KWH = 1e-7
 
 
-def _saturated_charge(unit, flow, power_w):
+def _saturated_charge(unit, flow, power_w, start):
     """Prove that extra DC charging would violate a directional or storage ceiling."""
     if power_w >= 0:
         return False
     battery = unit.battery
     if flow.end_kwh >= battery.charging_limit_kwh - ENERGY_TOLERANCE_KWH:
         return True
+    charge_cap, _ = unit.terminal_power_limits(start)
     if not unit.charge_soc_limits:
-        return -power_w >= floor(battery.charge_limit_w)
+        return -power_w >= floor(charge_cap)
     caps = direction_caps(unit, flow.end_kwh, ENERGY_TOLERANCE_KWH, charging=True)
-    return bool(caps) and -power_w >= max(caps)
+    return bool(caps) and -power_w >= min(charge_cap, max(caps))
 
 
 def _stock_floor(unit, discharge_w):
@@ -70,7 +71,9 @@ def _available_for_following(unit):
 def _surplus_candidate(problem, flows, step, unit):
     """Require a binding charge cap and enough stock after a total miss."""
     battery_flow = _device_flow(flows[0], unit.device_id)
-    if not _saturated_charge(unit, battery_flow, step["devices"][unit.device_id]["power_w"]):
+    if not _saturated_charge(
+        unit, battery_flow, step["devices"][unit.device_id]["power_w"], problem.intervals[0].start
+    ):
         return False
     lost = battery_flow.charge_kwh * unit.battery.charge_efficiency
     return _scheduled_energy_margin(problem, flows, unit) >= lost + ENERGY_TOLERANCE_KWH
