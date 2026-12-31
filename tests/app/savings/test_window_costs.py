@@ -14,7 +14,7 @@ from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenarios
 from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-from tests.app.contract.test_contract_app import running
+from tests.app.contract.support.http import running
 from tests.app.savings.support.scenarios import START, problem
 
 

@@ -18,6 +18,7 @@ from ..planning_policy import PLANNING_HORIZON_HOURS, PRICE_COVERAGE_HOURS
 from .model import (
     MAX_PRICE_SERIES,
     MarketPriceSource,
+    PriceBasis,
     PriceCoverage,
     PriceForecastSource,
     PriceKind,
@@ -248,7 +249,11 @@ class PriceService:
 
     def _matches_market(self, series):
         """Apply the exact market and currency contract shared by restoration and admission."""
-        return series.market_area == self.market_area and series.currency == "EUR"
+        return (
+            series.basis is PriceBasis.MARKET
+            and series.market_area == self.market_area
+            and series.currency == "EUR"
+        )
 
     def _restore_eligible_source(self, series):
         """Keep publications regardless of forecast preference and filter inactive predictions."""

@@ -489,8 +489,8 @@ def test_multi_export_bonus_sum_preserves_quota_and_detects_individual_reset(
     from open_energy_planner.contracts.export_meter import export_identity, export_sources
     from open_energy_planner.home_assistant.observation_wire import parse_report
     from open_energy_planner.savings.repricing import initial_counters
+    from tests.app.contract.support.pricing import NOW, contract, input_source
     from tests.app.contract.test_contract_bonuses import rule
-    from tests.app.contract.test_contract_prices import NOW, contract, input_source
     from tests.ha_contract.test_observation_inputs import report_body
 
     _metadata, settings = energy_installation()

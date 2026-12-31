@@ -16,6 +16,7 @@ from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import ContractPeriod, ContractSchedule
 from open_energy_planner.contracts.windows import MONTHS_PER_YEAR, ClockWindow
 from open_energy_planner.installation.location import ReferencePlace
+from open_energy_planner.prices.adapters.home_assistant_tariffs import script_entity
 
 MAX_CONTRACT_RULE_ITEMS = 64
 RATE_EXAMPLE_PRICES_EUR_PER_KWH = (-0.2, -0.1, 0.0, 0.1, 0.2)
@@ -109,6 +110,7 @@ def parse_contract(
         "currency",
         "periods",
         "expected_version",
+        "tariff_script",
         "bonuses",
     }
     if not isinstance(body, dict) or set(body) - allowed:
@@ -132,13 +134,17 @@ def parse_contract(
             periods=converted,
             contract_id=body["contract_id"],
         ),
+        tariff_script=script_entity(body["tariff_script"])
+        if body.get("tariff_script") is not None
+        else None,
     )
     # This mandatory preview catches undefined arithmetic at positive/zero/negative prices.
     # Every actual input is checked again. Samples cannot prove all prices valid.
-    if validate_examples:
-        _validate_rate_examples(result)
-    else:
-        result.preview()
+    if result.tariff_script is None:
+        if validate_examples:
+            _validate_rate_examples(result)
+        else:
+            result.preview()
     return result
 
 
@@ -245,6 +251,18 @@ def rate_example(market, calculators):
     return sample
 
 
+def _tariff_period_document(period):
+    """Preserve the editable period boundaries and original formula text."""
+    return {
+        "effective_from": period.effective_from.isoformat(),
+        "effective_until": period.effective_until.isoformat() if period.effective_until else None,
+        "import_formula": period.import_formula.text,
+        "export_formula": period.export_formula.text,
+        **({"name": period.name} if period.name else {}),
+        **({"contract_start": period.contract_start.isoformat()} if period.contract_start else {}),
+    }
+
+
 def contract_document(contract: ContractSchedule | None) -> dict:
     """Expose original text, recorded/effective times, version and illustrative preview."""
     if contract is None:
@@ -256,23 +274,7 @@ def contract_document(contract: ContractSchedule | None) -> dict:
         "market_area": contract.market_area,
         "currency": contract.currency,
         "recorded_at": contract.recorded_at.isoformat(),
-        "periods": [
-            {
-                "effective_from": period.effective_from.isoformat(),
-                "effective_until": period.effective_until.isoformat()
-                if period.effective_until
-                else None,
-                "import_formula": period.import_formula.text,
-                "export_formula": period.export_formula.text,
-                **({"name": period.name} if period.name else {}),
-                **(
-                    {"contract_start": period.contract_start.isoformat()}
-                    if period.contract_start
-                    else {}
-                ),
-            }
-            for period in contract.periods
-        ],
+        "periods": [_tariff_period_document(period) for period in contract.periods],
         "preview": [
             [
                 rate_example(
@@ -284,11 +286,14 @@ def contract_document(contract: ContractSchedule | None) -> dict:
                 )
                 for market in RATE_EXAMPLE_PRICES_EUR_PER_KWH
             ]
-            for period in contract.periods
+            for period in (contract.periods if contract.tariff_script is None else ())
         ],
     }
+    if contract.tariff_script is not None:
+        document["tariff_script"] = contract.tariff_script
     if contract.bonuses:
         document["bonuses"] = [bonus_document(rule) for rule in contract.bonuses]
+    if contract.bonuses and contract.tariff_script is None:
         document["bonus_preview"] = [
             {
                 "rule_id": rule.rule_id,

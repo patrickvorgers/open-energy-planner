@@ -9,6 +9,7 @@ from functools import partial
 from hashlib import sha256
 
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceBasis
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
 from ..activities.events import Outcome
@@ -394,7 +395,7 @@ class PlanValuations:
 
     def process(self, contract, book, now):
         """Reprice newest plans first, at most twenty per round. Never replace a successful result with failure."""
-        if contract is None:
+        if contract is None or contract.price_basis is PriceBasis.EFFECTIVE:
             return
         generation = key(
             [contract.version, book.version if book else None, METHOD, "effective-inputs"]
@@ -464,32 +465,43 @@ class PlanValuations:
             plan = self.plans.get_plan(plan_id)
             if plan is None:
                 raise ValueError("Archived plan unavailable")
+            evidence = plan["input_snapshot"].get("tariff_evidence", ())
+            if any(row["market_price"] is None for row in evidence):
+                return "unchanged"
             prepared = _repricing_inputs(plan, contract, book)
             _, counters = prepared
             if self._reuse_latest(plan_id, contract.version, counters):
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
-            result = None
-            if not self._has_matching_valuation(name, plan_id, contract.version, counters):
-                result = reprice(plan, contract, book, now, prepared=prepared)
-                result = json.loads(
-                    json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
-                )
+            calculate = partial(reprice, plan, contract, book, now, prepared=prepared)
+            result = self._new_valuation(name, (plan_id, contract.version, counters), calculate)
         except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
             self._save_failure(plan_id, contract.version, now, error)
-            if self.events:
-                context = plan_activity_context(plan or row)
-                with self.events.thread_attempt(
-                    "contract-valuations",
-                    "settlement",
-                    "Recalculate plan value",
-                    context=context,
-                    failure=REPRICING_ACTIVITY_FAILURE,
-                ) as activity:
-                    self.events.finish_thread(activity, Outcome.FAILED, REPRICING_ACTIVITY_FAILURE)
+            self._report_failed_valuation(plan or row)
             return "failed"
         self._publish_valuation(plan_id, contract.version, name, result)
         return "valued" if result is not None else "reused"
+
+    def _new_valuation(self, name, identity, calculate):
+        """Calculate only when the exact immutable valuation is absent."""
+        if self._has_matching_valuation(name, *identity):
+            return None
+        return json.loads(
+            json.dumps(calculate(), default=lambda value: value.isoformat(), allow_nan=False)
+        )
+
+    def _report_failed_valuation(self, plan):
+        """Record a failed repricing attempt in the plan activity thread."""
+        if self.events:
+            context = plan_activity_context(plan)
+            with self.events.thread_attempt(
+                "contract-valuations",
+                "settlement",
+                "Recalculate plan value",
+                context=context,
+                failure=REPRICING_ACTIVITY_FAILURE,
+            ) as activity:
+                self.events.finish_thread(activity, Outcome.FAILED, REPRICING_ACTIVITY_FAILURE)
 
     def _has_matching_valuation(self, name, plan_id, contract_version, counters):
         """Validate an archived result before reusing its immutable valuation identity."""

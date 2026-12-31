@@ -15,10 +15,8 @@ from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
-from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import (
     DEFAULT_FINANCIAL_TOLERANCE,
-    SolveOptions,
     SolvePhase,
     SolveProgress,
     SolveResult,
@@ -27,6 +25,7 @@ from open_energy_planner.optimization.domain import (
 )
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.planning.solver_support import Solver
 from tests.database.support.archive import list_plans, read_plan, read_state
 from tests.ha_contract.test_observation_inputs import (
     basis,
@@ -171,16 +170,6 @@ class FutureSource:
                 intervals=self.future.problem.intervals,
                 batteries=(replace(unit, battery=replace(unit.battery, initial_kwh=soc / 100)),),
             ),
-        )
-
-
-class Solver:
-    """Adapt real whole-watt HiGHS arithmetic to the asynchronous app-test port."""
-
-    async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
-        """Solve the supplied immutable problem with production whole-watt constraints."""
-        return HighsSolver().solve(
-            problem, SolveOptions(strategy=strategy, financial_tolerance=financial_tolerance)
         )
 
 

@@ -33,6 +33,7 @@ WAITING_TITLES = {
     "demand_forecast_expired": "Waiting for an updated consumption forecast",
     "solar_forecast_unavailable": "Waiting for a solar forecast",
     "market_prices_unavailable": "Waiting for market prices",
+    "home_assistant_tariffs_unavailable": "Waiting for Home Assistant script rates",
 }
 
 TIMEOUT_STAGES = {
