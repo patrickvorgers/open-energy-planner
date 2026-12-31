@@ -1,10 +1,19 @@
 """Reduce battery terminal ratings during one daily local time window."""
 
+import re
 from dataclasses import dataclass
 from math import floor
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.solar.calculation.model import number
+
+BATTERY_OVERRIDE_SUFFIX = ".power_schedule_override"
+BATTERY_OVERRIDE_ENTITY = re.compile(r"(?:binary_sensor|input_boolean|switch)\.[a-z0-9_]+")
+
+
+def battery_override_key(key):
+    """Identify the optional binary override role for an installed battery."""
+    return key.startswith("battery.") and key.endswith(BATTERY_OVERRIDE_SUFFIX)
 
 
 @dataclass(frozen=True)
@@ -15,6 +24,7 @@ class BatteryPowerSchedule:
     end_minute: int
     charge_limit_w: float | None = None
     discharge_limit_w: float | None = None
+    override_entity: str | None = None
 
     def __post_init__(self):
         """Reject ambiguous boundaries and schedules without a power limit."""
@@ -26,6 +36,12 @@ class BatteryPowerSchedule:
             or self.start_minute == self.end_minute
         ):
             raise ValueError("Battery power schedule requires distinct quarter-hour boundaries")
+        if self.override_entity is not None and (
+            not isinstance(self.override_entity, str)
+            or len(self.override_entity) > 127
+            or not BATTERY_OVERRIDE_ENTITY.fullmatch(self.override_entity)
+        ):
+            raise ValueError("Select a Home Assistant on/off entity for the battery power schedule")
         if self.charge_limit_w is None and self.discharge_limit_w is None:
             raise ValueError("Battery power schedule requires a charge or discharge limit")
 

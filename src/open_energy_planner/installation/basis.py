@@ -14,6 +14,7 @@ from ..runtime.diagnostics.input_expiry import future_input_notice
 from ..solar.basis import SolarEvidence, matching_forecast_deadline, solar_forecast_deadline
 from .calibration import CALIBRATION_PLANNING_WINDOW
 from .model import BatteryState, InstallationProblem, PVUnit, island_problem
+from .power_schedule import BATTERY_OVERRIDE_SUFFIX
 
 COVERAGE_TOLERANCE_HOURS = 1e-08
 SOLAR_EXPIRY_SOURCE = "Solar production forecast"
@@ -73,6 +74,11 @@ class _BatteryObservations:
         if reading.entity_id != entity or reading.unit != unit:
             raise InputsUnavailable("battery_sources_required")
         return reading
+
+    def schedule_overridden(self, battery):
+        """Use a confirmed on state for this battery's selected optional override."""
+        reading = self.readings.get(f"battery.{battery.device_id}{BATTERY_OVERRIDE_SUFFIX}")
+        return reading is not None and reading.value == 1
 
     def state(self, battery):
         """Resolve bounded stored energy after validating both SoC and power evidence."""
@@ -155,7 +161,11 @@ def _basis_version(settings, load, solar_version, states):
                     if unit.calibration_hold_until
                     else None,
                     unit.calibration_hold_hours,
-                    *((unit.schedule_timezone,) if unit.power_schedule is not None else ()),
+                    *(
+                        (unit.schedule_timezone, unit.power_schedule_overridden)
+                        if unit.power_schedule is not None
+                        else ()
+                    ),
                 )
                 for unit in states
             ),
@@ -207,6 +217,11 @@ class InstallationBasisSource:
                     charge_soc_limits=battery.charge_soc_limits,
                     discharge_soc_limits=battery.discharge_soc_limits,
                     power_schedule=battery.power_schedule,
+                    power_schedule_overridden=bool(
+                        battery.power_schedule
+                        and battery.power_schedule.override_entity
+                        and observations.schedule_overridden(battery)
+                    ),
                     schedule_timezone=timezone if battery.power_schedule is not None else None,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,

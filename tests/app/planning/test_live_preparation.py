@@ -9,7 +9,11 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from open_energy_planner.home_assistant.observation_wire import parse_report
+from open_energy_planner.home_assistant.observation_wire import (
+    configuration_document,
+    parse_configuration,
+    parse_report,
+)
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 from open_energy_planner.installation.model import slice_interval
 from open_energy_planner.live_inputs import LiveInputs
@@ -315,6 +319,50 @@ def test_prepared_forecasts_expire_before_submission_while_measurements_remain_f
         call.invalidate("forecast_or_prices_invalid", block_text=notice),
         call.command_authority_changed(),
     ]
+
+
+def test_override_transitions_withdraw_commands_and_request_a_new_round():
+    """Only transitions in effective authority trigger an immediate calculation."""
+    document = configuration_document(configuration())
+    role = {
+        "key": "battery.battery.power_schedule_override",
+        "entity_id": "input_boolean.skip_limits",
+    }
+    document["bindings"].append({**role, "quantity": "binary", "required": False})
+    config = parse_configuration(document, revision="override-test")
+    clock = [NOW]
+    planner = Mock(busy=False, published=None, active=None, reason=None)
+    repository = Mock()
+    live = LiveInputs(
+        planner,
+        repository,
+        SimpleNamespace(current=lambda *_, **kw: basis(config)),
+        clock=lambda: clock[0],
+    )
+    live.configuration = config
+
+    for seconds, value, planning_calls in (
+        (0, 0, 1),
+        (1, 1, 2),
+        (2, 1, 2),
+        (3, None, 3),
+        (4, 0, 3),
+    ):
+        now = clock[0] = NOW + timedelta(seconds=seconds)
+        body = report_body(config, now=now)
+        reading = body["readings"].pop()
+        if value is None:
+            body["issues"].append({**role, "reason": "unavailable"})
+        else:
+            body["readings"].append({**reading, "value": value, "unit": "binary"})
+        live.receive(parse_report(body, config, now))
+        assert planner.submit.call_count == planning_calls
+
+    assert (
+        planner.invalidate.call_args_list
+        == [call("battery_power_override_changed", block_text=None)] * 2
+    )
+    assert repository.invalidate_plan.call_count == 2
 
 
 @pytest.mark.parametrize("required_measurement", [False, True])

@@ -32,7 +32,7 @@ function minuteOfDay(time) {
 }
 
 /** Add a daily window below the battery's ordinary and SoC power limits. */
-export function addBatteryPowerSchedule(parent, field, schedule, limits) {
+export function addBatteryPowerSchedule(parent, field, schedule, limits, addOverride) {
     const editor = document.createElement("div");
     editor.className = "battery-power-schedule";
     const title = document.createElement("h4");
@@ -46,10 +46,12 @@ export function addBatteryPowerSchedule(parent, field, schedule, limits) {
     const end = field(fields, "End", "schedule_end", clockText(schedule?.end_minute ?? 420), {type: "time"});
     const charge = field(fields, "Scheduled charge limit (kW)", "schedule_charge", schedule?.charge_limit_w == null ? "" : schedule.charge_limit_w / 1000, {type: "number"});
     const discharge = field(fields, "Scheduled discharge limit (kW)", "schedule_discharge", schedule?.discharge_limit_w == null ? "" : schedule.discharge_limit_w / 1000, {type: "number"});
+    addOverride(fields, schedule?.override_entity);
     const note = document.createElement("small");
     note.textContent = message("Repeats daily in local time. Blank uses the normal battery limit. Enter 0 to disable a direction.");
     fields.append(note);
     start.step = end.step = "900";
+    charge.step = discharge.step = "0.001";
     charge.dataset.emptyAsNull = discharge.dataset.emptyAsNull = "true";
     /** Validate the enabled window with the same maxima as the battery editor. */
     function sync() {
@@ -67,14 +69,21 @@ export function addBatteryPowerSchedule(parent, field, schedule, limits) {
     sync();
 }
 
+/** Preserve exact saved watts and normalize a new kW entry to whole watts. */
+function scheduledWatts(value, saved) {
+    if (value == null) return null;
+    return saved != null && value === saved / 1000 ? saved : Math.round(value * 1000);
+}
+
 /** Return null for an explicitly disabled schedule, preserving omitted directions. */
-export function batteryPowerSchedule(draft) {
+export function batteryPowerSchedule(draft, saved) {
     if (!draft.schedule_enabled) return null;
     return {
         start_minute: minuteOfDay(draft.schedule_start),
         end_minute: minuteOfDay(draft.schedule_end),
-        charge_limit_w: draft.schedule_charge == null ? null : draft.schedule_charge * 1000,
-        discharge_limit_w: draft.schedule_discharge == null ? null : draft.schedule_discharge * 1000,
+        charge_limit_w: scheduledWatts(draft.schedule_charge, saved?.charge_limit_w),
+        discharge_limit_w: scheduledWatts(draft.schedule_discharge, saved?.discharge_limit_w),
+        ...(draft.schedule_override ? {override_entity: draft.schedule_override} : {}),
     };
 }
 
@@ -91,7 +100,7 @@ export function batteryPowerScheduleText(schedule) {
 /** Read the immutable schedule and timezone from the archived battery plan. */
 export function batteryTimeLimitSeries(unit, intervals, name, color) {
     const schedule = unit.power_schedule;
-    if (!schedule || !unit.schedule_timezone) return [];
+    if (!schedule || !unit.schedule_timezone || unit.power_schedule_overridden) return [];
     const clock = new Intl.DateTimeFormat("en-GB", {timeZone: unit.schedule_timezone,
         hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
     return [
@@ -109,6 +118,6 @@ export function batteryTimeLimitSeries(unit, intervals, name, color) {
             return [[start, direction * watts / 1000], [end, direction * watts / 1000]];
         });
         return {name: name + ": " + message(title), color, points,
-            borderDash: [4, 4], type: "line", unit: "kW"};
+            borderDash: [4, 4], stack: `${unit.device_id}:limit:${key}`, legendKey: false, type: "line", unit: "kW"};
     });
 }

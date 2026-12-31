@@ -98,6 +98,20 @@ function appendInputSummary(root, list, panelLists, feedInDisabled, inverter = f
     }
 }
 
+/** Keep the schedule visible alongside the selected override and its current effect. */
+function appendBatteryTimeLimitFacts(list, battery, config) {
+    const schedule = battery?.power_schedule;
+    summaryFact(list, "Power limits by time", batteryPowerScheduleText(schedule));
+    const entity = schedule?.override_entity;
+    if (!entity) return;
+    const metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity);
+    const label = metadata ? `${sourceName(metadata, message("Sensor"))} (${entity})` : entity;
+    const state = config.battery_power_override_status?.[`battery.${battery.device_id}.power_schedule_override`];
+    const effect = state === true ? "Time window skipped" : state === false
+        ? "Time window applies" : "Time window applies · Home Assistant entity unavailable";
+    summaryFact(list, "Time limit override", `${label} · ${message(effect)}`);
+}
+
 /** Render a read-only table with the same presentation as saved conversion stages. */
 function savedPowerTable(title, columns, rows) {
     const table = document.createElement("table");
@@ -430,7 +444,8 @@ export class InstallationLayout {
     refreshNames(config) {
         if (!this.config) return;
         this.captureControls();
-        this.config = {...this.config, catalogue: config.catalogue, devices: config.devices, annual_estimate: config.annual_estimate};
+        this.config = {...this.config, catalogue: config.catalogue, devices: config.devices, annual_estimate: config.annual_estimate,
+            battery_power_override_status: config.battery_power_override_status};
         for (const [selector, container, kind] of [["installation-solar", "solar-rows", "solar"], ["installation-battery", "battery-rows", "battery"]]) {
             this.#refreshDeviceNames(config, selector, container, kind);
         }
@@ -846,7 +861,7 @@ export class InstallationLayout {
         const power = panelLists.get(root?.querySelector('[data-battery-section="power"]'));
         if (power) {
             const battery = this.config.installation?.batteries.find(item => item.device_id === root.dataset.batteryId);
-            summaryFact(power, "Power limits by time", batteryPowerScheduleText(battery?.power_schedule));
+            appendBatteryTimeLimitFacts(power, battery, this.config);
         }
         return panelSections;
     }

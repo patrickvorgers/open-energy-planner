@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from custom_components.open_energy_planner import observation_push
 from custom_components.open_energy_planner.observation_bridge import ObservationBridge
@@ -55,6 +57,42 @@ def bridge(revision, *entities, maximum_age_s=300):
             ],
         },
     )
+
+
+def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
+    """HA refuses a command based on the bypass once its on-state disappears."""
+    entity = "input_boolean.skip_battery_limits"
+    key = "battery.my-battery.power_schedule_override"
+    now = datetime.now(UTC)
+    states = {entity: SimpleNamespace(state="off")}
+    configuration = {
+        "revision": "install",
+        "bindings": [
+            {
+                "key": key,
+                "entity_id": entity,
+                "quantity": "binary",
+                "required": False,
+                "multiplier": 1,
+                "maximum_age_s": 300,
+                "timestamp_attribute": None,
+            }
+        ],
+    }
+    bridge = ObservationBridge(states, configuration)
+    active_plan = {"battery_power_overrides": ["my-battery"]}
+    assert bridge.island_entity is None
+    assert bridge.admits_battery_overrides({})
+    states[entity] = SimpleNamespace(state="on")
+    assert bridge.source_changed(entity, states[entity], now)
+    assert not bridge.source_changed(entity, states[entity], now)
+    assert bridge.admits_battery_overrides(active_plan)
+    assert not bridge.admits_battery_overrides({})
+    states[entity] = SimpleNamespace(state="unavailable")
+    assert bridge.source_changed(entity, states[entity], now)
+    assert not bridge.admits_battery_overrides(active_plan)
+    assert bridge.admits_battery_overrides({})
+    assert not bridge.source_changed(entity, None, now)
 
 
 def test_selected_events_are_coalesced_and_listener_is_replaced(monkeypatch):

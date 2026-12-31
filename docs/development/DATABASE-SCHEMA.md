@@ -2667,6 +2667,9 @@ object. It stores `start_minute` and `end_minute` as distinct local
 quarter-hour boundaries in the range 0–1439 and `charge_limit_w` and
 `discharge_limit_w` as nullable DC terminal watt ceilings. The planning
 snapshot retains the resolved `schedule_timezone` alongside the schedule.
+An optional `override_entity` binds a Home Assistant on/off source. The snapshot
+records `power_schedule_overridden` when the resolved override was on, so audit
+and replay use the original effective limits.
 A missing schedule keeps the existing serialized installation shape and
 uses the battery's ordinary ratings. The time windows require no database
 schema change.

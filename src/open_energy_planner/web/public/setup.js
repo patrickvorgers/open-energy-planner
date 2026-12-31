@@ -1036,9 +1036,30 @@ function addBattery(old = {}) {
         limitControls:[limits.charge, limits.discharge],
         readLimit:direction => watts(limits[direction].valueAsNumber, old[direction + "_limit_w"]),
     });
-    addBatteryPowerSchedule(groups.power, field, old.power_schedule, limits);
+    addBatteryPowerSchedule(groups.power, field, old.power_schedule, limits, addBatteryOverridePicker);
     addBatteryReserveAndMaintenance(groups, old);
     addBatteryConverterFields(node, old.inverter_id, own, limits);
+}
+
+/** Choose a Home Assistant on/off entity with the existing optional source picker. */
+function addBatteryOverridePicker(parent, value) {
+    const kind = "battery_override";
+    const matches = entity => matchesSensor(entity, kind);
+    let entities = config.catalogue?.data?.entities || [];
+    const load = () => fetchSourceChoice(sourceChoiceApi, kind, AbortSignal.timeout(SOURCE_WAIT_MS), (choices, signal) => {
+        signal.throwIfAborted();
+        if (!trigger.button.isConnected) return null;
+        entities = Array.from(new Map([...entities, ...choices.entities].map(entity => [entity.entity_id, entity])).values());
+        trigger.update(entities, matches);
+        return entities;
+    });
+    const trigger = installationSensorField(parent, {
+        title: translate("Skip time-based limits when active (optional)"),
+        key: "schedule_override", value, entities, matches, allowNone: true, kind,
+        noneLabel: translate("None"), helpId: identity("help"),
+        help: translate("When this Home Assistant entity is on, the normal power limits apply. When it is off or unavailable, the time window applies."),
+        load, refresh: load,
+    });
 }
 
 /** Group battery reserve, wear and calibration without changing their saved fields. */
@@ -1113,7 +1134,10 @@ function savedOrder(records, saved = [], key) {
 }
 /** Carry exact stored watts through the kW editor when the value is unchanged. */
 function watts(kilowatts, savedWatts) {
-    return kilowatts === savedWatts / 1000 ? savedWatts : kilowatts * 1000;
+    if (kilowatts === savedWatts / 1000) return savedWatts;
+    const scaled = kilowatts * 1000;
+    const rounded = Math.round(scaled);
+    return Math.abs(scaled - rounded) <= Number.EPSILON * Math.abs(scaled) ? rounded : scaled;
 }
 /** Register an inverter or reject conflicting settings for its ID. */
 function registerConverter(inverters, converter) {
@@ -1241,7 +1265,7 @@ function batteryDefinition(draft, old, converter) {
         charge_efficiency: efficiencyFraction(draft.charge_efficiency_percent, old.charge_efficiency),
         discharge_efficiency: efficiencyFraction(draft.discharge_efficiency_percent, old.discharge_efficiency),
         ...batterySocLimits(draft),
-        ...(draft.schedule_enabled || old.power_schedule ? {power_schedule: batteryPowerSchedule(draft)} : {}),
+        power_schedule: batteryPowerSchedule(draft, old.power_schedule),
     };
 }
 
@@ -1539,6 +1563,9 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.catalogue = state.catalogue;
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
+    if (state.installation?.version === config.installation?.version) {
+        config.battery_power_override_status = state.battery_power_override_status;
+    }
     config.annual_estimate = state.annual_estimate;
     if (state.installation?.island_mode_entity === config.installation?.island_mode_entity
         && Boolean(state.installation?.island_mode_inverted) === Boolean(config.installation?.island_mode_inverted)) {

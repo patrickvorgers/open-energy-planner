@@ -3,10 +3,11 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from open_energy_planner.installation.commands import plan_document
+from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import Installation, InstalledBattery
 from open_energy_planner.installation.power_schedule import BatteryPowerSchedule
 from open_energy_planner.installation.storage import parse, parse_edit
@@ -15,7 +16,9 @@ from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval, Status
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.runtime.diagnostics.solver_replay import restore_problem
-from open_energy_planner.solar.calculation.model import SolarInverter
+from open_energy_planner.savings.context import physical_context
+from open_energy_planner.solar.calculation.model import SolarConfiguration, SolarInverter
+from tests.app.forecast.support.basis import forecast_basis
 from tests.app.installation.support.problems import installation_problem
 
 START = datetime(2026, 12, 17, 20, 45, tzinfo=UTC)
@@ -91,12 +94,92 @@ def test_solver_moves_charge_earlier_and_caps_discharge():
     )
     document = plan_document(snapshot, result, costs, START)
     assert restore_problem(document["input_snapshot"]["problem"]) == scheduled
+    restored = physical_context(document)
+    assert restored.batteries == scheduled.batteries
     assert [row["devices"]["battery"]["power_w"] for row in document["steps"]] == [
         -600,
         -1000,
         800,
         800,
     ]
+
+
+@pytest.mark.parametrize("charged_w", [0, 1000])
+def test_scheduled_charge_limit_saturates_storage_for_pv_clipping(charged_w):
+    """Both solve and validation use the time cap when fixed PV must be clipped."""
+    from tests.app.installation.test_installation import problem
+
+    inputs = problem(prices=(0,), loads=(0,), pv=(1,), initial=0.1)
+    step = replace(
+        inputs.intervals[0], start=START + timedelta(minutes=15), duration_h=0.25, sell_price=-1
+    )
+    unit = replace(
+        inputs.batteries[0],
+        battery=replace(inputs.batteries[0].battery, charge_limit_w=2000),
+        power_schedule=BatteryPowerSchedule(1320, 420, charged_w),
+        schedule_timezone="Europe/Amsterdam",
+    )
+    inputs = replace(inputs, intervals=(step,), batteries=(unit,))
+    result = HighsSolver().solve(inputs)
+    assert result.status is Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.inverters[0].clipping
+    assert flow.batteries[0].charge_kwh == pytest.approx(charged_w * step.duration_h / 1000)
+    validate(inputs, result.plan)
+
+
+@pytest.mark.parametrize(
+    "entity",
+    ["binary_sensor.quiet_override", "input_boolean.quiet_override", "switch.quiet_override"],
+)
+def test_home_assistant_override_changes_the_solved_and_published_limits(entity):
+    """Only on bypasses the window, with the original settings and archive remaining intact."""
+    schedule = BatteryPowerSchedule(1200, 420, 1000, 0, override_entity=entity)
+    battery = InstalledBattery(
+        "battery",
+        "inverter",
+        "sensor.soc",
+        "sensor.power",
+        5,
+        2000,
+        2000,
+        power_schedule=schedule,
+    )
+    settings = Installation(
+        "sensor.grid", 4000, 4000, (SolarInverter("inverter", 2000, 1),), (battery,)
+    )
+    solar = SimpleNamespace(
+        store=SimpleNamespace(issue=None), configuration=SolarConfiguration((), ()), forecast=None
+    )
+    source, configuration, off = forecast_basis(START, solar, settings=settings)
+    key = "battery.battery.power_schedule_override"
+    spec = next(row for row in configuration.bindings if row.key == key)
+    assert (spec.entity_id, spec.quantity, spec.required) == (entity, "binary", False)
+
+    missing = replace(off, readings=tuple(row for row in off.readings if row.key != key))
+    on = replace(
+        off,
+        readings=tuple(replace(row, value=1) if row.key == key else row for row in off.readings),
+    )
+    for report, overridden in ((missing, False), (off, False), (on, True)):
+        basis = source.current(configuration, START, report=report)
+        unit = basis.problem.batteries[0]
+        assert unit.power_schedule == schedule
+        assert unit.power_schedule_overridden is overridden
+        assert unit.terminal_power_limits(START) == ((2000, 2000) if overridden else (1000, 0))
+        problem = replace(basis.problem, intervals=basis.problem.intervals[:2])
+        result = HighsSolver().solve(problem)
+        costs = validate(problem, result.plan)
+        snapshot = InputSnapshot(
+            "override", configuration.revision, START, report.version, "forecast", "prices", problem
+        )
+        plan = plan_document(snapshot, result, costs, START)
+        authoritative = execution_document(plan)
+        assert authoritative.get("battery_power_overrides", []) == (
+            ["battery"] if overridden else []
+        )
+        restored = physical_context(plan)
+        assert restored.batteries == problem.batteries
 
 
 def test_follow_grid_uses_the_scheduled_caps_across_a_boundary():

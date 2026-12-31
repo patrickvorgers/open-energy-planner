@@ -3,7 +3,7 @@
 from dataclasses import asdict
 
 from .measurement_sources import HomeAssistantMeasurementSource
-from .measurements import Quantity, SourceBinding
+from .measurements import Quantity, SourceBinding, battery_override_id
 from .protocol import identifier
 
 
@@ -32,12 +32,35 @@ class ObservationBridge:
         self.source = HomeAssistantMeasurementSource(states)
         self.states = states
         island_binding = next(
-            (binding for binding in self.bindings if binding.quantity == Quantity.BINARY),
+            (binding for binding in self.bindings if binding.key == "grid.island_mode"),
             None,
         )
         self.island_entity = island_binding.entity_id if island_binding else None
         self.island_inverted = island_binding is not None and island_binding.multiplier == -1
         self.island_reading = None
+        self.battery_override_sources = {
+            battery_override_id(binding.key): binding.entity_id
+            for binding in self.bindings
+            if battery_override_id(binding.key)
+        }
+        self._battery_override_states = {
+            entity: self._override_is_on(self.states.get(entity))
+            for entity in self.battery_override_sources.values()
+        }
+
+    @staticmethod
+    def _override_is_on(state):
+        """Apply normal power only while the matching Home Assistant entity is on."""
+        return state is not None and state.state == "on"
+
+    def admits_battery_overrides(self, document):
+        """Compare planned override authority with the local source before acknowledging commands."""
+        active = sorted(
+            identity
+            for identity, entity in self.battery_override_sources.items()
+            if self._override_is_on(self.states.get(entity))
+        )
+        return document.get("battery_power_overrides", []) == active
 
     def observe_grid_mode(self, entity_id, now):
         """Record each confirmed transition before debounced observation transport."""
@@ -79,6 +102,12 @@ class ObservationBridge:
         """Return whether a local event invalidates the previously installed commands."""
         if entity_id == self.island_entity:
             return self.record_grid_mode(state.state if state is not None else None, now)
+        if entity_id in self._battery_override_states:
+            active = self._override_is_on(state)
+            previous = self._battery_override_states[entity_id]
+            self._battery_override_states[entity_id] = active
+            if active != previous:
+                return True
         return not self.required_entity_ready(entity_id, now)
 
     def _requires(self, key, required):

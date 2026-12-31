@@ -504,6 +504,11 @@ def plan_document(snapshot, result, costs, now):
             if snapshot.grid_mode_boundary
             else {}
         ),
+        **(
+            {"battery_power_overrides": snapshot.battery_power_overrides}
+            if snapshot.battery_power_overrides
+            else {}
+        ),
         "command_resolution_w": 1,
         "battery_power_side": "battery_terminal_dc",
         "device_commands": True,
@@ -622,6 +627,7 @@ def execution_document(plan, *, handoff_at=None):
                 "battery_power_side",
                 "device_commands",
                 "grid_mode_boundary",
+                "battery_power_overrides",
                 "island_mode",
                 "execution_cutoff",
                 "steps",

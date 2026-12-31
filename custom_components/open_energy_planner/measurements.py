@@ -7,12 +7,27 @@ from enum import StrEnum
 from math import isfinite
 
 MAX_READING_AGE_SECONDS = 300
+BATTERY_OVERRIDE_SUFFIX = ".power_schedule_override"
+BATTERY_OVERRIDE_DOMAINS = "(?:binary_sensor|input_boolean|switch)"
+
+
+def battery_override_id(key):
+    """Return the battery identity encoded in the optional override observation role."""
+    if key.startswith("battery.") and key.endswith(BATTERY_OVERRIDE_SUFFIX):
+        return key[len("battery.") : -len(BATTERY_OVERRIDE_SUFFIX)]
+    return ""
 
 
 def _validate_source_identity(key, entity_id, quantity):
     """Require a named binding and an explicit Home Assistant sensor identity."""
     named_binding = isinstance(key, str) and bool(key.strip())
-    domain = "binary_sensor" if quantity == Quantity.BINARY else "sensor"
+    domain = "sensor"
+    if quantity == Quantity.BINARY:
+        domain = (
+            BATTERY_OVERRIDE_DOMAINS
+            if named_binding and battery_override_id(key)
+            else "binary_sensor"
+        )
     explicit_sensor = isinstance(entity_id, str) and re.fullmatch(
         rf"{domain}\.[a-z0-9_]+", entity_id
     )
@@ -39,9 +54,9 @@ def _validate_timestamp_attribute(attribute):
 
 
 def _validate_binary_role(key, quantity, required, timestamp_attribute):
-    """Allow an optional binary state only for the island-mode role."""
+    """Allow an optional binary states only for grid mode and battery overrides."""
     binary = quantity == Quantity.BINARY
-    if (key == "grid.island_mode") != binary:
+    if (key == "grid.island_mode" or bool(battery_override_id(key))) != binary:
         raise ValueError("Invalid island mode source binding")
     if binary and (required or timestamp_attribute is not None):
         raise ValueError("Invalid island mode source binding")
@@ -72,6 +87,8 @@ class SourceBinding:
         """Validate sensor identity, quantity, sign, positive freshness and optional timestamp key."""
         _validate_source_identity(self.key, self.entity_id, self.quantity)
         _validate_binary_role(self.key, self.quantity, self.required, self.timestamp_attribute)
+        if battery_override_id(self.key) and self.multiplier != 1:
+            raise ValueError("Battery power override must use the entity's on state")
         if not isinstance(self.quantity, Quantity) or type(self.required) is not bool:
             raise ValueError("Invalid quantity or required flag")
         if type(self.multiplier) is not int or self.multiplier not in (-1, 1):

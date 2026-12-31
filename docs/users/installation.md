@@ -318,10 +318,20 @@ The planner still applies the equipment limits, reserve and SoC constraints.
 The time limit also applies to calibration, reserve recovery and dynamic
 battery commands. If it is disabled, planning uses the normal limits.
 
+Optionally choose a Home Assistant binary sensor, toggle helper or switch in
+**Skip time-based limits when active**. While the entity is on, the planner
+uses the battery's ordinary power limits. When it turns off or is unavailable,
+the daily window applies. A change in the effective override triggers a new
+plan. The saved battery page shows the selected entity and whether the
+schedule applies. The override changes Open Energy Planner's calculations.
+If the inverter has a separate firmware limit, use a Home Assistant
+automation or the inverter's own settings to change it as well.
+
 Under **Planning > Battery plan**, dashed lines show the configured charge
 and discharge ceilings per quarter in the color of the battery's SoC line.
 Charging is below zero and discharging is above zero. SoC, inverter and
-grid limits can still restrict the actual planned power further.
+grid limits can still restrict the actual planned power further. A plan with
+an active override omits the time-limit lines for that battery.
 
 ### Battery wear cost
 

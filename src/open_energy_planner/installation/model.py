@@ -416,6 +416,7 @@ class BatteryState:
     discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
     power_schedule: BatteryPowerSchedule | None = None
     schedule_timezone: str | None = None
+    power_schedule_overridden: bool = False
 
     def __post_init__(self):
         """Keep each battery's measured state typed and independently identified."""
@@ -428,17 +429,27 @@ class BatteryState:
         if type(self.can_follow_grid) is not bool:
             raise TypeError("Grid-following permission must be boolean")
         self._validate_calibration()
+        if isinstance(self.power_schedule, dict):
+            object.__setattr__(self, "power_schedule", BatteryPowerSchedule(**self.power_schedule))
         _validate_power_schedule(
             self.power_schedule, self.battery.charge_limit_w, self.battery.discharge_limit_w
         )
+        if type(self.power_schedule_overridden) is not bool:
+            raise TypeError("Battery power override must be boolean")
+        if self.power_schedule_overridden and not (
+            self.power_schedule and self.power_schedule.override_entity
+        ):
+            raise ValueError("An active battery power override needs a configured entity")
         if self.power_schedule is not None:
             ZoneInfo(self.schedule_timezone)
 
     def terminal_power_limits(self, instant):
         """Resolve the time limits independently of measured storage and SoC bands."""
         charge, discharge = self.battery.charge_limit_w, self.battery.discharge_limit_w
-        if self.power_schedule is not None and self.power_schedule.contains(
-            instant, self.schedule_timezone
+        if (
+            not self.power_schedule_overridden
+            and self.power_schedule is not None
+            and self.power_schedule.contains(instant, self.schedule_timezone)
         ):
             return self.power_schedule.limits(charge, discharge)
         return charge, discharge

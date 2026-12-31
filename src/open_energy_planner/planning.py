@@ -142,6 +142,8 @@ def _omit_default_device_evidence(problem):
     if not problem["ev_phase_configured"]:
         problem.pop("ev_phase_configured")
     for battery in problem["batteries"]:
+        if not battery["power_schedule_overridden"]:
+            battery.pop("power_schedule_overridden")
         if battery["power_schedule"] is None:
             battery.pop("power_schedule")
             battery.pop("schedule_timezone")
@@ -185,6 +187,13 @@ class _SnapshotRecordMixin:
             record.pop("grid_mode_boundary")
             record.pop("island_mode")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
+
+    @property
+    def battery_power_overrides(self):
+        """Identify batteries whose normal limits were authorized for this solve."""
+        return sorted(
+            unit.device_id for unit in self.problem.batteries if unit.power_schedule_overridden
+        )
 
     @property
     def digest(self):
@@ -966,6 +975,8 @@ def _authority_boundary_changed(original, current):
         return "configuration_changed"
     if original.grid_mode_boundary != current.grid_mode_boundary:
         return "island_mode_changed"
+    if original.battery_power_overrides != current.battery_power_overrides:
+        return "battery_power_override_changed"
     if original.island_start_entities != current.island_start_entities:
         return "island_permissions_changed"
     return None

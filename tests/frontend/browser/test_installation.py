@@ -22,6 +22,7 @@ from tests.frontend.browser.helpers import (
     sign_in,
     wait_for_product_reads,
 )
+from tests.frontend.browser.sensor_picker import choose_sensor_in_dialog, open_sensor_picker
 
 
 def _discovered_installation_devices(page, url, kind, count, *, publish=True):
@@ -4011,12 +4012,13 @@ def test_installation_diagram_shows_standalone_dc_meter_conversion(app_page):
 def test_battery_power_schedule_sections_and_saved_limits(app_page):
     """Edit a midnight window in ordinary sections and reopen its exact saved values."""
     page, url = app_page
-    _discovered_installation_devices(page, url, "battery", 1)
+    page.clock.install()
+    catalogue = _discovered_installation_devices(page, url, "battery", 1)
     connect(page)
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     editor = page.locator("#battery-rows > fieldset").first
-    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2.01")
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     toggle = editor.get_by_label("Limit battery power at set times")
@@ -4030,25 +4032,146 @@ def test_battery_power_schedule_sections_and_saved_limits(app_page):
     ).to_be_visible()
     expect(night_charge).to_be_hidden()
     toggle.check()
-    night_charge.fill("2.01")
+    night_charge.fill("2.02")
     assert night_charge.evaluate("element => element.validity.rangeOverflow")
-    night_charge.fill("1")
+    night_charge.fill("2.01")
+    editor.get_by_label("Scheduled discharge limit (kW)", exact=True).fill("0.8")
+    entity = _choose_battery_power_override(page, url, catalogue)
     finish(page)
+    _publish_installation_catalogue(page, url, catalogue)
     battery = read_settings(page, url)["installation"]["batteries"][0]
     assert battery["power_schedule"] == {
         "start_minute": 1320,
         "end_minute": 420,
-        "charge_limit_w": 1000,
-        "discharge_limit_w": None,
+        "charge_limit_w": 2010,
+        "discharge_limit_w": 800,
+        "override_entity": entity,
     }
-    page.reload()
-    connect(page)
     installation_area(page, 2)
-    expect(page.locator("#installation-summary-content")).to_contain_text("22:00–07:00")
+    _assert_battery_override_status(page, url)
     installation_area(page, 2, edit=True)
     expect(toggle).to_be_checked()
-    expect(night_charge).to_have_value("1")
+    expect(night_charge).to_have_value("2.01")
+    images = Path("results/ci/battery-time-limits")
+    images.mkdir(parents=True, exist_ok=True)
+    layout = editor.locator('[data-battery-section="power"]')
+    _capture_battery_time_limits(page, layout, images, "installation-editor")
     toggle.uncheck()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert "power_schedule" not in read_settings(page, url)["installation"]["batteries"][0]
+
+
+def _choose_battery_power_override(page, url, catalogue):
+    """Offer the helper only in the real on-demand chooser response."""
+    entity = "input_boolean.skip_battery_limits"
+    candidates = [
+        {
+            "entity_id": identity,
+            "name": label,
+            "unit": "",
+            "device_class": "",
+            "state_class": "",
+            "device_id": "",
+        }
+        for identity, label in (
+            (entity, "Skip battery limits"),
+            ("switch.battery_quiet_override", "Battery quiet override"),
+            ("binary_sensor.normal_power_requested", "Normal power requested"),
+        )
+    ]
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/battery_override")
+        )
+    ) as pending:
+        _, dialog = open_sensor_picker(page, "Skip time-based limits when active (optional)")
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data={
+            "scope": "battery_override",
+            "id": pending.value.json()["id"],
+            "page": {**catalogue, "entities": candidates},
+        },
+    ).ok
+    page.clock.fast_forward(1000)
+    expect(dialog.get_by_text("3 sensors", exact=True).first).to_be_visible()
+    dialog.get_by_role("searchbox").fill("Skip battery limits")
+    choose_sensor_in_dialog(dialog, entity)
+    catalogue["entities"].append(candidates[0])
+    return entity
+
+
+def _assert_battery_override_status(page, url):
+    """Feed all three states through the app and check the refreshed saved summary."""
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    config = page.request.get(url + "/v1/snapshot", headers=headers).json()["measurement_config"]
+    summary = page.locator("#installation-summary-content")
+    expect(summary).to_contain_text("22:00–07:00")
+    for value, label in (
+        (1, "Time window skipped"),
+        (0, "Time window applies"),
+        (None, "Time window applies · Home Assistant entity unavailable"),
+    ):
+        _post_battery_override(page, url, headers, config, value)
+        wait_for_product_reads(page)
+        with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
+            page.clock.fast_forward(31000)
+        expect(summary).to_contain_text(f"Skip battery limits (input_boolean.skip_battery_limits) · {label}")
+        if value == 1:
+            images = Path("results/ci/battery-time-limits")
+            images.mkdir(parents=True, exist_ok=True)
+            _capture_battery_time_limits(
+                page,
+                summary.locator('[data-battery-section="power"]'),
+                images,
+                "installation-active",
+            )
+
+
+def _capture_battery_time_limits(page, section, directory, name):
+    """Keep the sticky Installation toolbar above the captured section."""
+    viewport = page.viewport_size
+    page.set_viewport_size({**viewport, "height": 2000})
+    try:
+        section.evaluate("(node) => node.scrollIntoView({block: 'center', behavior: 'instant'})")
+        section.screenshot(path=str(directory / f"{name}-{viewport['width']}.png"))
+    finally:
+        page.set_viewport_size(viewport)
+
+
+def _post_battery_override(page, url, headers, config, value):
+    """Send complete matching HA evidence, including an issue for an unavailable helper."""
+    now = datetime.now(UTC).isoformat()
+    readings, issues = [], []
+    for binding in config["bindings"]:
+        key, entity = binding["key"], binding["entity_id"]
+        quantity = binding["quantity"]
+        if quantity == "binary" and value is None:
+            issues.append({"key": key, "entity_id": entity, "reason": "unavailable"})
+            continue
+        readings.append(
+            {
+                "key": key,
+                "entity_id": entity,
+                "value": {"binary": value, "soc": 50, "power": 0, "energy": 0}[quantity],
+                "unit": {"binary": "binary", "soc": "%", "power": "W", "energy": "kWh"}[quantity],
+                "observed_at": now,
+                "reported_at": now,
+                "timestamp_kind": "ha_report",
+            }
+        )
+    response = page.request.post(
+        url + "/v1/observations",
+        headers=headers,
+        data={
+            "config_revision": config["revision"],
+            "captured_at": now,
+            "readings": readings,
+            "issues": issues,
+            "location": {"latitude": 52, "longitude": 6, "timezone": "Europe/Amsterdam"},
+        },
+    )
+    assert response.ok, response.text()

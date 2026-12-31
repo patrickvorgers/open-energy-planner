@@ -15,6 +15,7 @@ from open_energy_planner.installation.model import (
     InstalledBattery,
 )
 from open_energy_planner.installation.monthly_peak import MonthlyPeakEvidence
+from open_energy_planner.installation.power_schedule import BATTERY_OVERRIDE_SUFFIX
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 ARCHIVE_HASH_LENGTH = 64
@@ -172,6 +173,15 @@ def sources(settings):
         )
     bindings.extend(_monthly_peak_sources(settings))
     for battery in settings.batteries:
+        if battery.power_schedule and battery.power_schedule.override_entity:
+            bindings.append(
+                {
+                    "key": f"battery.{battery.device_id}{BATTERY_OVERRIDE_SUFFIX}",
+                    "entity_id": battery.power_schedule.override_entity,
+                    "quantity": "binary",
+                    "required": False,
+                }
+            )
         bindings.extend(
             [
                 {
