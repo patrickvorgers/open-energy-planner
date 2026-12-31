@@ -277,6 +277,81 @@ def _assert_timing_cash(report, original, case):
         assert cash["coverage_seconds"] == 900
 
 
+def test_partial_timing_receipt_retries_the_remaining_battery_after_restart(tmp_path, monkeypatch):
+    """The first 0.6 kWh move is insufficient. A later 0.5 kWh witness repairs both quarters."""
+    before, after, context = _late_battery_quarters()
+    boundary = after.start
+    now = START + timedelta(days=1)
+    charge = "sensor.second_charge"
+    before = replace(before, channels={**before.channels, "sensor.import": 1.2, charge: 0})
+    after = replace(
+        after,
+        channels={**after.channels, charge: 0.5},
+        meter_start={**after.meter_start, charge: 20},
+    )
+    selected = context["bindings"]
+    selected["terms"].append({"entity_id": charge, "sign": -1})
+    selected["batteries"].append(
+        {
+            "device_id": "second",
+            "energy_entity": "sensor.second_discharge",
+            "charge_energy_entity": charge,
+            "power_entity": "sensor.second_power",
+        }
+    )
+    tariffs = [{**prices(START)[0], "price": 0.20}, {**prices(boundary)[0], "price": 0.40}]
+    site = SiteLocation(52, 5, "UTC")
+    selected_contract = contract(buy="market", sell="market")
+    settings = SettlementRequest(
+        now,
+        SimpleNamespace(batteries=()),
+        SimpleNamespace(sources=()),
+        SimpleNamespace(terms=()),
+        site,
+    )
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        store = SettlementStore(repository.engine)
+        monkeypatch.setattr(store, "first_activation", lambda: START.isoformat())
+        monkeypatch.setattr(store, "published", lambda *_: tariffs)
+        documents = SqlDocuments(repository.engine, "savings")
+        plans = SimpleNamespace(day_plan=lambda *_: None)
+        runtime = SavingsRuntime(store, documents, plans)
+        # A retained tail lets the recovery cursor wrap without competing measurement gaps.
+        quarter = timedelta(minutes=15)
+        tail_count = (now.replace(hour=0) - after.end) // quarter
+        tail = [
+            replace(
+                before, start=after.end + index * quarter, end=after.end + (index + 1) * quarter
+            )
+            for index in range(tail_count)
+        ]
+        store.put_frames((before, after, *tail), context)
+        original = store.frames()
+        documents.write("capture.json", {"end": now.isoformat()})
+        daily.DailySavings(runtime).process(selected_contract, now, site)
+        first = runtime.request(settings)
+        assert set(first["battery_timing"]) == {"sensor.charge", charge}
+        runtime.receive(first, _timing_reply(first, boundary, "valid"), now, site)
+
+        restarted = SavingsRuntime(store, SqlDocuments(repository.engine, "savings"), plans)
+        savings = daily.DailySavings(restarted)
+        partial = savings.process(selected_contract, now, site)
+        assert partial["cash"]["coverage_seconds"] == 900
+        second = restarted.request(settings)
+        assert second["battery_timing"] == {charge: ["sensor.second_power", False]}
+        assert second["version"] != first["version"]
+        reply = _timing_reply(second, boundary, "valid")
+        reply["battery_timing"][0][0] = charge
+        reply["battery_timing"][0][3:] = [20, 20.5, 0.5, 0]
+        restarted.receive(second, reply, now, site)
+        repaired = savings.process(selected_contract, now, site)
+        assert repaired["cash"]["actual_cost"] == pytest.approx(0.416)
+        assert repaired["cash"]["without_battery_cost"] == pytest.approx(0.036)
+        assert repaired["cash"]["coverage_seconds"] == repaired["cash"]["estimated_seconds"] == 1800
+        assert store.frames() == original
+
+
 @pytest.mark.parametrize(
     "case", ["valid", "no_price", "reset", "wrong_counter", "power_mismatch", "changed_binding"]
 )

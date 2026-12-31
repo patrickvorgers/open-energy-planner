@@ -100,13 +100,19 @@ def _witness_meter(row, meters, seen):
     return meter
 
 
-def retain_timing(documents, boundary, admitted, now):
-    """Keep accepted witnesses across restart for the provisional recovery window."""
-    if not admitted:
+def retain_timing(documents, frame, admitted, now):
+    """Keep original-counter-matched witnesses and fill in missing meters on later attempts."""
+    matched = {
+        meter: witness
+        for meter, witness in admitted.items()
+        if meter in frame.channels and _matches_counter(frame, meter, witness[1:])
+    }
+    if not matched:
         return
     cutoff = boundary_key(now - TIMING_HISTORY)
     retained = {key: value for key, value in read_timing(documents).items() if key >= cutoff}
-    retained.setdefault(boundary_key(boundary), admitted)
+    boundary = boundary_key(frame.start)
+    retained[boundary] = {**matched, **retained.get(boundary, {})}
     dates = sorted(retained)[-MAX_TIMING_BOUNDARIES:]
     documents.write(TIMING_DOCUMENT, {key: retained[key] for key in dates})
 

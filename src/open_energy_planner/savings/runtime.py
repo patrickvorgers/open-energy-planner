@@ -308,7 +308,7 @@ class SavingsRuntime:
             market_identity = window.timing_context.get("market_identity")
         request = {"start": start.isoformat(), "end": end.isoformat(), "bindings": bindings}
         if window.timing_context is not None:
-            request["battery_timing"] = charge_meters(bindings)
+            request["battery_timing"] = window.timing_context["battery_timing"]
         if market_identity:
             request["market_identity"] = market_identity
         request["version"] = version(request)
@@ -439,12 +439,20 @@ class SavingsRuntime:
         first = capture_start(earliest) + SETTLEMENT_INTERVAL
         last = min(recorded_until, datetime.fromisoformat(report["end"]))
         for boundary in _timing_boundaries(gaps, first, last):
-            if boundary_key(boundary) in evidence:
-                continue
             start, end = boundary - SETTLEMENT_INTERVAL, boundary + SETTLEMENT_INTERVAL
             context = self._timing_context(start, boundary, end)
-            if context is not None:
-                return CaptureWindow(start, end, timing_context=context)
+            if context is None:
+                continue
+            captured = evidence.get(boundary_key(boundary), {})
+            missing = {
+                meter: power
+                for meter, power in charge_meters(context["bindings"]).items()
+                if meter not in captured
+            }
+            if missing:
+                return CaptureWindow(
+                    start, end, timing_context={**context, "battery_timing": missing}
+                )
         return None
 
     def _timing_context(self, start, boundary, end):
@@ -453,8 +461,6 @@ class SavingsRuntime:
         if len(rows) != 2 or rows[0]["context"] != rows[1]["context"]:
             return None
         context = rows[0]["context"]
-        if not charge_meters(context["bindings"]):
-            return None
         for row, (left, right) in zip(rows, ((start, boundary), (boundary, end)), strict=True):
             frame = parse_frame(row["frame"])
             if frame.start != left or frame.end != right or frame.quality != "recorded":
@@ -561,8 +567,11 @@ class SavingsRuntime:
         ):
             raise ValueError("Invalid battery timing window")
         admitted = admit_timing(pending, body["battery_timing"], start, scanned)
+        rows = self.store.frames(boundary, end=scanned, limit=1) if admitted else []
+        frame = parse_frame(rows[0]["frame"]) if rows else None
         with self.documents.transaction():
-            retain_timing(self.documents, boundary, admitted, now)
+            if frame is not None and frame.start == boundary:
+                retain_timing(self.documents, frame, admitted, now)
             self.documents.write("recovery.json", {"end": scanned.isoformat()})
 
     def overview(self, start, end, revision=None):

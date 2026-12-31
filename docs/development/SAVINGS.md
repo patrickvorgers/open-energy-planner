@@ -147,6 +147,10 @@ can participate in at most one correction. The without-battery scenario and
 matched cash coverage mark both quarters estimated. The recorded energy and the
 actual grid bill still use the original frames.
 
+If the initial Recorder reply covers only some batteries and the gap remains,
+the recovery cursor can revisit the boundary and request the missing meters.
+The app preserves accepted witnesses and merges later evidence for other meters.
+
 Daily windows follow the HA timezone and actual DST elapsed time. The current day
 is not evaluated. Three complete local recovery days follow each day. Finalization
 occurs at D+4 local midnight, after finalized predecessors. Upgrade recovery and
