@@ -120,6 +120,10 @@ class PriceSeries:
         ):
             raise ValueError("Price identity is required")
         self._validate_points()
+        self._validate_basis()
+
+    def _validate_basis(self):
+        """Require exactly one export price for each effective import price."""
         if not isinstance(self.basis, PriceBasis) or any(
             (point.export_value is not None) != (self.basis is PriceBasis.EFFECTIVE)
             for point in self.points

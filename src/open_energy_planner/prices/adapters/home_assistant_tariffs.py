@@ -100,6 +100,17 @@ def script_rates(response, slots, currency):
         raise ScriptResponseError(f"Expected script prices in {currency}")
     slots = _available_slots(slots, response.get("available_until"))
     rows = response["prices"]
+    rates = _index_script_rates(rows, slots)
+    for start, end in slots:
+        if (start, end) not in rates:
+            raise ScriptResponseError(
+                f"Missing script prices for {start.isoformat()} to {end.isoformat()}"
+            )
+    return tuple(rates[slot] for slot in slots)
+
+
+def _index_script_rates(rows, slots):
+    """Validate each row and reject duplicate or unexpected intervals."""
     if not isinstance(rows, list) or len(rows) > len(slots):
         raise ScriptResponseError("Unexpected number of script price intervals")
     expected = frozenset(slots)
@@ -112,12 +123,7 @@ def script_rates(response, slots, currency):
                 f"Unexpected or overlapping script interval at {rate.start.isoformat()}"
             )
         rates[interval] = rate
-    for start, end in slots:
-        if (start, end) not in rates:
-            raise ScriptResponseError(
-                f"Missing script prices for {start.isoformat()} to {end.isoformat()}"
-            )
-    return tuple(rates[slot] for slot in slots)
+    return rates
 
 
 @dataclass
@@ -150,10 +156,35 @@ class ScriptRequest:
             self.slots[0][0] <= now < self.rates[-1].end and now < self.created_at + RATE_LIFETIME
         )
 
+    def receive(self, response):
+        """Keep validation errors separate from successfully accepted rates."""
+        try:
+            if response is None:
+                raise ScriptResponseError("The Home Assistant script did not return rates.")
+            self.rates = script_rates(response, self.slots, self.currency)
+        except ScriptResponseError as error:
+            self.error = str(error)
+        except (ValueError, TypeError, OverflowError):
+            self.error = "The script returned an invalid timestamp. Use ISO 8601 with a UTC offset."
+
     @property
     def proof_valid_until(self):
         """Return the deadline for using this test to save a script selection."""
         return self.created_at + RATE_LIFETIME
+
+    def test_document(self, now):
+        """Return the correlated preview or the state of its bounded action."""
+        if self.rates:
+            return {
+                "prices": [row.document() for row in self.rates],
+                "valid_until": self.proof_valid_until.isoformat(),
+                "available_until": self.rates[-1].end.isoformat()
+                if len(self.rates) < len(self.slots)
+                else None,
+            }
+        if self.pending(now):
+            return {"pending": True}
+        return {"error": self.error or "Home Assistant script test timed out"}
 
     def document(self):
         """Send absolute slot bounds and the selected script over the peer channel."""
@@ -269,31 +300,25 @@ class TariffScripts:
         """Expose current work and request a catalogue refresh over the connected peer."""
         return {
             "discover": self.catalogue_at is None or now >= self.catalogue_at + REFRESH_INTERVAL,
-            "jobs": [
-                job.document()
-                for job in (self.test, self.runtime)
-                if job and job.pending(now) and (job is self.test or job.entity == entity)
-            ],
+            "jobs": [job.document() for job in self._offered_jobs(now, entity)],
         }
+
+    def _offered_jobs(self, now, entity):
+        """Offer tests and active runtime work in bounded dispatch order."""
+        if self.test and self.test.pending(now):
+            yield self.test
+        if self.runtime and self.runtime.entity == entity and self.runtime.pending(now):
+            yield self.runtime
 
     def complete(self, request_id, response, now, entity):
         """Replace accepted runtime rates only after a successful matching response."""
         job = next(
-            (job for job in (self.test, self.runtime) if job and request_id == job.request_id),
+            (job for job in self._offered_jobs(now, entity) if request_id == job.request_id),
             None,
         )
-        if job is None or not job.pending(now):
+        if job is None:
             return
-        if job is self.runtime and job.entity != entity:
-            return
-        try:
-            if response is None:
-                raise ScriptResponseError("The Home Assistant script did not return rates.")
-            job.rates = script_rates(response, job.slots, job.currency)
-        except ScriptResponseError as error:
-            job.error = str(error)
-        except (ValueError, TypeError, OverflowError):
-            job.error = "The script returned an invalid timestamp. Use ISO 8601 with a UTC offset."
+        job.receive(response)
         if job is self.runtime and job.rates:
             self.accepted = job
 

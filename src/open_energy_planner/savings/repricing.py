@@ -473,27 +473,38 @@ class PlanValuations:
             if self._reuse_latest(plan_id, contract.version, counters):
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
-            result = None
-            if not self._has_matching_valuation(name, plan_id, contract.version, counters):
-                result = reprice(plan, contract, book, now, prepared=prepared)
-                result = json.loads(
-                    json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
-                )
+            result = self._new_valuation(name, plan, contract, book, now, prepared)
         except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
             self._save_failure(plan_id, contract.version, now, error)
-            if self.events:
-                context = plan_activity_context(plan or row)
-                with self.events.thread_attempt(
-                    "contract-valuations",
-                    "settlement",
-                    "Recalculate plan value",
-                    context=context,
-                    failure=REPRICING_ACTIVITY_FAILURE,
-                ) as activity:
-                    self.events.finish_thread(activity, Outcome.FAILED, REPRICING_ACTIVITY_FAILURE)
+            self._report_failed_valuation(plan or row)
             return "failed"
         self._publish_valuation(plan_id, contract.version, name, result)
         return "valued" if result is not None else "reused"
+
+    def _new_valuation(self, name, plan, contract, book, now, prepared):
+        """Calculate only when the exact immutable valuation is absent."""
+        _, counters = prepared
+        plan_id = plan["plan_id"]
+        result = None
+        if not self._has_matching_valuation(name, plan_id, contract.version, counters):
+            result = reprice(plan, contract, book, now, prepared=prepared)
+            result = json.loads(
+                json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
+            )
+        return result
+
+    def _report_failed_valuation(self, plan):
+        """Record a failed repricing attempt in the plan activity thread."""
+        if self.events:
+            context = plan_activity_context(plan)
+            with self.events.thread_attempt(
+                "contract-valuations",
+                "settlement",
+                "Recalculate plan value",
+                context=context,
+                failure=REPRICING_ACTIVITY_FAILURE,
+            ) as activity:
+                self.events.finish_thread(activity, Outcome.FAILED, REPRICING_ACTIVITY_FAILURE)
 
     def _has_matching_valuation(self, name, plan_id, contract_version, counters):
         """Validate an archived result before reusing its immutable valuation identity."""

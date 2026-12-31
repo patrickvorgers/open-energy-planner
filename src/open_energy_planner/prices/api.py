@@ -83,6 +83,14 @@ def _current_price_document(now, contract, timeline, preview):
     }
 
 
+def _tariff_preview(contract, tariffs, live):
+    """Use effective script rates directly and compile bonuses only for market rates."""
+    if contract.tariff_script:
+        return tuple(PriceInput(tariff, None, None) for tariff in tariffs)
+    location = live.report.location if live and live.report else None
+    return BonusCompiler().preview(contract, tariffs, location=location)
+
+
 def register(app, current_prices, contracts, live, lock, daily_prices, price_timezone):
     """Register cached price projections and the peer market-price input route.
 
@@ -139,6 +147,15 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
                 text="Price source preferences could not be saved"
             ) from None
 
+    def cached_tariff_source(contract, now):
+        """Read the selected source and its matching readiness reason."""
+        if contract.tariff_script:
+            effective = app.get(EFFECTIVE_PRICE_INPUTS)
+            return (
+                effective(contract, now) if effective else None
+            ), "home_assistant_tariffs_unavailable"
+        return current_prices(), "market_prices_unavailable"
+
     async def read_current_prices():
         """Read current saved rates independently of plans, forecasts of consumption and bonus counters.
 
@@ -150,15 +167,9 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
             now, contract = datetime.now(UTC), contracts.current
             if contract is None or contracts.issue:
                 return {"issue": contracts.issue or "contract_not_configured", "intervals": []}
-            if contract.tariff_script:
-                effective = app.get(EFFECTIVE_PRICE_INPUTS)
-                prices = effective(contract, now) if effective else None
-                if prices is None:
-                    return {"issue": "home_assistant_tariffs_unavailable", "intervals": []}
-            else:
-                prices = current_prices()
-                if prices is None:
-                    return {"issue": "market_prices_unavailable", "intervals": []}
+            prices, missing = cached_tariff_source(contract, now)
+            if prices is None:
+                return {"issue": missing, "intervals": []}
             try:
                 timeline = prices.timeline(
                     now,
@@ -167,12 +178,7 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
                     currency=contract.currency,
                 )
                 tariffs = TariffCalculator().calculate(timeline, contract)
-                location = live.report.location if live and live.report else None
-                preview = (
-                    tuple(PriceInput(tariff, None, None) for tariff in tariffs)
-                    if contract.tariff_script
-                    else BonusCompiler().preview(contract, tariffs, location=location)
-                )
+                preview = _tariff_preview(contract, tariffs, live)
             except (ValueError, TypeError, KeyError, OverflowError):
                 return {"issue": "contract_or_market_prices_invalid", "intervals": []}
             return _current_price_document(now, contract, timeline, preview)

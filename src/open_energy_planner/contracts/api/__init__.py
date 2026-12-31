@@ -340,19 +340,7 @@ class ContractAPI:
         job = self.tariff_scripts.test
         if not job or request.match_info["request_id"] != job.request_id:
             raise web.HTTPNotFound()
-        if job.rates:
-            return web.json_response(
-                {
-                    "prices": [row.document() for row in job.rates],
-                    "valid_until": job.proof_valid_until.isoformat(),
-                    "available_until": job.rates[-1].end.isoformat()
-                    if len(job.rates) < len(job.slots)
-                    else None,
-                }
-            )
-        if job.pending(datetime.now(UTC)):
-            return web.json_response({"pending": True})
-        return web.json_response({"error": job.error or "Home Assistant script test timed out"})
+        return web.json_response(job.test_document(datetime.now(UTC)))
 
     async def receive_tariff_scripts(self, request):
         """Admit catalogue or rates from the paired integration, never a browser request."""

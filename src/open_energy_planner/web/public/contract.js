@@ -805,14 +805,9 @@ async function budgets(refreshed = false) {
 
 /** Bind saved rules to the current installation before rebuilding the editor. */
 function prepareContractEditor(result, setup) {
-    timezone = setup.catalogue?.data?.timezone;
-    installationPlace = {country: setup.catalogue?.data?.country};
-    if (!timezone) throw new Error(message("Connect Home Assistant before editing contract dates: its installation timezone is required."));
-    useHomeAssistantTimezone(timezone);
-    if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
     const options = setup.market_area_options || [], automatic = setup.market_area_hint;
-    if (!installationPlace.country && !options.length) validateMarketArea(result.market_area, options);
-    if (!result.tariff_script && options.length) validateMarketArea(result.market_area, options);
+    bindContractLocation(result, setup, options);
+    if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
     haCurrency = result.home_assistant_currency || null;
     marketCurrency = result.market_currency || "EUR";
     contractId = result.contract_id;
@@ -821,10 +816,24 @@ function prepareContractEditor(result, setup) {
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = options.length
-        ? result.market_area || automatic || message("Choose market area")
-        : message("Unavailable");
+    summarizeMarketArea(result.market_area, options, automatic);
     find("contract-timezone").textContent = timezone;
+}
+
+function summarizeMarketArea(saved, options, automatic) {
+    find("contract-market-area").textContent = options.length
+        ? saved || automatic || message("Choose market area")
+        : message("Unavailable");
+}
+
+/** Bind the required Home Assistant calendar and check the saved market identity. */
+function bindContractLocation(result, setup, options) {
+    timezone = setup.catalogue?.data?.timezone;
+    installationPlace = {country: setup.catalogue?.data?.country};
+    if (!timezone) throw new Error(message("Connect Home Assistant before editing contract dates: its installation timezone is required."));
+    useHomeAssistantTimezone(timezone);
+    if (!installationPlace.country && !options.length) validateMarketArea(result.market_area, options);
+    if (!result.tariff_script && options.length) validateMarketArea(result.market_area, options);
 }
 
 /** Reject an absent market area or a saved area from another country. */
@@ -1134,7 +1143,16 @@ function renderContractSummary() {
     summary.replaceChildren();
     if (!inputs) return;
     const editor = bonusEditors.get(inputs);
-    const facts = [
+    if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
+    for (const [label, value] of savedContractFacts(inputs, editor)) contractFact(summary, label, value);
+    if (!savedTariffScript && editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
+    const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
+    find("selected-rule-until").textContent = selectedEnd ? message("Until {0}", dateLabel(selectedEnd)) : message("No end date");
+}
+
+/** Show the source and only the tariff terms relevant to it. */
+function savedContractFacts(inputs, editor) {
+    return [
         ["Tariff source", savedTariffScript ? tariffScripts.find(script => script.entity_id === savedTariffScript)?.name || savedTariffScript : message("OEP price sources")],
         ["Contract starts", dateLabel(inputs.contract_start.value)],
         ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Not set")],
@@ -1144,11 +1162,6 @@ function renderContractSummary() {
             ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
         ] : []),
     ];
-    if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
-    for (const [label, value] of facts) contractFact(summary, label, value);
-    if (!savedTariffScript && editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
-    const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
-    find("selected-rule-until").textContent = selectedEnd ? message("Until {0}", dateLabel(selectedEnd)) : message("No end date");
 }
 
 /** Restore the persisted source before the SaveBar snapshots its baseline. */
@@ -1189,7 +1202,7 @@ function syncTariffSource(locked = busy || saveState.busy) {
     find("tariff-source").disabled = locked || !editing;
     find("tariff-script").disabled = locked || !editing || !scriptMode;
     find("tariff-script-settings").hidden = !scriptMode;
-    find("test-tariff-script").disabled = locked || !haCurrency || !selectedTariffScript() || Boolean(scriptTest);
+    find("test-tariff-script").disabled = !canTestScript(locked);
     find("script-rate-preview").hidden = !scriptMode;
     find("market-rate-preview").hidden = scriptMode;
 }
@@ -1235,10 +1248,28 @@ function showTestedScript(entityId, result) {
     ));
 }
 
+/** A test requires a selected script, known currency and an idle editor. */
+function canTestScript(locked) {
+    return !locked && editing && Boolean(haCurrency && selectedTariffScript()) && scriptTest === null;
+}
+
+async function requestScriptTest(entityId, signal) {
+    const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
+        entity_id: entityId, currency: haCurrency, expected_version: version,
+    }, signal);
+    let result;
+    do {
+        await new Promise(resolve => setTimeout(resolve, TARIFF_SCRIPT_TEST_POLL_MS));
+        result = await api("v1/contracts/script-test/" + encodeURIComponent(requestId), "GET", undefined, signal);
+    } while (result.pending);
+    if (result.error) throw new Error(result.error);
+    return result;
+}
+
 /** Follow a single peer test. A later selection never receives this test's prices. */
 async function testTariffScript() {
+    if (!canTestScript(busy || saveState.busy)) return;
     const entityId = selectedTariffScript();
-    if (!editing || !haCurrency || !entityId || scriptTest) return;
     clearScriptTest();
     const controller = new AbortController();
     scriptTest = controller;
@@ -1247,15 +1278,7 @@ async function testTariffScript() {
     status.textContent = message("Waiting for Home Assistant script rates.");
     syncTariffSource();
     try {
-        const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
-            entity_id: entityId, currency: haCurrency, expected_version: version,
-        }, signal);
-        let result;
-        do {
-            await new Promise(resolve => setTimeout(resolve, TARIFF_SCRIPT_TEST_POLL_MS));
-            result = await api("v1/contracts/script-test/" + encodeURIComponent(requestId), "GET", undefined, signal);
-        } while (result.pending);
-        if (result.error) throw new Error(result.error);
+        const result = await requestScriptTest(entityId, signal);
         if (scriptTest !== controller) return;
         showTestedScript(entityId, result);
     } catch (error) {

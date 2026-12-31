@@ -87,15 +87,7 @@ class ContractBasisSource:
             problem = island_problem(problem)
         effective = contract.price_basis is PriceBasis.EFFECTIVE
         if effective:
-            last = problem.intervals[-1]
-            end = last.start + timedelta(hours=last.duration_h)
-            prices = self.effective_prices(contract, now, end) if self.effective_prices else None
-            if prices is None or prices.basis is not PriceBasis.EFFECTIVE:
-                problem = self.effective_price_problem
-                raise InputsUnavailable(
-                    "home_assistant_tariffs_unavailable",
-                    block_text=problem(contract) if problem else None,
-                )
+            prices = self._effective_forecast_prices(contract, now, problem.intervals)
         coverage = _command_tariffs(prices, contract, problem.intervals, now)
 
         include_bonus = not island_mode and not effective
@@ -109,20 +101,9 @@ class ContractBasisSource:
             contract, intervals, used, opening, include_bonus=include_bonus
         )
         priced = replace(problem, intervals=tuple(intervals), export_bonuses=bonus_rules)
-        terminal_tariffs = ()
-        if priced.batteries:
-            terminal_tariffs = (
-                () if effective else _terminal_tariffs(prices, contract, intervals, now)
-            )
-            priced = replace(priced, terminal_valuations=derive(priced, terminal_tariffs))
+        priced, terminal_tariffs = _with_terminal_tariffs(priced, prices, contract, now)
         tariffs = (*used, *terminal_tariffs)
-        deadline, expiry_source = min(
-            (
-                (future.valid_until, future.expiry_source),
-                *_provider_expiries((prices,) if effective else prices.series, tariffs),
-            ),
-            key=lambda evidence: evidence[0],
-        )
+        deadline, expiry_source = _price_validity(future, prices, effective, tariffs)
         versions = (
             prices.source_id if effective else prices.version,
             contract.version,
@@ -139,6 +120,19 @@ class ContractBasisSource:
             tariff_evidence=tuple(used),
             bonus_evidence=bonus_evidence,
         )
+
+    def _effective_forecast_prices(self, contract, now, intervals):
+        """Require complete source identity before pricing any command interval."""
+        last = intervals[-1]
+        end = last.start + timedelta(hours=last.duration_h)
+        prices = self.effective_prices(contract, now, end) if self.effective_prices else None
+        if prices is None or prices.basis is not PriceBasis.EFFECTIVE:
+            explain = self.effective_price_problem
+            raise InputsUnavailable(
+                "home_assistant_tariffs_unavailable",
+                block_text=explain(contract) if explain else None,
+            )
+        return prices
 
     def _current_tariff_sources(self, now):
         """Require current operator rules and available market prices in readiness order."""
@@ -163,6 +157,27 @@ class ContractBasisSource:
         if problem.export_bonuses:
             raise InputsUnavailable("unsupported_contract_bonus")
         return future, problem
+
+
+def _with_terminal_tariffs(priced, prices, contract, now):
+    """Value residual battery energy using evidence from the selected source."""
+    if not priced.batteries:
+        return priced, ()
+    tariffs = (
+        ()
+        if contract.price_basis is PriceBasis.EFFECTIVE
+        else _terminal_tariffs(prices, contract, priced.intervals, now)
+    )
+    return replace(priced, terminal_valuations=derive(priced, tariffs)), tariffs
+
+
+def _price_validity(future, prices, effective, tariffs):
+    """Take the first deadline across forecasts and the actual tariff evidence."""
+    series = (prices,) if effective else prices.series
+    return min(
+        ((future.valid_until, future.expiry_source), *_provider_expiries(series, tariffs)),
+        key=lambda evidence: evidence[0],
+    )
 
 
 def _compile_bonus(contract, intervals, tariffs, opening, *, include_bonus):

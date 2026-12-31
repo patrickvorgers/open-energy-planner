@@ -1627,16 +1627,352 @@ def _explain_planning_input(live, setup_catalogue, reason):
     )
 
 
-def _register_planning_notifications(center, lifecycle, status, current_live, catalogue):
-    """Register planning notices from the same state used by transition logs."""
-    center.register(
-        "planning",
-        partial(_planning_notices, status, lifecycle, center),
-        explain=lambda reason, _detail=None: _explain_planning_input(
-            current_live(), catalogue, reason
-        ),
-        fallback=True,
-    )
+class _ApplicationSetup:
+    """Assemble one application's services and bind its runtime callbacks."""
+
+    def __init__(self, repository, source, basis_source, demand_scorer):
+        self.repository = repository
+        self.source = source
+        engine = repository.engine
+        self.contracts = ContractStore(SqlDocuments(engine, "contracts"))
+        self.bonus_counters = CounterStore(SqlDocuments(engine, "bonus-counters"))
+        self.demand, self.solar, self.weather_store = _forecast_runtimes(
+            repository, source, demand_scorer
+        )
+        self.appliances, self.installation, self.ev, self.thermal = _device_runtimes(
+            engine, self.demand.consumers
+        )
+        self.strategy = StrategyStore(SqlDocuments(engine, "planning"))
+        self.installation_basis = basis_source is None
+        self.basis_source = _input_basis(basis_source, self.installation, self.demand, self.solar)
+        self.lock = ApplicationStateLock()
+        self.setup_catalogue = HACatalogue()
+        self.savings_mutation_lock = asyncio.Lock()
+        self.notification_center = NotificationCenter()
+        self.ha_lifecycle = HomeAssistantLifecycle()
+        self.live = None
+        self.prices = None
+
+    def restore_planning(self, directory, solver):
+        """Restore retained inputs after wiring the coordinator and command publisher."""
+        from .home_assistant.plan_status_watch import PlanStatusWatch
+        from .planning import PlanningCoordinator
+        from .synthetic import capture
+
+        self.capture = capture
+        self.plan_watch = PlanStatusWatch()
+        self.synthetic_batteries = _synthetic_battery_catalogue(self.source, capture)
+        _discard_incompatible_active_plan(self.repository)
+        service, self.solve_capture = _planning_service(
+            directory, self.source, self.repository, solver
+        )
+        self.planner = PlanningCoordinator(
+            service, self.publish, explain=self.notification_center.explain
+        )
+        self.notification_center.register(
+            "planning",
+            partial(
+                _planning_notices, self.planning_status, self.ha_lifecycle, self.notification_center
+            ),
+            explain=self.explain_planning_input,
+            fallback=True,
+        )
+        self.live = _restore_app_live_inputs(
+            self.source,
+            planner=self.planner,
+            repository=self.repository,
+            basis_source=self.basis_source,
+            ev=self.ev,
+            thermal=self.thermal,
+            demand=self.demand,
+            installation=self.installation,
+            get_appliance_context=lambda: (self.setup_catalogue.value, self.contracts.current),
+            publish_plan_status=self.publish_plan_status,
+        )
+
+    def explain_planning_input(self, reason, _detail=None):
+        """Share source guidance with the notification registry and transition logs."""
+        return _explain_planning_input(self.live, self.setup_catalogue, reason)
+
+    def planning_status(self):
+        """Project the current coordinator state without exposing mutation methods."""
+        return _notification_planning_status(self.repository, self.live, self.planner)
+
+    def publish_plan_status(self):
+        """Signal command authority changes or new diagnostics when commands are absent."""
+        from .home_assistant.plan_api import command_mode, retain_local_commands
+
+        state, revision, plan = command_mode(self.repository, self.live)
+        self.plan_watch.publish(
+            (
+                state["enabled"],
+                state["command_suspended"],
+                revision,
+                bool(self.live and self.live.configuration),
+                plan["plan_id"] if plan else None,
+                retain_local_commands(state, revision, plan),
+                None if plan else (self.planner.status, self.planner.reason),
+            )
+        )
+
+    async def publish(self, document):
+        """Publish a candidate against the current app state."""
+        await _publish_candidate(
+            document,
+            lock=self.lock,
+            live=self.live,
+            planner=self.planner,
+            repository=self.repository,
+            installation=self.installation,
+            solar=self.solar,
+            demand=self.demand,
+            setup_catalogue=self.setup_catalogue,
+            thermal=self.thermal,
+            ev=self.ev,
+            contracts=self.contracts,
+            appliances=self.appliances,
+            save_state=self.save_state,
+        )
+
+    async def save_state(self):
+        """Finish persistence under the caller-held lock before propagating cancellation."""
+        try:
+            cancellation = await complete_write(self.repository.save)
+        finally:
+            self.publish_plan_status()
+        if cancellation is not None:
+            raise cancellation
+
+    def installation_timezone(self):
+        """Use the installation calendar, allowing UTC only in synthetic mode."""
+        return (self.setup_catalogue.value or {}).get("timezone") or (
+            "UTC" if self.source == "synthetic" else None
+        )
+
+    def add_http_runtime(self, directory, token, ingress_peer, mcp_host_port):
+        """Create the local application and register lifecycle, access and activity routes."""
+        repository = self.repository
+        app = self.app = _create_http_application(token, repository, self.lock, self.save_state)
+        register_mcp(
+            app,
+            directory,
+            PlanningTools(repository, self.planner, self.live, self.ev),
+            mcp_host_port,
+        )
+        _register_runtime_status(app, self.notification_center, self.ha_lifecycle, self.source)
+        _register_ingress(app, ingress_peer, self.solve_capture)
+        _register_archive_lifecycle(app, repository, self.lock, self.save_state)
+        self.events = _register_planning_activity(
+            _ActivityWiring(
+                app,
+                repository.engine,
+                self.planner,
+                self.notification_center,
+                self.installation_timezone,
+            )
+        )
+
+    def current_prices(self):
+        """Read the optional price service once it has started."""
+        return self.prices
+
+    def install_price_service(self, service):
+        """Expose the pricing service and share savings mutation ordering."""
+        self.prices = service
+        service.persistence_lock = self.savings_mutation_lock
+        service.events = self.events
+
+    def prepare_contract_api(self, price_factory):
+        """Bind contract persistence to paired script work and the planning input basis."""
+        from .ingress import administrator, prefix
+        from .prices.adapters.home_assistant_tariffs import TariffScripts
+        from .storage.api import register as register_storage
+
+        register_storage(self.app, self.repository.engine, self.installation_timezone)
+        self.price_refresh_requested = asyncio.Event()
+        self.tariff_scripts = TariffScripts()
+        contract_basis = ContractInputBinding(
+            basis_source=self.basis_source,
+            get_prices=self.current_prices,
+            contracts=self.contracts,
+            bonus_counters=self.bonus_counters,
+            owns_market_prices=price_factory is not None,
+            tariff_scripts=self.tariff_scripts,
+        ).prepare(self.live, self.installation)
+        self.persist_then_install = _configuration_writer(
+            self.live, contract_basis, self.price_refresh_requested
+        )
+        self.contract_api = ContractAPI(
+            self.app,
+            self.contracts,
+            self.bonus_counters,
+            BonusHistory(),
+            BonusBudgetPreview(),
+            self.live,
+            self.setup_catalogue,
+            self.current_prices,
+            self.lock,
+            self.persist_then_install,
+            self.snapshot,
+            uuid4().hex,
+            planning_status=self.planning_status,
+            tariff_scripts=self.tariff_scripts if self.source == "home_assistant" else None,
+            can_manage_tariff_script=lambda request: (
+                prefix(request) is None or administrator(request)
+            ),
+        )
+
+    def add_prices_and_demand(self, price_factory, weather_factory):
+        """Register forecast inputs and the price worker that updates them."""
+        self.oldest_demand_history = partial(_oldest_demand_history, self.demand)
+        _DemandAppInputs(
+            demand=self.demand,
+            live=self.live,
+            setup_catalogue=self.setup_catalogue,
+            lock=self.lock,
+            events=self.events,
+            persist_then_install=self.persist_then_install,
+            snapshot=self.snapshot,
+            refresh_preferences=lambda: self.refresh_preferences(),
+        ).register(
+            self.app,
+            self.weather_store.documents,
+            WeatherPolling(
+                factory=weather_factory,
+                oldest_history=self.oldest_demand_history,
+                poll_seconds=PRICE_SCHEDULE_POLL_SECONDS,
+            ),
+        )
+        daily_prices = DailyPrices(SqlDocuments(self.repository.engine, "prices"))
+        _register_price_worker(
+            self.app,
+            factory=price_factory,
+            engine=self.repository.engine,
+            install=self.install_price_service,
+            refresh_requested=self.price_refresh_requested,
+            live=self.live,
+            lock=self.lock,
+            update_daily=lambda service: _publish_daily_prices(
+                service, daily_prices, self.installation_timezone, self.savings_mutation_lock
+            ),
+        )
+        self.app[EFFECTIVE_PRICE_INPUTS] = self.tariff_scripts.accepted_prices
+        register_prices(
+            self.app,
+            self.current_prices,
+            self.contracts,
+            self.live,
+            self.lock,
+            daily_prices,
+            self.installation_timezone,
+        )
+
+    async def snapshot(self, request):
+        """Dispatch once the snapshot's app-owned services have been registered."""
+        if request.headers.get("X-OEP-View") == "commands":
+            if request.method in {"GET", "HEAD"}:
+                raise web.HTTPNotFound()
+            return web.json_response(
+                {"accepted": True, "instance_id": self.repository.state["instance_id"]}
+            )
+        return await self.snapshot_handler(request)
+
+    def add_planning_and_configuration(self, live_weather_factory):
+        """Expose planning commands, settings and installation setup."""
+        _register_planning_endpoints(
+            self.app,
+            source=self.source,
+            repository=self.repository,
+            planner=self.planner,
+            live=self.live,
+            lock=self.lock,
+            capture=self.capture,
+            appliances=self.appliances,
+            installation=self.installation,
+            demand=self.demand,
+            persist_then_install=self.persist_then_install,
+            snapshot=self.snapshot,
+            get_snapshot_handler=lambda: self.snapshot_handler,
+            publish_plan_status=self.publish_plan_status,
+            save_state=self.save_state,
+            plan_watch=self.plan_watch,
+            solar=self.solar,
+            get_setup_catalogue=lambda: self.setup_catalogue,
+            installation_basis=self.installation_basis,
+            synthetic_batteries=self.synthetic_batteries,
+            ev=self.ev,
+            thermal=self.thermal,
+            ha_lifecycle=self.ha_lifecycle,
+        )
+        self.setup_catalogue = _register_configuration_endpoints(
+            self.app,
+            installation=self.installation,
+            demand=self.demand,
+            solar=self.solar,
+            lock=self.lock,
+            live=self.live,
+            persist_then_install=self.persist_then_install,
+            installation_basis=self.installation_basis,
+            setup_catalogue=self.setup_catalogue,
+            contracts=self.contracts,
+            appliances=self.appliances,
+            ev=self.ev,
+            thermal=self.thermal,
+            repository=self.repository,
+            strategy=self.strategy,
+            snapshot=self.snapshot,
+            live_weather_factory=live_weather_factory,
+            weather_store=self.weather_store,
+            oldest_demand_history=self.oldest_demand_history,
+        )
+
+    def add_financial_apis(self, satellite_factory):
+        """Wire financial evidence, forecasts, and the shared observation snapshot."""
+        (
+            settlement_requests,
+            savings_runtime,
+            self.refresh_preferences,
+            forecast_history_request,
+        ) = _register_financial_and_forecast_apis(
+            self.app,
+            repository=self.repository,
+            contracts=self.contracts,
+            bonus_counters=self.bonus_counters,
+            installation=self.installation,
+            solar=self.solar,
+            demand=self.demand,
+            lock=self.lock,
+            setup_catalogue=self.setup_catalogue,
+            live=self.live,
+            savings_mutation_lock=self.savings_mutation_lock,
+            strategy=self.strategy,
+            installation_basis=self.installation_basis,
+            satellite_factory=satellite_factory,
+            weather_documents=self.weather_store.documents,
+        )
+        self.snapshot_handler = create_snapshot_handler(
+            lock=self.lock,
+            now=lambda: datetime.now(UTC),
+            source=self.source,
+            repository=self.repository,
+            settlement_requests=settlement_requests,
+            savings_runtime=savings_runtime,
+            live=self.live,
+            current_prices=self.current_prices,
+            contract_api=self.contract_api,
+            bonus_counters=self.bonus_counters,
+            forecast_history_request=forecast_history_request,
+            demand=self.demand,
+            appliances=self.appliances,
+            ev=self.ev,
+            solar=self.solar,
+            thermal=self.thermal,
+            installation=self.installation,
+            installation_basis=self.installation_basis,
+            setup_catalogue=self.setup_catalogue,
+            synthetic_batteries=self.synthetic_batteries,
+            planner=self.planner,
+        )
 
 
 def create_app(
@@ -1676,321 +2012,22 @@ def create_app(
         database_url=database_url,
         migrate_database=migrate_database,
     )
-    contracts = ContractStore(SqlDocuments(repository.engine, "contracts"))
-    bonus_counters = CounterStore(SqlDocuments(repository.engine, "bonus-counters"))
-    demand, solar, weather_store = _forecast_runtimes(repository, source, demand_scorer)
-    appliances, installation, ev, thermal = _device_runtimes(repository.engine, demand.consumers)
-    strategy = StrategyStore(SqlDocuments(repository.engine, "planning"))
-    installation_basis = basis_source is None
-    basis_source = _input_basis(basis_source, installation, demand, solar)
-    pending_contract_id = uuid4().hex
-    bonus_history = BonusHistory()
-    bonus_preview = BonusBudgetPreview()
-    lock = ApplicationStateLock()
-    setup_catalogue = HACatalogue()
-    savings_mutation_lock = asyncio.Lock()
-    planner = None
-    live = None
-    from .home_assistant.plan_api import command_mode, retain_local_commands
-    from .home_assistant.plan_status_watch import PlanStatusWatch
-
-    plan_watch = PlanStatusWatch()
-
-    def publish_plan_status():
-        """Signal command authority changes or new diagnostics when commands are absent."""
-        state, revision, plan = command_mode(repository, live)
-        plan_watch.publish(
-            (
-                state["enabled"],
-                state["command_suspended"],
-                revision,
-                bool(live and live.configuration),
-                plan["plan_id"] if plan else None,
-                retain_local_commands(state, revision, plan),
-                None if plan else (planner.status, planner.reason),
-            )
-        )
-
-    from .planning import PlanningCoordinator
-    from .synthetic import capture
-
-    synthetic_batteries = _synthetic_battery_catalogue(source, capture)
-
-    _discard_incompatible_active_plan(repository)
-
-    async def publish(document):
-        """Publish a candidate against the current app state."""
-        await _publish_candidate(
-            document,
-            lock=lock,
-            live=live,
-            planner=planner,
-            repository=repository,
-            installation=installation,
-            solar=solar,
-            demand=demand,
-            setup_catalogue=setup_catalogue,
-            thermal=thermal,
-            ev=ev,
-            contracts=contracts,
-            appliances=appliances,
-            save_state=save_state,
-        )
-
-    notification_center = NotificationCenter()
-
-    ha_lifecycle = HomeAssistantLifecycle()
-
-    def planning_status():
-        """Project the current coordinator state without exposing mutation methods."""
-        return _notification_planning_status(repository, live, planner)
-
-    service, solve_capture = _planning_service(directory, source, repository, solver)
-    planner = PlanningCoordinator(service, publish, explain=notification_center.explain)
-    _register_planning_notifications(
-        notification_center, ha_lifecycle, planning_status, lambda: live, setup_catalogue
-    )
-    live = _restore_app_live_inputs(
-        source,
-        planner=planner,
-        repository=repository,
-        basis_source=basis_source,
-        ev=ev,
-        thermal=thermal,
-        demand=demand,
-        installation=installation,
-        get_appliance_context=lambda: (setup_catalogue.value, contracts.current),
-        publish_plan_status=publish_plan_status,
-    )
-
-    async def save_state():
-        """Finish state persistence under the caller-held lock before propagating cancellation."""
-        try:
-            cancellation = await complete_write(repository.save)
-        finally:
-            publish_plan_status()
-        if cancellation is not None:
-            raise cancellation
-
-    app = _create_http_application(token, repository, lock, save_state)
-    register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
-    _register_runtime_status(app, notification_center, ha_lifecycle, source)
-    _register_ingress(app, ingress_peer, solve_capture)
-
-    _register_archive_lifecycle(app, repository, lock, save_state)
-
-    def installation_timezone():
-        """Use the installation calendar, allowing UTC only for explicit synthetic mode."""
-        return (setup_catalogue.value or {}).get("timezone") or (
-            "UTC" if source == "synthetic" else None
-        )
-
-    events = _register_planning_activity(
-        _ActivityWiring(app, repository.engine, planner, notification_center, installation_timezone)
-    )
-
+    setup = _ApplicationSetup(repository, source, basis_source, demand_scorer)
+    setup.restore_planning(directory, solver)
+    setup.add_http_runtime(directory, token, ingress_peer, mcp_host_port)
     _register_local_pairing(
-        app,
+        setup.app,
         directory=directory,
         token=token,
         instance_id=repository.state["instance_id"],
         discovery_options=discovery_options,
     )
-
-    prices = None
-
-    def current_prices():
-        """Read the optional price service once it has started."""
-        return prices
-
-    price_refresh_requested = asyncio.Event()
-    daily_prices = DailyPrices(SqlDocuments(repository.engine, "prices"))
-
-    from .storage.api import register as register_storage
-
-    register_storage(app, repository.engine, installation_timezone)
-
-    from .prices.adapters.home_assistant_tariffs import TariffScripts
-
-    tariff_scripts = TariffScripts()
-    contract_basis = ContractInputBinding(
-        basis_source=basis_source,
-        get_prices=current_prices,
-        contracts=contracts,
-        bonus_counters=bonus_counters,
-        owns_market_prices=price_factory is not None,
-        tariff_scripts=tariff_scripts,
-    ).prepare(live, installation)
-    persist_then_install = _configuration_writer(live, contract_basis, price_refresh_requested)
-
-    from .ingress import administrator, prefix
-
-    contract_api = ContractAPI(
-        app,
-        contracts,
-        bonus_counters,
-        bonus_history,
-        bonus_preview,
-        live,
-        setup_catalogue,
-        current_prices,
-        lock,
-        persist_then_install,
-        lambda request: snapshot(request),
-        pending_contract_id,
-        planning_status=planning_status,
-        tariff_scripts=tariff_scripts if source == "home_assistant" else None,
-        can_manage_tariff_script=lambda request: prefix(request) is None or administrator(request),
-    )
-
-    oldest_demand_history = partial(_oldest_demand_history, demand)
-    _DemandAppInputs(
-        demand=demand,
-        live=live,
-        setup_catalogue=setup_catalogue,
-        lock=lock,
-        events=events,
-        persist_then_install=persist_then_install,
-        snapshot=lambda request: snapshot(request),
-        refresh_preferences=lambda: refresh_preferences(),
-    ).register(
-        app,
-        weather_store.documents,
-        WeatherPolling(
-            factory=weather_factory,
-            oldest_history=oldest_demand_history,
-            poll_seconds=PRICE_SCHEDULE_POLL_SECONDS,
-        ),
-    )
-
-    def install_price_service(service):
-        """Expose the pricing service and share savings mutation ordering."""
-        nonlocal prices
-        prices = service
-        prices.persistence_lock = savings_mutation_lock
-        prices.events = events
-
-    _register_price_worker(
-        app,
-        factory=price_factory,
-        engine=repository.engine,
-        install=install_price_service,
-        refresh_requested=price_refresh_requested,
-        live=live,
-        lock=lock,
-        update_daily=lambda service: _publish_daily_prices(
-            service, daily_prices, installation_timezone, savings_mutation_lock
-        ),
-    )
-
-    app[EFFECTIVE_PRICE_INPUTS] = tariff_scripts.accepted_prices
-    register_prices(app, current_prices, contracts, live, lock, daily_prices, installation_timezone)
-
-    async def snapshot(request):
-        """Dispatch once the snapshot's app-owned services have been registered."""
-        if request.headers.get("X-OEP-View") == "commands":
-            if request.method in {"GET", "HEAD"}:
-                raise web.HTTPNotFound()
-            return web.json_response(
-                {"accepted": True, "instance_id": repository.state["instance_id"]}
-            )
-        return await snapshot_handler(request)
-
-    _register_planning_endpoints(
-        app,
-        source=source,
-        repository=repository,
-        planner=planner,
-        live=live,
-        lock=lock,
-        capture=capture,
-        appliances=appliances,
-        installation=installation,
-        demand=demand,
-        persist_then_install=persist_then_install,
-        snapshot=snapshot,
-        get_snapshot_handler=lambda: snapshot_handler,
-        publish_plan_status=publish_plan_status,
-        save_state=save_state,
-        plan_watch=plan_watch,
-        solar=solar,
-        get_setup_catalogue=lambda: setup_catalogue,
-        installation_basis=installation_basis,
-        synthetic_batteries=synthetic_batteries,
-        ev=ev,
-        thermal=thermal,
-        ha_lifecycle=ha_lifecycle,
-    )
-
-    setup_catalogue = _register_configuration_endpoints(
-        app,
-        installation=installation,
-        demand=demand,
-        solar=solar,
-        lock=lock,
-        live=live,
-        persist_then_install=persist_then_install,
-        installation_basis=installation_basis,
-        setup_catalogue=setup_catalogue,
-        contracts=contracts,
-        appliances=appliances,
-        ev=ev,
-        thermal=thermal,
-        repository=repository,
-        strategy=strategy,
-        snapshot=snapshot,
-        live_weather_factory=live_weather_factory,
-        weather_store=weather_store,
-        oldest_demand_history=oldest_demand_history,
-    )
-
-    (
-        settlement_requests,
-        savings_runtime,
-        refresh_preferences,
-        forecast_history_request,
-    ) = _register_financial_and_forecast_apis(
-        app,
-        repository=repository,
-        contracts=contracts,
-        bonus_counters=bonus_counters,
-        installation=installation,
-        solar=solar,
-        demand=demand,
-        lock=lock,
-        setup_catalogue=setup_catalogue,
-        live=live,
-        savings_mutation_lock=savings_mutation_lock,
-        strategy=strategy,
-        installation_basis=installation_basis,
-        satellite_factory=satellite_factory,
-        weather_documents=weather_store.documents,
-    )
-    snapshot_handler = create_snapshot_handler(
-        lock=lock,
-        now=lambda: datetime.now(UTC),
-        source=source,
-        repository=repository,
-        settlement_requests=settlement_requests,
-        savings_runtime=savings_runtime,
-        live=live,
-        current_prices=current_prices,
-        contract_api=contract_api,
-        bonus_counters=bonus_counters,
-        forecast_history_request=forecast_history_request,
-        demand=demand,
-        appliances=appliances,
-        ev=ev,
-        solar=solar,
-        thermal=thermal,
-        installation=installation,
-        installation_basis=installation_basis,
-        setup_catalogue=setup_catalogue,
-        synthetic_batteries=synthetic_batteries,
-        planner=planner,
-    )
-    register_lifecycle(app, RELEASE, source)
-    return app
+    setup.prepare_contract_api(price_factory)
+    setup.add_prices_and_demand(price_factory, weather_factory)
+    setup.add_planning_and_configuration(live_weather_factory)
+    setup.add_financial_apis(satellite_factory)
+    register_lifecycle(setup.app, RELEASE, source)
+    return setup.app
 
 
 def main():
