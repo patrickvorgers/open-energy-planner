@@ -92,7 +92,8 @@ def replace_forecast_links(connection, document_id, block_ids, *, new_document=F
     key = OWNERS.c.document_id == document_id
     previous, digest = _previous_set(connection, key, new_document)
     members = tuple(sorted(block_ids))
-    if (digest is None and not members) or (members and digest == _block_set_digest(members)):
+    requested_digest = _block_set_digest(members) if members else None
+    if digest == requested_digest:
         return
     current = intern_block_sets(connection, (members,))[members] if members else None
     if previous is None:

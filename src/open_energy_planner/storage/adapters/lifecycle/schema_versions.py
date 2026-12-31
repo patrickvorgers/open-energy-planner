@@ -81,8 +81,8 @@ def _create_baseline(connection, existing_tables, required):
     connection.execute(META.insert().values(id=SCHEMA_META_ID, version=SCHEMA_VERSION))
 
 
-def _apply_conversions(connection, version):
-    """Validate the entire path first and advance metadata only after each conversion returns."""
+def _conversion_path(version):
+    """Reject unsupported markers before issuing any archive writes."""
     if (
         type(version) is not int
         or not 0 < version < SCHEMA_VERSION
@@ -91,6 +91,11 @@ def _apply_conversions(connection, version):
         raise ValueError(
             "Unsupported archive schema version. Prepare the archive before starting this build"
         )
+    return range(version, SCHEMA_VERSION)
+
+
+def _prepare_conversion_storage(connection, version):
+    """Start SQLite DDL atomically and reserve MySQL-family tables before conversion writes."""
     report_schema_progress(SchemaPhase.PREPARING)
     if (
         connection.dialect.name == "sqlite"
@@ -101,7 +106,13 @@ def _apply_conversions(connection, version):
         prepare_storage_release(connection)
     if version != 1 and connection.dialect.name in IMPLICIT_DDL_COMMIT:
         create_forecast_set_tables(connection)
-    for step, source in enumerate(range(version, SCHEMA_VERSION), 1):
+
+
+def _apply_conversions(connection, version):
+    """Advance metadata only after each step in the validated path returns."""
+    path = _conversion_path(version)
+    _prepare_conversion_storage(connection, version)
+    for step, source in enumerate(path, 1):
         conversion = SCHEMA_CONVERSIONS[source]
         token = SCHEMA_CONVERSION.set(
             ConversionProgress(step, SCHEMA_VERSION - version, conversion.label)

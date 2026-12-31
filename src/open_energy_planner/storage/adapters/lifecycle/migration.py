@@ -198,11 +198,15 @@ def _validate_transfer_source(connection, tables):
     version = read_schema_version(connection) if META.name in tables else None
     if version == 1 and has_v1_archive_tables(tables):
         raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
-    if version not in TRANSFER_VERSIONS:
-        raise ValueError("Unsupported source archive schema")
-    inventory = SCHEMA.sorted_tables if version == SCHEMA_VERSION else LEGACY_ARCHIVE_TABLES
+    inventory = (
+        LEGACY_ARCHIVE_TABLES
+        if version in TRANSFER_VERSIONS and version != SCHEMA_VERSION
+        else SCHEMA.sorted_tables
+    )
     if not {table.name for table in inventory} <= tables:
         raise ValueError("Source archive schema is incomplete")
+    if version not in TRANSFER_VERSIONS:
+        raise ValueError("Unsupported source archive schema")
     validate_archive_columns(connection, tables)
     return version
 
