@@ -4014,7 +4014,19 @@ def test_battery_power_schedule_sections_and_saved_limits(app_page):
     page, url = app_page
     page.clock.install()
     catalogue = _discovered_installation_devices(page, url, "battery", 1)
+    catalogue["entities"].append(
+        {
+            "entity_id": "binary_sensor.normal_power_requested",
+            "name": "Inverter island mode",
+            "unit": "",
+            "device_class": "",
+            "state_class": "",
+            "device_id": "",
+        }
+    )
+    _publish_installation_catalogue(page, url, catalogue)
     connect(page)
+    _choose_island_sensor_for_battery_test(page, url, catalogue)
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     editor = page.locator("#battery-rows > fieldset").first
@@ -4079,6 +4091,26 @@ def test_battery_power_schedule_sections_and_saved_limits(app_page):
     assert "power_schedule" not in read_settings(page, url)["installation"]["batteries"][0]
 
 
+def _choose_island_sensor_for_battery_test(page, url, catalogue):
+    """Select an island sensor that the battery override picker must exclude."""
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ) as pending:
+        _, dialog = open_sensor_picker(page, "Island mode sensor")
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "island", "id": pending.value.json()["id"], "page": catalogue},
+    ).ok
+    page.clock.fast_forward(1000)
+    dialog.get_by_role("searchbox").fill("Inverter island mode")
+    choose_sensor_in_dialog(dialog, "binary_sensor.normal_power_requested")
+
+
 def _choose_battery_power_override(
     page, url, catalogue, *, entity="input_boolean.skip_battery_limits"
 ):
@@ -4115,8 +4147,11 @@ def _choose_battery_power_override(
         },
     ).ok
     page.clock.fast_forward(1000)
-    expect(dialog.get_by_text("3 sensors", exact=True).first).to_be_visible()
-    dialog.get_by_role("searchbox").fill(entity)
+    expect(dialog.get_by_text("2 sensors", exact=True).first).to_be_visible()
+    search = dialog.get_by_role("searchbox")
+    search.fill("binary_sensor.normal_power_requested")
+    expect(dialog.get_by_text("No matching sensors. Adjust your search.")).to_be_visible()
+    search.fill(entity)
     choose_sensor_in_dialog(dialog, entity)
     if not any(row["entity_id"] == entity for row in catalogue["entities"]):
         catalogue["entities"].append(next(row for row in candidates if row["entity_id"] == entity))
@@ -4174,14 +4209,15 @@ def _post_battery_override(page, url, headers, config, value):
     for binding in config["bindings"]:
         key, entity = binding["key"], binding["entity_id"]
         quantity = binding["quantity"]
-        if quantity == "binary" and value is None:
+        role_value = 0 if key == "grid.island_mode" else value
+        if quantity == "binary" and role_value is None:
             issues.append({"key": key, "entity_id": entity, "reason": "unavailable"})
             continue
         readings.append(
             {
                 "key": key,
                 "entity_id": entity,
-                "value": {"binary": value, "soc": 50, "power": 0, "energy": 0}[quantity],
+                "value": {"binary": role_value, "soc": 50, "power": 0, "energy": 0}[quantity],
                 "unit": {"binary": "binary", "soc": "%", "power": "W", "energy": "kWh"}[quantity],
                 "observed_at": now,
                 "reported_at": now,

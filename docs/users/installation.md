@@ -323,7 +323,9 @@ Optionally choose a Home Assistant binary sensor, toggle helper or switch in
 uses the battery's ordinary power limits. When it turns off or is unavailable,
 the daily window applies. A change in the effective override triggers a new
 plan. The saved battery page shows the selected entity and whether the
-schedule applies. The override changes Open Energy Planner's calculations.
+schedule applies. Use a different entity from the island mode sensor. You can
+use one override entity for several batteries. The override changes Open
+Energy Planner's calculations.
 If the inverter has a separate firmware limit, use a Home Assistant
 automation or the inverter's own settings to change it as well.
 

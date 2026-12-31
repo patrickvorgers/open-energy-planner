@@ -1041,10 +1041,23 @@ function addBattery(old = {}) {
     addBatteryConverterFields(node, old.inverter_id, own, limits);
 }
 
+/** Keep the island-mode sensor separate from the optional battery control. */
+function matchesInstallationSource(entity, kind) {
+    if (!matchesSensor(entity, kind)) return false;
+    if (kind === "battery_override") {
+        return entity.entity_id !== $("island-mode-sensor").querySelector("select")?.value;
+    }
+    if (kind === "island") {
+        return !batteryRows.some(({node}) => node.querySelector('[data-key="schedule_enabled"]').checked
+            && node.querySelector('[data-key="schedule_override"]').value === entity.entity_id);
+    }
+    return true;
+}
+
 /** Choose a Home Assistant on/off entity with the existing optional source picker. */
 function addBatteryOverridePicker(parent, value) {
     const kind = "battery_override";
-    const matches = entity => matchesSensor(entity, kind);
+    const matches = entity => matchesInstallationSource(entity, kind);
     let entities = config.catalogue?.data?.entities || [];
     const load = () => fetchSourceChoice(sourceChoiceApi, kind, AbortSignal.timeout(SOURCE_WAIT_MS), (choices, signal) => {
         signal.throwIfAborted();
@@ -1608,7 +1621,7 @@ function refreshSourceLabels(entities) {
     }
     for (const button of document.querySelectorAll(".sensor-trigger[data-sensor-kind]")) {
         const available = button.dataset.sensorKind === "island" ? islandPickerEntities(entities) : entities;
-        button._sensorTrigger?.update(available, entity => matchesSensor(entity, button.dataset.sensorKind));
+        button._sensorTrigger?.update(available, entity => matchesInstallationSource(entity, button.dataset.sensorKind));
     }
 }
 
@@ -1702,7 +1715,7 @@ function loadIslandModeFields() {
                 islandCandidates = catalogue.entities;
                 islandCandidatesLoadedAt = Date.now();
                 const entities = islandPickerEntities();
-                trigger.update(entities, entity => matchesSensor(entity, "island"));
+                trigger.update(entities, entity => matchesInstallationSource(entity, "island"));
                 return entities;
             },
         );
@@ -1712,7 +1725,7 @@ function loadIslandModeFields() {
         value: savedSensor,
         help: islandModeHelp($("island-mode-invert").checked),
         helpId: "island-mode-help", entities: islandPickerEntities(),
-        matches: entity => matchesSensor(entity, "island"),
+        matches: entity => matchesInstallationSource(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
         load,
         refresh: () => {

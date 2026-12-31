@@ -23,6 +23,7 @@ const reasons = new Map([
     ["battery_soc_power", () => message("Battery power limits must tighten near empty or full. Check the power limits for each state-of-charge band.")],
     ["battery_calibration_power", () => message("Periodic calibration requires charging. Set a positive charge limit or turn off periodic calibration.")],
     ["battery_calibration_interval", () => message("The calibration interval must be a whole number from 1 to 180 days.")],
+    ["battery_override_island_sensor", () => message("Choose different Home Assistant entities for island mode and the battery time limit override.")],
     ["battery_energy_meters", () => message("Battery charge and discharge use the same energy sensor. Choose distinct charge and discharge meters in Home Assistant Energy.")],
     ["battery_inverter_missing", () => message("A battery has no matching inverter. Select the inverter it is connected to under Batteries.")],
     ["solar_settings", () => message("Solar settings are invalid. Check the PV source, panel ratings and inverter connection under Solar production.")],

@@ -10,6 +10,7 @@ export const dutch = {
     "Battery time limit override changed": "Instelling voor tijdelijk overslaan van batterijlimiet gewijzigd",
     "Previous commands were withdrawn. Planning is recalculating with the current battery power limits.": "Eerdere opdrachten zijn ingetrokken. De planning wordt opnieuw berekend met de huidige vermogenslimieten van de batterij.",
     "Time limit override": "Tijdlimiet overslaan",
+    "Choose different Home Assistant entities for island mode and the battery time limit override.": "Kies verschillende Home Assistant-entiteiten voor de eilandmodus en het tijdelijk overslaan van de batterijlimiet.",
     "Time window status": "Status tijdvenster",
     "Time window skipped": "Tijdvenster overgeslagen",
     "Time window applies": "Tijdvenster geldt",

@@ -43,6 +43,10 @@ class ObservationBridge:
             for binding in self.bindings
             if battery_override_id(binding.key)
         }
+        if self.island_entity in self.battery_override_sources.values():
+            raise ValueError(
+                "Choose different Home Assistant entities for island mode and the battery time limit override."
+            )
         self.battery_override_boundary = None
         self._battery_override_states = {
             entity: self._override_is_on(self.states.get(entity))
@@ -106,11 +110,11 @@ class ObservationBridge:
 
     def source_changed(self, entity_id, state, now):
         """Return whether a local event invalidates the previously installed commands."""
-        grid_changed = entity_id == self.island_entity and self.record_grid_mode(
-            state.state if state is not None else None, now
-        )
-        override_changed = self._observe_battery_override(entity_id, state, now)
-        return grid_changed or override_changed or not self.required_entity_ready(entity_id, now)
+        if entity_id == self.island_entity:
+            return self.record_grid_mode(state.state if state is not None else None, now)
+        return self._observe_battery_override(
+            entity_id, state, now
+        ) or not self.required_entity_ready(entity_id, now)
 
     def _observe_battery_override(self, entity_id, state, now):
         """Keep the last effective transition even when later events coalesce into one report."""

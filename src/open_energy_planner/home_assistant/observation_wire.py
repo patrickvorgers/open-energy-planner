@@ -80,6 +80,7 @@ def parse_configuration(body, *, revision=None):
     specs = tuple(_parse_source_binding(raw) for raw in body["bindings"])
     _validate_source_roles(specs)
     _validate_distinct_grid_meters(specs)
+    _validate_distinct_binary_controls(specs)
     return SourceConfiguration(revision or str(uuid4()), specs)
 
 
@@ -169,6 +170,15 @@ def _validate_source_roles(specs):
         "energy",
         "Every additional export meter must be required energy",
     )
+
+
+def _validate_distinct_binary_controls(specs):
+    """Grid mode and battery limit overrides need separate on/off inputs."""
+    island = next((spec.entity_id for spec in specs if spec.key == "grid.island_mode"), None)
+    if any(battery_override_key(spec.key) and spec.entity_id == island for spec in specs):
+        raise ValueError(
+            "Choose different Home Assistant entities for island mode and the battery time limit override."
+        )
 
 
 def _require_source_keys(specs):

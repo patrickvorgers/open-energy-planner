@@ -5,8 +5,6 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
-import pytest
-
 from custom_components.open_energy_planner import observation_push
 from custom_components.open_energy_planner.observation_bridge import ObservationBridge
 
@@ -61,10 +59,9 @@ def bridge(revision, *entities, maximum_age_s=300):
     )
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan(shared):
-    """One observation boundary preserves effective transitions, including a shared grid source."""
-    entity = "binary_sensor.skip_battery_limits" if shared else "input_boolean.skip_battery_limits"
+def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
+    """One observation boundary preserves effective battery override transitions."""
+    entity = "input_boolean.skip_battery_limits"
     key = "battery.my-battery.skip"
     now = datetime.now(UTC)
     states = {}
@@ -82,14 +79,10 @@ def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan(shared
             }
         ],
     }
-    if shared:
-        configuration["bindings"].append(
-            {**configuration["bindings"][0], "key": "grid.island_mode"}
-        )
     bridge = ObservationBridge(states, configuration)
     _, captured = bridge.capture(now)
     boundary = {"battery_override_boundary": captured["battery_override_boundary"]}
-    assert bridge.island_entity == (entity if shared else None)
+    assert bridge.island_entity is None
     assert bridge.admits_battery_overrides(boundary)
     for seconds, value in ((1, "on"), (2, "off"), (3, "on")):
         at = now + timedelta(seconds=seconds)
@@ -115,8 +108,6 @@ def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan(shared
         {"battery_override_boundary": captured["battery_override_boundary"]}
     )
     assert not bridge.source_changed(entity, None, unavailable)
-    if shared:
-        assert bridge.island_reading[0] == "on"
 
 
 def test_selected_events_are_coalesced_and_listener_is_replaced(monkeypatch):
