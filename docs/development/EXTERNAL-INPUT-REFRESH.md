@@ -11,12 +11,20 @@ replacement. The ordinary refresh can run earlier. Respect provider publication
 times, transport limits and rate-limit backoff. An HTTP rate-limit response keeps
 the ordinary failure cadence.
 
-After a failed or empty refresh, keep the same accepted evidence until its
-original deadline. Reading cached evidence again cannot extend that deadline.
-Keep the provider's issue time distinct from OEP's receipt time. Use an admitted
-alternative when the preferred source expires. Missing or expired evidence
-cannot enter a newly published plan. Existing Home Assistant commands follow
-their own execution window and direct revocation rules.
+Keep the provider's model issue time separate from OEP's receipt time. An
+unchanged run does not renew its original freshness deadline. Provider-specific
+receipt limits apply when the model issue time is unavailable.
+
+Market prices distinguish three cases per delivery interval. Final published
+prices rank first. Current forecasts rank next, including valid alternatives to
+an expired preferred source. Previously accepted market forecasts may fill the
+remaining gaps for up to 24 hours after their original expiry. Their original
+timestamps and price references remain intact. Historical valuation and price
+quality comparisons still exclude expired input. If none of these options covers
+the horizon, shorten it at the first missing price. A gap at the start blocks
+a new plan. Home Assistant script rates and physical inputs keep their own
+validity rules. Previously accepted commands retain their own execution window
+and direct revocation rules.
 
 Log individual failures and their next attempts in Activity and technical logs.
 When a price or forecast deadline prevents publication and a previously accepted
@@ -25,15 +33,23 @@ notification. Show the real blocker immediately when no current plan is
 available. Required live measurements, device unavailability and topology or
 authority changes retain their direct checks.
 
-Healthy price comparison providers still contribute genuine observations from the same hourly polling round. Independent retries never manufacture comparison pairs from cached prices. These schedules indicate when a request becomes due. They do not guarantee that the provider has released new data by that time.
+The runtime keeps a common comparison round every 12 hours. Independent retries
+never manufacture pairs from cached prices. Providers on standby do not enter a
+ten-minute request loop when other current forecasts cover the horizon or an
+effective Home Assistant script supplies the contract's rates. With a
+gap to fill, retries continue after expiry. An HTTP rate limit uses the existing
+30-minute recovery cadence. An individual source gets a non-blocking warning
+after 24 hours without a current forecast. When planning can use older prices, the
+notice identifies their sources. An unused source cannot change a plan's price
+version or its deadline.
 
 ## Source inventory
 
 | Source | Appropriate refresh and recovery |
 |---|---|
 | Energy Price Forecast EU | Six hours from the model issue time, when known. Reserve the final hour for recovery. Without the issue time, the response expires one hour after generation. Overlap is then at most half an hour and can be shorter when the received response is already older. |
-| Epex Predictor | Two hours from receipt. The ordinary hourly refresh leaves one hour before expiry. |
-| Jeroen.nl | Twenty-seven hours from model issue. Poll hourly as usual and reserve the last hour for recovery. |
+| Epex Predictor | Two hours from receipt. When this source is needed for uninterrupted coverage, the first refresh is due after one hour. |
+| Jeroen.nl | Twenty-seven hours from model issue. Poll around once per day for ongoing planning, with earlier recovery if its accepted run expires sooner. Healthy providers can also join the twice-daily comparison. |
 | Nord Pool published day-ahead prices, through Home Assistant or directly | Request tomorrow's published prices at the market publication time, well before its delivery day begins. Keep 30-minute missing-day retries and the post-publication correction check. Final delivery prices have no forecast receipt expiry. Existing forecast fallback covers delivery intervals where final prices are absent. |
 | Open-Meteo live ECMWF IFS metadata and forecasts | Refresh the admitted run in advance. Keep usable weather through failed and empty replies. Only a genuinely new applicable run can move its model deadline. PVWatts and demand use the same weather source. |
 | Forecast.Solar, Solcast Solar and Open-Meteo Solar Forecast via Home Assistant Energy | The upstream HA integration owns its requests and quota. OEP reads the cache on provider events and on its existing five-minute cadence. A temporary coordinator failure can reuse a previously observed receipt from the same active configuration and coordinator until its original two-hour age limit. Use the existing PVWatts fallback when applicable. |

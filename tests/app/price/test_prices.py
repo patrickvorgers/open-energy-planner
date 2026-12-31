@@ -335,6 +335,69 @@ def test_forecast_refresh_opens_an_hour_before_expiry_and_retries_until_deadline
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("with_alternative", "script_rates"), [(False, False), (True, False), (False, True)]
+)
+def test_configured_source_retries_only_if_needed_for_the_current_horizon(
+    tmp_path, with_alternative, script_rates
+):
+    """Separate a quiet standby provider from a needed source, including post-expiry recovery."""
+    expiry = NOW + timedelta(hours=6)
+    stored = replace(
+        forecast(),
+        source_id="energy_price_forecast_eu",
+        expires_at=expiry,
+        points=(*forecast().points, *forecast(NOW + timedelta(hours=48)).points[:12]),
+    )
+
+    class Source:
+        """Simulate a supported provider with one valid response and continuing failures."""
+
+        SOURCE_ID = "energy_price_forecast_eu"
+
+        def __init__(self):
+            """Record due requests without real provider I/O."""
+            self.calls = []
+
+        async def fetch(self, now):
+            """Provide one original receipt before the outage."""
+            self.calls.append(now)
+            if len(self.calls) == 1:
+                return stored
+            raise PricesUnavailable("price_response_unavailable")
+
+    async def scenario():
+        """Check the six early attempts, continued retry and one independent source warning."""
+        adapter = Source()
+        price_store = make_store(tmp_path, PriceStore)
+        if with_alternative:
+            price_store.save(
+                (
+                    replace(
+                        stored,
+                        source_id="standby-cover",
+                        expires_at=expiry + timedelta(days=2),
+                        points=(*stored.points, *forecast(NOW + timedelta(hours=60)).points[:32]),
+                    ),
+                )
+            )
+        service = PriceService("NL", None, adapter, price_store)
+        service.forecasts_for_planning = lambda: not script_rates
+        for minute in (0, 299, 300, 309, 310, 320, 330, 340, 350, 360, 370):
+            await service.refresh(NOW + timedelta(minutes=minute))
+        expected = (
+            [0] if with_alternative or script_rates else [0, 300, 310, 320, 330, 340, 350, 360, 370]
+        )
+        assert adapter.calls == [NOW + timedelta(minutes=minute) for minute in expected]
+        before = service.forecast_notices(expiry + timedelta(hours=23))
+        after = service.forecast_notices(expiry + timedelta(days=1))
+        assert not any(notice.level == "warning" for notice in (row.text for row in before))
+        assert [row.code for row in after] == ["market_price_forecast_unavailable"]
+        assert not after[0].blocks
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("value", [None, True, float("nan"), float("inf")])
 def test_invalid_prices_are_not_zero(value):
     """Supply absent or non-finite prices. Reject them while legitimate negative prices remain supported."""

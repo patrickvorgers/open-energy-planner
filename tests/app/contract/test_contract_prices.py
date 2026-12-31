@@ -375,6 +375,61 @@ def test_partial_step_and_shortened_price_horizon_preserve_energy_rates(tmp_path
     assert result.expiry_source == "Market prices from price-fixture"
 
 
+def test_fresh_tail_wins_then_recent_stale_prices_cover_missing_quarters(tmp_path):
+    """Build new executable tariffs from final rates, fresh alternatives and the bounded cached tail."""
+    end = NOW + timedelta(hours=1)
+    steps = tuple(
+        Interval(NOW + timedelta(minutes=15 * index), 0.25, 999, 999) for index in range(4)
+    )
+    published = price_series((0.1,))
+    source = input_source(tmp_path, series=published, future=Future(steps))
+    prices = source.prices()
+    old = replace(
+        price_series((0.2,) * 4, kind=PriceKind.FORECAST),
+        source_id="old-forecast",
+        expires_at=NOW,
+    )
+    recent = replace(
+        old,
+        source_id="fresh-forecast",
+        expires_at=end,
+        points=(replace(old.points[1], value=0.3),),
+    )
+    prices.series = (published, old, recent)
+    result = source.current(configuration(), NOW)
+    assert [rate.market_price for rate in result.tariff_evidence] == [0.1, 0.3, 0.2, 0.2]
+    assert result.valid_until == end
+    assert prices.timeline(NOW, allow_stale=True).stale_sources == ("old-forecast",)
+    assert prices.timeline(NOW).covered_until == NOW + timedelta(minutes=30)
+    prices.series = (published, replace(old, expires_at=NOW - timedelta(days=1)), recent)
+    shortened = source.current(configuration(), NOW)
+    assert len(shortened.problem.intervals) == 2
+
+
+def test_unused_forecast_does_not_affect_publication_deadline_or_price_version(tmp_path):
+    """Published command prices remain authoritative even when a reference forecast changes."""
+    source = input_source(tmp_path)
+    prices = source.prices()
+    old = replace(
+        price_series((0.9, 0.8), kind=PriceKind.FORECAST),
+        source_id="reference",
+        expires_at=NOW + timedelta(seconds=5),
+    )
+    prices.series = (*prices.series, old)
+    before = source.current(configuration(), NOW)
+    prices.series = (
+        prices.series[0],
+        replace(
+            old,
+            points=(replace(old.points[0], value=3.0), old.points[1]),
+        ),
+    )
+    after = source.current(configuration(), NOW)
+    assert before.valid_until == after.valid_until == NOW + timedelta(hours=1)
+    assert before.price_version == after.price_version
+    assert before.tariff_evidence == after.tariff_evidence
+
+
 def test_price_and_contract_boundary_inside_current_quarter_blocks_approximation(tmp_path):
     """Split a seven-minute contract boundary for billing while preserving the original quarter's control group."""
     rules = contract(buy="market")
@@ -523,7 +578,9 @@ def test_missing_or_unusable_components_block_planning_without_defaults(tmp_path
         source.contract = lambda: contract(buy="1 / (market - 0.4)")
     else:
         prices = source.prices()
-        prices.series = (replace(price_series(kind=PriceKind.FORECAST), expires_at=NOW),)
+        prices.series = (
+            replace(price_series(kind=PriceKind.FORECAST), expires_at=NOW - timedelta(days=1)),
+        )
     with pytest.raises(InputsUnavailable, match=reason) as failure:
         source.current(configuration(), NOW)
     assert failure.value.retains_commands is (fault == "expired")

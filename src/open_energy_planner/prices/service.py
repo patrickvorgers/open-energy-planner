@@ -11,7 +11,8 @@ from functools import partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from open_energy_planner.core.refresh import next_external_refresh
+from open_energy_planner.core.refresh import OVERLAP_RETRY, next_external_refresh
+from open_energy_planner.notifications.model import NoticeText, Notification
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
 from ..planning_policy import PLANNING_HORIZON_HOURS, PRICE_COVERAGE_HOURS
@@ -28,8 +29,11 @@ from .model import (
     combine,
 )
 from .policy import (
+    FORECAST_COMPARISON_HOURS,
     FORECAST_FAILURE_RETRY_MINUTES,
+    FORECAST_OUTAGE_NOTICE,
     FORECAST_REFRESH_INTERVAL_HOURS,
+    FORECAST_REFRESH_PERIODS,
     LEAD_BUCKET_COUNT,
     LEAD_BUCKET_HOURS,
     MAE_WINDOW_DAYS,
@@ -42,6 +46,16 @@ from .policy import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _overlap_due(accepted, attempted_at, cadence):
+    """Use a real accepted run as the anchor without renewing its deadline."""
+    return next_external_refresh(
+        attempted_at,
+        cadence,
+        accepted.issued_at or accepted.received_at,
+        accepted.expires_at,
+    )
 
 
 def _activity_coverage(timeline):
@@ -220,6 +234,9 @@ class PriceService:
         self.corrections = set()
         self.forecast_attempts = {}
         self.next_forecast_comparison = None
+        self.forecast_failed_since = {}
+        self.forecast_usage = None
+        self.forecasts_for_planning = lambda: True
         self.last_coverage = None
         self.lock = asyncio.Lock()
         # The composition root replaces this before refresh starts to coordinate durable consumers.
@@ -399,7 +416,15 @@ class PriceService:
         )
         return timeline.status == PriceCoverage.READY
 
-    def timeline(self, now, *, hours=PLANNING_HORIZON_HOURS, market_area=None, currency="EUR"):
+    def timeline(
+        self,
+        now,
+        *,
+        hours=PLANNING_HORIZON_HOURS,
+        market_area=None,
+        currency="EUR",
+        allow_stale=False,
+    ):
         """Return selected normalized prices. Published values always outrank preferences."""
         if market_area is not None and market_area != self.market_area or currency != "EUR":
             raise ValueError("Price area/currency mismatch")
@@ -409,6 +434,7 @@ class PriceService:
             market_area=self.market_area,
             hours=hours,
             preferred=self.selection.preferred if self.selection else (),
+            allow_stale=allow_stale,
         )
 
     def daily_timeline(self, now):
@@ -444,7 +470,8 @@ class PriceService:
             *(
                 source_item
                 for source_item in retained
-                if source_item.points[-1].end > candidate.received_at
+                if source_item.points[0].kind is PriceKind.FORECAST
+                or source_item.points[-1].end > candidate.received_at
             ),
             candidate,
         )
@@ -627,9 +654,13 @@ class PriceService:
 
     async def _refresh_forecasts(self, now):
         """Poll due forecast sources and collect accepted receipts for assessment."""
-        due = tuple(self._due_forecasts(now))
+        sources = self._forecast_sources()
+        if not sources:
+            return ()
+        self.forecast_usage = self._forecast_usage(now)
+        due = tuple(self._due_forecasts(sources, now))
         if self.selection is not None and now >= (self.next_forecast_comparison or now):
-            self.next_forecast_comparison = now + timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
+            self.next_forecast_comparison = now + timedelta(hours=FORECAST_COMPARISON_HOURS)
         paired = []
         for key, source in due:
             candidate = await self._refresh_forecast_source(key, source, now)
@@ -637,52 +668,90 @@ class PriceService:
                 paired.append(candidate)
         return tuple(paired)
 
-    def _due_forecasts(self, now):
-        """Freeze this poll's due sources before advancing the shared comparison clock."""
-        for key, source in (
+    def _forecast_sources(self):
+        """List the configured forecast adapters and their independent request keys."""
+        sources = (
             ("forecast", self.forecast),
             ("alternative_forecast", self.alternative),
             *((source.SOURCE_ID, source) for source in self.extra_forecasts),
-        ):
-            if source is None:
-                continue
+        )
+        return tuple((key, source) for key, source in sources if source is not None)
+
+    def _due_forecasts(self, sources, now):
+        """Freeze this poll's due sources before advancing the shared comparison clock."""
+        for key, source in sources:
             previous = self.forecast_attempts.get(key)
             if previous is None or now >= self._forecast_due(key, source, previous):
                 yield key, source
 
-    def _forecast_comparison_source(self, key):
-        """Keep the original hourly receipt pairs without retrying an unhealthy source early."""
-        return key in {"forecast", "alternative_forecast"} and key not in self.issues
+    def _forecast_usage(self, now):
+        """Determine which sources cover planning and which have fresh alternatives."""
+        if not self.forecasts_for_planning():
+            return set(), set(), False
+        planning = self.timeline(now, allow_stale=True)
+        used = {entry.source_id for entry in planning.entries if entry.kind is PriceKind.FORECAST}
+        needed = {
+            source_id
+            for source_id in used
+            if combine(
+                (series for series in self.series if series.source_id != source_id),
+                now,
+                market_area=self.market_area,
+            ).status
+            is not PriceCoverage.READY
+        }
+        return used, needed, planning.status is not PriceCoverage.READY
+
+    def _accepted_forecast(self, source_id):
+        """Find the admitted result for this specific forecast provider."""
+        return next(
+            (
+                series
+                for series in self.series
+                if series.source_id == source_id and series.points[0].kind is PriceKind.FORECAST
+            ),
+            None,
+        )
 
     def _forecast_due(self, key, source, attempted_at):
-        """Use only the accepted forecast for this provider to bring its next poll forward."""
+        """Apply direct recovery only where the provider protects planning coverage."""
+        source_id = getattr(source, "SOURCE_ID", None)
+        accepted = self._accepted_forecast(source_id)
+        period = FORECAST_REFRESH_PERIODS.get(source_id)
+        if period is None:
+            due = self._ordinary_forecast_due(key, attempted_at, accepted)
+        else:
+            due = self._market_forecast_due(key, source_id, attempted_at, accepted, period)
+        if key not in self.issues:
+            return min(due, self.next_forecast_comparison or due)
+        return due
+
+    def _ordinary_forecast_due(self, key, attempted_at, accepted):
+        """Keep the ordinary cadence for an injected or not yet classified provider."""
         cadence = (
             timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
             if key in self.issues
             else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
         )
-        if self.issues.get(key) == "price_http_429":
+        if accepted is None or self.issues.get(key) == "price_http_429":
             return attempted_at + cadence
-        source_id = getattr(source, "SOURCE_ID", None)
-        accepted = next(
-            (
-                series
-                for series in self.series
-                if series.source_id == source_id and series.points[0].kind == PriceKind.FORECAST
-            ),
-            None,
-        )
-        due = attempted_at + cadence
-        if accepted is not None:
-            due = next_external_refresh(
-                attempted_at,
-                cadence,
-                accepted.issued_at or accepted.received_at,
-                accepted.expires_at,
-            )
-        if self._forecast_comparison_source(key):
-            return min(due, self.next_forecast_comparison or due)
-        return due
+        return _overlap_due(accepted, attempted_at, cadence)
+
+    def _market_forecast_due(self, key, source_id, attempted_at, accepted, period):
+        """Slow standby collection and retain bounded retries if replacement data is needed."""
+        used, needed, gap = self.forecast_usage
+        if self.issues.get(key) == "price_http_429":
+            return attempted_at + timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
+        if source_id not in used and not gap:
+            cadence = timedelta(hours=2 if key in self.issues else FORECAST_COMPARISON_HOURS)
+            return attempted_at + cadence
+        if accepted is None or (
+            accepted.expires_at is not None and accepted.expires_at <= attempted_at
+        ):
+            return attempted_at + OVERLAP_RETRY
+        if source_id in needed or gap:
+            return _overlap_due(accepted, attempted_at, period)
+        return attempted_at + period
 
     async def _refresh_forecast_source(self, key, source, now):
         """Capture one due source outcome and schedule its existing retry policy."""
@@ -694,6 +763,7 @@ class PriceService:
         try:
             candidate = await self.fetch_activity(source, now)
             self.issues.pop(key, None)
+            self.forecast_failed_since.pop(key, None)
             next_refresh = self._forecast_due(key, source, now).astimezone(UTC)
             status.success(
                 f"Received {len(candidate.points)} price intervals. "
@@ -702,6 +772,7 @@ class PriceService:
             return candidate
         except (PricesUnavailable, OSError) as error:
             self.issues[key] = str(error)
+            self.forecast_failed_since.setdefault(key, now)
             status.exception(
                 "Previously accepted prices keep their original expiry. Other available sources remain usable.",
                 retry_seconds=(self._forecast_due(key, source, now) - now).total_seconds(),
@@ -764,6 +835,45 @@ class PriceService:
             else timeline.covered_until,
         )
 
+    def forecast_notices(self, now, *, show_planning=True):
+        """Report stale inputs used for planning and individual prolonged provider outages."""
+        planning = self.timeline(now, allow_stale=True)
+        notices = []
+        if show_planning and planning.stale_sources:
+            notices.append(
+                Notification(
+                    "prices:stale-planning",
+                    "market_price_forecast_stale",
+                    NoticeText(
+                        "Planning with older price forecasts",
+                        f"Recent forecasts are missing for part of the horizon. Planning can use older prices from {', '.join(planning.stale_sources)} while refresh retries.",
+                        "Check planning inputs",
+                        "/overview",
+                        "info",
+                    ),
+                )
+            )
+        for key, source in self._forecast_sources():
+            source_id = getattr(source, "SOURCE_ID", key)
+            accepted = self._accepted_forecast(source_id)
+            since = accepted.expires_at if accepted else self.forecast_failed_since.get(key)
+            if since is None or now - since < FORECAST_OUTAGE_NOTICE:
+                continue
+            notices.append(
+                Notification(
+                    f"prices:forecast-outage:{source_id}",
+                    "market_price_forecast_unavailable",
+                    NoticeText(
+                        "Price forecast source unavailable",
+                        f"No current forecast has been available from {source_id} for at least 24 hours. Planning can continue wherever prices from other sources are available.",
+                        "Check planning inputs",
+                        "/overview",
+                    ),
+                    since=since,
+                )
+            )
+        return tuple(notices)
+
     def document(self, now):
         """Expose source-neutral readiness, provenance and coverage to the local API."""
         timeline = self.timeline(now)
@@ -775,6 +885,7 @@ class PriceService:
             "requested_until": timeline.requested_end.isoformat(),
             "covered_until": timeline.covered_until.isoformat(),
             "issues": dict(self.issues),
+            "planning_stale_sources": self.timeline(now, allow_stale=True).stale_sources,
             "entries": [asdict(price_entry) for price_entry in timeline.entries],
             "forecast_selection": self.selection_document(now),
             "source_status": [

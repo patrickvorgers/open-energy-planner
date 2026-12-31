@@ -906,9 +906,11 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("sensor_fault", [False, True])
+@pytest.mark.parametrize(
+    ("sensor_fault", "stale_prices"), [(False, False), (True, False), (False, True)]
+)
 def test_installation_save_replans_once_from_current_measurements(
-    tmp_path, monkeypatch, sensor_fault
+    tmp_path, monkeypatch, sensor_fault, stale_prices
 ):
     """Announce synchronization and recalculate off schedule only after usable current inputs."""
     from open_energy_planner.live_inputs import LiveInputs
@@ -944,18 +946,18 @@ def test_installation_save_replans_once_from_current_measurements(
 
     @asynccontextmanager
     async def prices(engine):
-        """Supply fresh cached prices for a complete planning horizon."""
+        """Supply fresh or bounded older cached prices for the planning horizon."""
         now = datetime.now(UTC)
         start = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
         quarter = timedelta(minutes=15)
+        kind = PriceKind.FORECAST if stale_prices else PriceKind.PUBLISHED
+        expiry = now - timedelta(minutes=1) if stale_prices else None
         points = tuple(
-            PricePoint(
-                start + index * quarter, start + (index + 1) * quarter, 0.2, PriceKind.PUBLISHED, 15
-            )
+            PricePoint(start + index * quarter, start + (index + 1) * quarter, 0.2, kind, 15)
             for index in range(192)
         )
         store = PriceStore(SqlDocuments(engine, "prices"))
-        store.save((PriceSeries("price-fixture", "NL", "EUR", now, now, None, points),))
+        store.save((PriceSeries("price-fixture", "NL", "EUR", now, now, expiry, points),))
         yield PriceService("NL", None, None, store)
 
     async def scenario():
@@ -980,6 +982,14 @@ def test_installation_save_replans_once_from_current_measurements(
             ) as response:
                 assert response.ok, await response.text()
             first = (await wait_ready(session, url))["plan"]
+            if stale_prices:
+                async with session.get(url + "/v1/notifications") as response:
+                    notices = (await response.json())["notifications"]
+                (price_notice,) = [
+                    row for row in notices if row["code"] == "market_price_forecast_stale"
+                ]
+                assert "price-fixture" in price_notice["message"]
+                assert price_notice["blocks"] == []
             revision = initial["installation"]["configuration"]["version"]
             async with session.put(
                 url + "/v1/installation",

@@ -76,7 +76,7 @@ Each provider has its own source module in `prices/adapters/`: `nord_pool.py`, `
 
 ## Matched evidence
 
-Configured forecast sources refresh independently of replanning. Hourly comparison
+Configured forecast sources refresh independently of replanning. Twice-daily comparison
 rounds keep paired receipts from healthy providers even when their independent
 [expiry-aware refreshes](EXTERNAL-INPUT-REFRESH.md) are staggered. A failed source
 keeps its own retry schedule. Receipt age is not a model-issue timestamp. Record

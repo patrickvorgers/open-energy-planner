@@ -179,6 +179,56 @@ def test_dutch_startup_weather_counts_only_remaining_downloads_and_retries(app_p
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_market_price_stale_and_prolonged_outage_notices_in_dutch(app_page):
+    """Render a stale planning fallback separately from an unavailable comparison provider."""
+    from types import SimpleNamespace
+
+    from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
+    from open_energy_planner.prices.service import PriceService
+
+    now = datetime(2026, 12, 31, 12, tzinfo=UTC)
+    old = PriceSeries(
+        "energy_price_forecast_eu",
+        "NL",
+        "EUR",
+        now - timedelta(hours=2),
+        None,
+        now - timedelta(minutes=10),
+        (PricePoint(now, now + timedelta(hours=1), 0.21, PriceKind.FORECAST, 60),),
+    )
+    unavailable = replace(
+        old,
+        source_id="epex_predictor",
+        expires_at=now - timedelta(hours=25),
+        received_at=now - timedelta(hours=27),
+    )
+    price_sources = PriceService(
+        "NL",
+        None,
+        SimpleNamespace(SOURCE_ID=old.source_id),
+        SimpleNamespace(load=lambda: (old, unavailable)),
+        alternative=SimpleNamespace(SOURCE_ID=unavailable.source_id),
+    )
+    notices = [
+        notice.document("market-price-forecasts") for notice in price_sources.forecast_notices(now)
+    ]
+    page, url = app_page
+    page.clock.install(time=now)
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.route("**/v1/notifications", lambda route: route.fulfill(json={"notifications": notices}))
+    page.goto(url + "/overview")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Planning met oudere prijsvoorspellingen")
+    expect(popup).to_contain_text("Bron van prijsvoorspelling niet beschikbaar")
+    expect(popup).to_contain_text("oudere prijzen van energy_price_forecast_eu")
+    expect(popup).to_contain_text("geen actuele prijsvoorspelling van epex_predictor")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    width = page.viewport_size["width"]
+    popup.screenshot(path=f"results/ci/market-price-forecast-notices-{width}.png")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     """Keep the wait message actionable, with or without a currently authorized fallback."""
     page, url = app_page

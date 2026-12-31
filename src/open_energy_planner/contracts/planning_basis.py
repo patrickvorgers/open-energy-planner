@@ -21,7 +21,7 @@ from open_energy_planner.home_assistant.observations import (
 from open_energy_planner.installation.model import island_problem
 from open_energy_planner.installation.valuation import derive
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS, TERMINAL_VALUATION_HOURS
-from open_energy_planner.prices.model import PriceBasis, PriceSeries, PriceTimeline
+from open_energy_planner.prices.model import PriceBasis, PriceSeries, PriceTimeline, price_deadline
 
 MAX_BILLING_SEGMENTS = 1024
 
@@ -32,14 +32,9 @@ class CachedPrices(Protocol):
     series: tuple[PriceSeries, ...]
 
     def timeline(
-        self, now: datetime, *, hours: float, market_area: str, currency: str
+        self, now: datetime, *, hours: float, market_area: str, currency: str, allow_stale=False
     ) -> PriceTimeline:
         """Return composed prices. Source preference and fallback belong to the price adapter."""
-        ...
-
-    @property
-    def version(self) -> str:
-        """Identify values/coverage/provenance without rolling-clock or receipt-only churn."""
         ...
 
 
@@ -103,12 +98,8 @@ class ContractBasisSource:
         priced = replace(problem, intervals=tuple(intervals), export_bonuses=bonus_rules)
         priced, terminal_tariffs = _with_terminal_tariffs(priced, prices, contract, now)
         tariffs = (*used, *terminal_tariffs)
-        deadline, expiry_source = _price_validity(future, prices, effective, tariffs)
-        versions = (
-            prices.source_id if effective else prices.version,
-            contract.version,
-            book.version if bonus_rules else None,
-        )
+        deadline, expiry_source = _price_validity(future, prices, effective, tariffs, now)
+        versions = (contract.version, book.version if bonus_rules else None)
         version = _price_version(versions, location, tariffs)
         return replace(
             future,
@@ -171,11 +162,11 @@ def _with_terminal_tariffs(priced, prices, contract, now):
     return replace(priced, terminal_valuations=derive(priced, tariffs)), tariffs
 
 
-def _price_validity(future, prices, effective, tariffs):
+def _price_validity(future, prices, effective, tariffs, now):
     """Take the first deadline across forecasts and the actual tariff evidence."""
     series = (prices,) if effective else prices.series
     return min(
-        ((future.valid_until, future.expiry_source), *_provider_expiries(series, tariffs)),
+        ((future.valid_until, future.expiry_source), *_provider_expiries(series, tariffs, now)),
         key=lambda evidence: evidence[0],
     )
 
@@ -193,8 +184,8 @@ def _compile_bonus(contract, intervals, tariffs, opening, *, include_bonus):
         ) from error
 
 
-def _price_version(versions: tuple[str, str, str | None], location, tariffs):
-    """Hash market, contract and applicable counter versions in their persisted order."""
+def _price_version(versions: tuple[str, str | None], location, tariffs):
+    """Hash selected tariff evidence, the contract and applicable counter versions."""
     selected = _selected_tariff_segments(tariffs)
     return hashlib.sha256(
         json.dumps((*versions, str(location), selected), sort_keys=True).encode()
@@ -212,6 +203,7 @@ def _command_tariffs(prices, contract, intervals, now):
             market_area=contract.market_area,
             currency=contract.currency,
             hours=(end - now).total_seconds() / SECONDS_PER_HOUR,
+            allow_stale=True,
         )
         evidence = TariffCalculator().calculate(timeline, contract)
     except (ValueError, TypeError, OverflowError) as error:
@@ -307,6 +299,7 @@ def _terminal_tariffs(prices, contract, intervals, now):
         market_area=contract.market_area,
         currency=contract.currency,
         hours=(planning_end - now).total_seconds() / SECONDS_PER_HOUR + TERMINAL_VALUATION_HOURS,
+        allow_stale=True,
     )
     tariffs = []
     for entry in extended.entries:
@@ -353,12 +346,12 @@ def _selected_tariff_segments(tariffs):
     return selected
 
 
-def _provider_expiries(series, tariffs):
+def _provider_expiries(series, tariffs, now):
     """Find expiries of sources whose evidence was used, independent of planning ticks."""
     used_versions = {item.source_version for item in tariffs}
     return (
         (
-            source.expires_at,
+            price_deadline(source, now, allow_stale=True),
             f"Tariff rates from {source.source_id}"
             if source.basis is PriceBasis.EFFECTIVE
             else f"Market prices from {source.source_id}",

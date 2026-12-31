@@ -9,6 +9,7 @@ from aiohttp import web
 
 from open_energy_planner.contracts.compilation import BonusCompiler, PriceInput
 from open_energy_planner.contracts.model import TariffCalculator
+from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
@@ -96,6 +97,19 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
 
     HTTP requests never fetch upstream providers.
     """
+
+    def current_forecast_notices():
+        """Project market-price warnings without requesting upstream data."""
+        prices = current_prices()
+        if prices is None:
+            return ()
+        contract = contracts.current
+        return prices.forecast_notices(
+            datetime.now(UTC), show_planning=bool(contract and not contract.tariff_script)
+        )
+
+    if NOTIFICATIONS in app:
+        app[NOTIFICATIONS].register("market-price-forecasts", current_forecast_notices)
 
     def cached_document():
         """Project one current cache and route for both reads and confirmed preference saves."""
