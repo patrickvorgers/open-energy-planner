@@ -7,7 +7,7 @@ from enum import StrEnum
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
-from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
+from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed, nonnegative
 from open_energy_planner.contracts.calculation.condition import (
     ComparisonCondition,
     ComparisonOperator,
@@ -43,7 +43,6 @@ class ContractFieldIssue(StrEnum):
 
 
 _BONUS_FIELD_ISSUES = {
-    "Expected a bounded nonnegative number": ContractFieldIssue.BONUS_CAP,
     "Battery export protection must be boolean": ContractFieldIssue.BONUS_EXPORT_PROTECTION,
     "Only daylight windows accept a reference location": ContractFieldIssue.BONUS_LOCATION,
 }
@@ -376,6 +375,10 @@ def _parse_bonus_fields(raw, installation_timezone, rule_number):
     data["rate_formula"] = _rule_formula(
         data.get("rate_formula"), ContractFieldIssue.BONUS_FORMULA, rule_number
     )
+    try:
+        data["cap_kwh"] = nonnegative(data.get("cap_kwh"))
+    except ValueError as error:
+        raise ContractFieldError(ContractFieldIssue.BONUS_CAP, rule_number) from error
     if data.get("price_condition") is not None:
         data["price_condition"] = _parse_bonus_condition(data["price_condition"])
     if "monthly_schedule" in data:

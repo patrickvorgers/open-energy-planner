@@ -383,6 +383,18 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
             ],
             "Bonus rule 1: Enter a valid annual export cap.",
         ),
+        (
+            "bonuses",
+            [
+                {
+                    "rule_id": "negative-bonus",
+                    "effective_from": "2030-01-01T00:00:00+00:00",
+                    "rate_formula": "-0.03",
+                    "cap_kwh": 1000,
+                }
+            ],
+            "Bonus rule 1: Check the bonus settings.",
+        ),
     ],
 )
 def test_new_contract_rule_reports_the_same_input_problem_in_preview_and_save(

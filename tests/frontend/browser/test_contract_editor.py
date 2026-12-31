@@ -932,8 +932,8 @@ def test_cancel_restored_contract_edit_allows_selecting_another_rule(app_page):
     )
     original = formula.input_value()
     formula.fill("market +")
-    expect(page.locator("#contract-save-state")).to_contain_text(
-        "Price rule 1: Correct the import formula."
+    expect(page.locator("#contract-save-state")).to_have_text(
+        "Unsaved changes. Price rule 1: Correct the import formula. Changes remain unsaved."
     )
     formula.fill(original)
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()

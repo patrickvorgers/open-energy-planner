@@ -35,7 +35,11 @@ async function api(path, method = "GET", body, signal) {
         method, headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${contractErrorMessage(await response.text())}`, {cause: response.status});
+    if (response.status === 401) throw new Error(message("The installation token was rejected."), {cause: response.status});
+    if (!response.ok) {
+        const description = contractErrorMessage(await response.text());
+        throw new Error(response.status === 400 ? description : `${response.status}: ${description}`, {cause: response.status});
+    }
     return response.json();
 }
 
