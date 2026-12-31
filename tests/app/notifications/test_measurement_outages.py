@@ -100,6 +100,41 @@ class MeasurementOutagesTest(IsolatedAsyncioTestCase):
         )
         assert outage.notices() == ()
 
+    async def test_core_startup_defers_new_incidents_and_preserves_existing_ones(self):
+        """Keep observing during startup without recording temporary sensor failures."""
+        repository = _test_documents()
+        outage = MeasurementOutages(repository)
+        existing = {"battery.old": {GRID: True}}
+        await outage.observe(existing, START - timedelta(minutes=3))
+        await outage.observe(existing, START - timedelta(minutes=1))
+        (previous,) = outage.notices()
+        repository.write.reset_mock()
+
+        for minute in (0, 2, 4):
+            await outage.observe(
+                {
+                    **existing,
+                    "grid": {GRID: True},
+                    "battery.new": {IMPORT: minute != 4},
+                },
+                START + timedelta(minutes=minute),
+                defer_confirmation=True,
+            )
+            assert outage.notices() == (previous,)
+        repository.write.assert_not_called()
+
+        await outage.observe(
+            {**existing, "grid": {GRID: True}, "battery.new": {IMPORT: False}},
+            START + timedelta(minutes=5),
+            blocking={"grid"},
+        )
+        assert len(outage.notices()) == 2
+        old, new = outage.notices()
+        assert old == previous
+        assert new.since == START
+        assert new.blocks == ("planning",)
+        assert new.state == "active"
+
     async def test_replaced_sensor_starts_its_own_confirmation_window(self):
         """A missing grid sensor cannot lend its unconfirmed time to another entity."""
         outage = MeasurementOutages(_test_documents())
