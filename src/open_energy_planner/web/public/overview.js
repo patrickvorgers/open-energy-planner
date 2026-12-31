@@ -238,6 +238,7 @@ function balanceNotes(bar, axisTime) {
 /** Name battery and vehicle states without repeating the state axis in each row. */
 function tooltipSeriesLabel(item) {
     const {label, calibration, tooltipGroup} = item.dataset;
+    if (item.raw?.reserveRecovery) return message("{0} (reserve recovery)", label);
     if (tooltipGroup !== "Battery state") return label;
     const name = label.replace(/: SoC$/, "");
     if (!calibration) return name;
@@ -1075,7 +1076,7 @@ function overviewPoints(entry) {
         if (values.length) values.push({x: segment[0][0], y: null});
         values.push(...segment.map(([x, y, priceKind]) => ({x, y, priceKind})));
     }
-    if (entry.intervals) values.push(...entry.intervals.map(({start, end, value, coveredStart, coveredEnd}) => ({x: (start + end) / 2, y: value, start, end, coveredStart, coveredEnd})));
+    if (entry.intervals) values.push(...entry.intervals.map(({start, end, value, coveredStart, coveredEnd, reserveRecovery}) => ({x: (start + end) / 2, y: value, start, end, coveredStart, coveredEnd, reserveRecovery})));
     return values;
 }
 

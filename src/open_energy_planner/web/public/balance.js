@@ -54,17 +54,18 @@ export function balancePeriodEnergy(intervals, start, end) {
 function projectedQuarter(source, start, first, last) {
     const end = start + QUARTER_MILLISECONDS;
     const coveredStart = Math.max(start, first), coveredEnd = Math.min(end, last);
-    let cursor = coveredStart, weighted = 0, valid = true;
+    let cursor = coveredStart, weighted = 0, valid = true, reserveRecovery = false;
     for (const row of source) {
         const left = Math.max(coveredStart, row.start), right = Math.min(coveredEnd, Math.round(row.end));
         if (right <= left) continue;
         if (Math.abs(left - cursor) > TIMESTAMP_ROUNDOFF_MILLISECONDS || !finite(row.value)) valid = false;
         weighted += (right - left) * row.value;
+        reserveRecovery ||= row.reserveRecovery === true && row.value < 0;
         cursor = right;
     }
     if (Math.abs(cursor - coveredEnd) > TIMESTAMP_ROUNDOFF_MILLISECONDS) valid = false;
     const duration = coveredEnd - coveredStart;
-    return {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null};
+    return {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null, reserveRecovery};
 }
 
 /** Project balance bars onto UTC quarters without changing archived flows or SoC points.
@@ -86,10 +87,11 @@ export function quarterBalanceSeries(series) {
 }
 
 /** Convert signed kWh to mean kW using duration_h. Inflows are positive, outflows negative and null values remain gaps. */
-function flowSeries(name, color, intervals, values, tooltipGroup) {
+function flowSeries(name, color, intervals, values, tooltipGroup, recoveryIntervals) {
     return {name, color, tooltipGroup, type: "bar", stack: "energy", unit: "kW", intervals: intervals.map((interval, index) => ({
         start: Date.parse(interval.start), end: Date.parse(interval.start) + interval.duration_h * MILLISECONDS_PER_HOUR,
-        value: values[index] == null ? null : Math.abs(values[index]) <= DISPLAY_ZERO_TOLERANCE_KWH ? 0 : values[index] / interval.duration_h
+        value: values[index] == null ? null : Math.abs(values[index]) <= DISPLAY_ZERO_TOLERANCE_KWH ? 0 : values[index] / interval.duration_h,
+        reserveRecovery: recoveryIntervals?.[index]
     }))};
 }
 
@@ -123,6 +125,23 @@ export function batteryRouteValues(battery, attribution, direction) {
     return energy(amount) ? attribution?.[direction] || {other: Math.max(0, amount)} : null;
 }
 
+/** Mark archived charging intervals that start below a battery's mandatory minimum reserve. */
+function reserveRecoveryIntervals(unit, rows) {
+    const {initial_kwh: initial, minimum_kwh: minimum, recover_reserve: enabled} = unit.battery;
+    if (enabled !== true || !(initial < minimum) || (unit.calibration_charge && !unit.calibration_due_at)) return [];
+    return rows.map((row, index) => {
+        const previous = index ? rows[index - 1]?.end_kwh : initial;
+        return finite(previous) && previous < minimum - BALANCE_TOLERANCE_KWH
+            && row?.charge_kwh > DISPLAY_ZERO_TOLERANCE_KWH;
+    });
+}
+
+/** Read one battery's archived terminal flows in plan interval order. */
+function batteryRows(plan, intervals, unit) {
+    return intervals.map((_, index) =>
+        plan.expected_flows?.[index]?.batteries?.find(row => row.device_id === unit.device_id));
+}
+
 /** Stack server-attributed terminal power independently of the installation balance. */
 export function batteryPlanSeries(plan, labels) {
     const problem = plan.input_snapshot?.problem;
@@ -133,8 +152,8 @@ export function batteryPlanSeries(plan, labels) {
         const state = states[index];
         const legend = {legendId: unit.device_id, legendName: name, legendColor: state.color};
         const barStyle = {outlineColor: state.color};
-        const rows = intervals.map((_, intervalIndex) =>
-            plan.expected_flows?.[intervalIndex]?.batteries?.find((row) => row.device_id === unit.device_id));
+        const rows = batteryRows(plan, intervals, unit);
+        const recovery = reserveRecoveryIntervals(unit, rows);
         const bars = BATTERY_FLOW_GROUPS.flatMap(({key, sign, routes}) => {
             const attributed = rows.map((row, intervalIndex) => batteryRouteValues(
                 row, plan.battery_flow_attribution?.[intervalIndex]?.[unit.device_id], key
@@ -142,7 +161,7 @@ export function batteryPlanSeries(plan, labels) {
             return routes.map(([route, label, color], routeIndex) => ({
                 ...flowSeries(`${name}: ${translate(label)}`, color, intervals,
                     attributed.map(values => values === null ? null : sign * (values[route] ?? 0)),
-                    key === "charge" ? "Consumption" : "Production"),
+                    key === "charge" ? "Consumption" : "Production", key === "charge" ? recovery : undefined),
                 ...legend, ...barStyle, stackOrder: routeIndex + 1
             }));
         });
@@ -378,8 +397,11 @@ function deviceBalanceSeries({consumption, intervals}, rows) {
 /** Combine signed flows and state-of-charge series in their existing legend order. */
 function balanceSeries(projection, group, rows) {
     const {plan, problem, labels, intervals} = projection;
+    const recoveryByBattery = group.units.map(unit => reserveRecoveryIntervals(unit, batteryRows(plan, intervals, unit)));
+    const recovery = intervals.map((_, index) => recoveryByBattery.some(affected => affected[index]));
     const series = flowDefinitions(plan, group).map(([key, name, tooltipGroup]) =>
-        flowSeries(name, FLOW_COLORS[key], intervals, rows.map(row => row?.[key]), tooltipGroup));
+        flowSeries(name, FLOW_COLORS[key], intervals, rows.map(row => row?.[key]), tooltipGroup,
+            key === "charge" ? recovery : undefined));
     if (!group.inverter) series.push(...deviceBalanceSeries(projection, rows));
     series.push(...socSeries(plan, intervals, group.units, labels));
     if (group.inverter) return series;

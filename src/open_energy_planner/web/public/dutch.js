@@ -429,6 +429,7 @@ export const dutch = {
     "Avg. {0}/kWh": "Gem. {0}/kWh",
     "Baseline without storage": "Referentie zonder opslag",
     "Battery charge: DC": "Laden batterij: DC",
+    "{0} (reserve recovery)": "{0} (reserveherstel)",
     "Battery converter {0}": "Batterijomvormer {0}",
     "Battery discharge: DC": "Ontladen batterij: DC",
     "Battery self-consumption reference energy balance": "Energiebalans van de referentie voor batterij voor eigen verbruik",
