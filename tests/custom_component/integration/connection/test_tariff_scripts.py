@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -51,6 +52,18 @@ def test_documented_script_rates_cross_the_night_boundary(tmp_path):
             reply = await bridge.call(job)
             assert await bridge.call({**job, "start": "2027-01-08T04:46:00+00:00"}) is None
             assert await bridge.call({**job, "end": "2027-01-08T05:15:00"}) is None
+
+            client = AsyncMock()
+            request_id = "a" * 32
+            work = {"jobs": [{**job, "request_id": request_id}, {"request_id": []}]}
+            bridge.start(work, client)
+            await bridge.task
+            client.request.assert_awaited_once_with(
+                "POST", "/v1/ha/tariff-scripts", {"request_id": request_id, "response": reply}
+            )
+            previous_task = bridge.task
+            bridge.start(work, client)
+            assert bridge.task is previous_task
             assert reply == {
                 # The fixed-rate template uses the Home Assistant currency.
                 "prices": [

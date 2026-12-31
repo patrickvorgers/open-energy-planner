@@ -26,6 +26,14 @@ def _script_period(job):
     return {"start": start, "end": end}
 
 
+def _valid_job(job):
+    """Reject malformed or unbounded request identities before deduplication."""
+    if not isinstance(job, dict):
+        return False
+    request_id = job.get("request_id")
+    return isinstance(request_id, str) and fullmatch(r"[a-f0-9]{32}", request_id) is not None
+
+
 class TariffScriptBridge:
     """Run bounded tariff work independently of command polling."""
 
@@ -39,20 +47,20 @@ class TariffScriptBridge:
         """Start one task without occupying the observation coordinator."""
         if not isinstance(work, dict) or self.task is not None and not self.task.done():
             return
-        jobs = work.get("jobs", [])
-        if not isinstance(jobs, list) or len(jobs) > 2:
-            return
-        seen = {job.get("request_id") for job in jobs if isinstance(job, dict)}
-        self.completed.intersection_update(seen)
-        pending = [
-            job
-            for job in jobs
-            if isinstance(job, dict) and job.get("request_id") not in self.completed
-        ]
-        if pending or work.get("discover") is True:
+        pending = self._pending_jobs(work.get("jobs", []))
+        discover = work.get("discover") is True
+        if pending or discover:
             self.task = self.hass.async_create_background_task(
-                self.transfer(work.get("discover"), pending, client), "OEP tariff scripts"
+                self.transfer(discover, pending, client), "OEP tariff scripts"
             )
+
+    def _pending_jobs(self, jobs):
+        """Keep only acknowledged request IDs still offered by the paired app."""
+        if not isinstance(jobs, list) or len(jobs) > 2:
+            return ()
+        offers = {job["request_id"]: job for job in jobs if _valid_job(job)}
+        self.completed.intersection_update(offers)
+        return tuple(offers[key] for key in offers if key not in self.completed)
 
     async def close(self):
         """Cancel and drain the tariff work on integration unload."""
@@ -75,14 +83,12 @@ class TariffScriptBridge:
                     {"scripts": rows, "currency": self.hass.config.currency},
                 )
             for job in jobs:
-                request_id = job.get("request_id")
-                if not isinstance(request_id, str) or not fullmatch(r"[a-f0-9]{32}", request_id):
-                    continue
+                request_id = job["request_id"]
                 reply = await self.call(job)
-                self.completed.add(request_id)
                 await client.request(
                     "POST", "/v1/ha/tariff-scripts", {"request_id": request_id, "response": reply}
                 )
+                self.completed.add(request_id)
         except (ClientError, TimeoutError, ValueError, TypeError):
             _LOGGER.warning("Home Assistant tariff script transfer failed")
 
