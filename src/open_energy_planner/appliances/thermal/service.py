@@ -700,11 +700,19 @@ class ThermalService:
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
         windows = self._replacement_windows(snapshot.problem, rooms, now, ready)
         prepared = self.ev.prepare(
-            snapshot, demand, now, timezone, excluded_entities=entities, replacement_windows=windows
+            snapshot,
+            demand,
+            now,
+            timezone,
+            excluded_entities=entities,
+            replacement_windows=windows,
+            current_plan=current_plan,
         )
         if not self._has_thermal_baseline(prepared, entities):
             if entities:
-                prepared = self.ev.prepare(snapshot, demand, now, timezone)
+                prepared = self.ev.prepare(
+                    snapshot, demand, now, timezone, current_plan=current_plan
+                )
                 self.issue = (
                     self.ev.appliances.issue
                     if getattr(self.ev.appliances, "issue_reason", None)
@@ -724,7 +732,8 @@ class ThermalService:
             # Keep the full forecast if refinement cannot preserve the calibrated load.
             self.active_ids = self.active_rooms = ()
             return replace(
-                self.ev.prepare(snapshot, demand, now, timezone), thermal_revision=self.revision
+                self.ev.prepare(snapshot, demand, now, timezone, current_plan=current_plan),
+                thermal_revision=self.revision,
             )
         return self._attach_thermal_work(prepared, problem, assembled)
 

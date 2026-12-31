@@ -9,7 +9,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT
 from open_energy_planner.demand.calculation.model import digest
 
 REPORT_MAX_AGE_SECONDS = 120
-POWER_REPORT_MAX_AGE_SECONDS = 300
+EV_STARTUP_GRACE_SECONDS = 60
 CLOCK_SKEW_SECONDS = 5
 _TIMESTAMP_KINDS = ("device_sample", "ha_report", "ha_state")
 _RECOGNITION_SOURCES = {
@@ -62,7 +62,7 @@ def _validate_report_membership(body, state):
         (
             "points",
             {"id", "session_id", "connected", "power_w"},
-            {"energy_kwh", "energy_observed_at", "power_reported_at"},
+            {"energy_kwh", "energy_observed_at", "power_reported_at", "startup"},
         ),
     ):
         rows = body[kind]
@@ -156,6 +156,7 @@ def _validate_point_readings(rows, at):
         ):
             raise ValueError("Invalid EV power report time")
         _validate_meter_sample(row, at)
+        _validate_startup(row, at)
 
 
 def _validate_meter_sample(row, at):
@@ -168,3 +169,17 @@ def _validate_meter_sample(row, at):
         return
     if energy is None or instant(observed_at) > at + timedelta(seconds=CLOCK_SKEW_SECONDS):
         raise ValueError("Invalid EV meter provenance")
+
+
+def _validate_startup(row, at):
+    """Admit only time-bounded startup evidence for a connected physical session."""
+    startup = row.get("startup")
+    if startup is None:
+        return
+    if not isinstance(startup, dict) or set(startup) != {"vehicle_id", "started_at"}:
+        raise ValueError("Invalid EV startup evidence")
+    identity(startup["vehicle_id"])
+    if row["connected"] is not True or not (
+        0 <= (at - instant(startup["started_at"])).total_seconds() < EV_STARTUP_GRACE_SECONDS
+    ):
+        raise ValueError("EV startup evidence is outside the grace period")

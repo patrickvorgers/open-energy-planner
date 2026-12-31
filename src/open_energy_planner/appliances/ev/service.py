@@ -23,11 +23,12 @@ from open_energy_planner.appliances.ev.notifications import (
     EV_FORECAST_UNAVAILABLE,
     EV_METER_MISSING,
     EXECUTION_DEVIATION_ADVICE,
+    NO_CHARGING_ADVICE,
     forecast_boundary_issue,
 )
 from open_energy_planner.appliances.ev.observations import (
     CLOCK_SKEW_SECONDS,
-    POWER_REPORT_MAX_AGE_SECONDS,
+    EV_STARTUP_GRACE_SECONDS,
     REPORT_MAX_AGE_SECONDS,
     observation_configuration_version,
     validate_observation_report,
@@ -80,6 +81,7 @@ class _DispatchTiming:
 
     now: datetime
     earliest_dispatch: datetime
+    current_plan: dict | None = None
 
     def available_from(self, control, actual, limits):
         """Apply the new-start lead unless current metering proves the session is charging."""
@@ -94,16 +96,103 @@ class _DispatchTiming:
         return self.earliest_dispatch
 
     def _variable_charging(self, actual, limits):
-        """Check the meter report at planning time, independently of the next setpoint."""
+        """Accept unchanged metering from the current connection within the physical range."""
         reported = actual.get("power_reported_at")
         minimum, maximum = limits
         return bool(
             reported
-            and -CLOCK_SKEW_SECONDS
-            <= (self.now - instant(reported)).total_seconds()
-            < POWER_REPORT_MAX_AGE_SECONDS
+            and instant(reported) <= self.now + timedelta(seconds=CLOCK_SKEW_SECONDS)
             and max(minimum, MIN_VARIABLE_CONTINUATION_POWER_W) <= actual["power_w"] <= maximum
         )
+
+
+def _reported_startup(actual, vehicle_id, now):
+    """Keep the original request time only for the currently assigned physical session."""
+    startup = actual.get("startup")
+    if startup is None or startup["vehicle_id"] != vehicle_id:
+        return None
+    started = instant(startup["started_at"])
+    until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
+    return until if started <= now < until else None
+
+
+def _scheduled_startup(plan, point_id, session, now):
+    """Cover a valid planned start that precedes the reporting of its local request."""
+    if not plan or now >= instant(plan["valid_until"]):
+        return None
+    started = _contiguous_request_start(plan["steps"], point_id, session, now)
+    if not started:
+        return None
+    work = next(
+        (row for row in plan.get("ev_context", {}).get("work", []) if row["point_id"] == point_id),
+        {},
+    )
+    continuation = work.get("continuation_until")
+    if continuation and started < instant(continuation):
+        # The opening grant may carry an earlier start. A later ordinary run owns its own clock.
+        until = _archived_startup_until(plan, point_id, session)
+    else:
+        until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
+    return until if until and now < until else None
+
+
+def _archived_startup_until(plan, point_id, session):
+    """Reuse the original startup deadline carried in the prior immutable EV work."""
+    problem = plan.get("input_snapshot", {}).get("problem", {})
+    for row in problem.get("ev_work", ()):
+        if (row["point_id"], row["session_id"], row["vehicle_id"]) == (point_id, *session):
+            delay = row.get("startup_delay_s", 0)
+            return instant(row["ready_at"]) + timedelta(seconds=delay) if delay else None
+    return None
+
+
+def _contiguous_request_start(steps, point_id, session, now):
+    """Find the start of the active positive command, across adjacent command segments."""
+    started = None
+    for step in steps:
+        left, right = instant(step["start"]), instant(step["end"])
+        if left > now:
+            break
+        command = step["devices"].get(point_id, {})
+        command_session = command.get("session_id"), command.get("vehicle_id")
+        if command_session != session or (command.get("power_w") or 0) <= 0:
+            started = None
+            continue
+        started = started or left
+        if now < right:
+            return started
+    return None
+
+
+def _unconfirmed_startup_power(actual, command, now):
+    """Bound the explainable decrease in grid draw to the unsettled EV setpoint."""
+    power = command.get("power_w") or 0
+    if (
+        power <= 0
+        or actual.get("session_id") != command.get("session_id")
+        or not _reported_startup(actual, command.get("vehicle_id"), now)
+    ):
+        return 0
+    return max(0, power - (actual.get("power_w") or 0))
+
+
+def _new_deviation(previous, signature, power, captured_at):
+    """Restart deviation timing after changed evidence or a reporting gap."""
+    return (
+        previous is None
+        or previous["signature"] != signature
+        or abs(power - previous["power_w"]) >= EV_POWER_DEVIATION_W
+        or (captured_at - previous["last_seen"]).total_seconds() >= REPORT_MAX_AGE_SECONDS
+    )
+
+
+def _execution_advice(deviation):
+    """Explain a sustained charging mismatch using only the admitted evidence."""
+    if deviation is None:
+        return None
+    if deviation["signature"][1] > 0 and deviation["power_w"] == 0:
+        return NO_CHARGING_ADVICE
+    return EXECUTION_DEVIATION_ADVICE
 
 
 class EVService:
@@ -444,9 +533,11 @@ class EVService:
             for source in self.consumers.options
         )
 
-    def work(self, now, timezone, *, dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS):
+    def work(
+        self, now, timezone, *, dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS, current_plan=None
+    ):
         """Collect eligible sessions at the earliest dispatch and exclude ambiguous assignments."""
-        timing = _DispatchTiming(now, now + timedelta(seconds=dispatch_lead_seconds))
+        timing = _DispatchTiming(now, now + timedelta(seconds=dispatch_lead_seconds), current_plan)
         telemetry = {row["id"]: row for row in self.live(now)}
         readings = self.vehicle_readings(now)
         vehicles = {car["id"]: (car, readings.get(car["id"], {})) for car in self.state["vehicles"]}
@@ -489,7 +580,7 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
-        dispatch = timing.available_from(point["control"], actual, (minimum, maximum))
+        dispatch, startup = self._admitted_dispatch(point, actual, car, (minimum, maximum), timing)
         ready = min(
             max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
@@ -508,7 +599,29 @@ class EVService:
             point["control"],
             stages,
             phase,
+            startup_delay_s=max(0, ((startup or ready) - ready).total_seconds()),
         )
+
+    def _admitted_dispatch(self, point, actual, car, limits, timing):
+        """Keep an ordinary start window unless the session is running or still starting."""
+        if (
+            self._vehicle_status_for_dispatch(car) is True
+            and timing.available_from(point["control"], actual, limits) == timing.now
+        ):
+            return timing.now, None
+        session = actual["session_id"], car["id"]
+        startup = _reported_startup(actual, car["id"], timing.now) or _scheduled_startup(
+            timing.current_plan, point["id"], session, timing.now
+        )
+        return (timing.now, startup) if startup else (timing.earliest_dispatch, None)
+
+    def _vehicle_status_for_dispatch(self, car):
+        """Use the current configured status as a veto independently of its report age."""
+        if not car.get("charging_entity"):
+            return True
+        vehicles = self.report["vehicles"] if self.report else ()
+        reading = next((row for row in vehicles if row["id"] == car["id"]), {})
+        return (reading.get("charging") or {}).get("value")
 
     def unsubmitted_sessions(self, problem, replaced_snapshot_id=None):
         """Identify new connections with energy demand and a window in the prepared horizon."""
@@ -575,11 +688,21 @@ class EVService:
         return [point for point in points if point["energy_entity"] in allowed]
 
     def prepare(
-        self, snapshot, demand, now, timezone, *, excluded_entities=(), replacement_windows=()
+        self,
+        snapshot,
+        demand,
+        now,
+        timezone,
+        *,
+        excluded_entities=(),
+        replacement_windows=(),
+        current_plan=None,
     ):
         """Remove every configured charger forecast and add only explicit live SOC work."""
         dispatch_lead = EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s
-        works = self.work(now, timezone, dispatch_lead_seconds=dispatch_lead)
+        works = self.work(
+            now, timezone, dispatch_lead_seconds=dispatch_lead, current_plan=current_plan
+        )
         points = self._planning_points(snapshot)
         point_ids = {point["id"] for point in points}
         works = tuple(work for work in works if work.point_id in point_ids)
@@ -697,6 +820,16 @@ class EVService:
             for deviation in self.confirmed_power_deviations(now).values()
         )
 
+    def startup_grid_allowance(self, plan, now):
+        """Explain only the missing AC demand of currently starting, commanded sessions."""
+        active = self._current_execution_step(plan, now)
+        if active is None:
+            return 0
+        return sum(
+            _unconfirmed_startup_power(actual, active["devices"].get(actual["id"], {}), now)
+            for actual in self.live(now)
+        )
+
     @staticmethod
     def _current_execution_step(plan, now):
         """Find the commanded interval only while its plan is still valid."""
@@ -728,17 +861,19 @@ class EVService:
         power = actual.get("power_w")
         if power is None:
             return None
-        expected = commands.get(point_id, {}).get("power_w", 0)
+        command = commands.get(point_id, {})
+        expected = command.get("power_w", 0)
+        vehicle_id = command.get("vehicle_id")
+        if expected and _reported_startup(actual, vehicle_id, captured_at):
+            return None
+        stopped = expected > 0 and self._reported_charge_stop(actual, command)
+        if stopped:
+            power = 0
         if abs(power - expected) < EV_POWER_DEVIATION_W:
             return None
         signature = (actual.get("session_id"), expected)
         previous = self.power_deviations.get(point_id)
-        if (
-            previous is None
-            or previous["signature"] != signature
-            or abs(power - previous["power_w"]) >= EV_POWER_DEVIATION_W
-            or (captured_at - previous["last_seen"]).total_seconds() >= REPORT_MAX_AGE_SECONDS
-        ):
+        if _new_deviation(previous, signature, power, captured_at):
             previous = {
                 "signature": signature,
                 "power_w": power,
@@ -747,6 +882,16 @@ class EVService:
             }
         previous["last_seen"] = captured_at
         return previous
+
+    def _reported_charge_stop(self, actual, command):
+        """Recognize a reported stop even when the current watt source retains its value."""
+        if actual.get("session_id") != command.get("session_id") or not self.report:
+            return False
+        return any(
+            row["id"] == command.get("vehicle_id")
+            and (row.get("charging") or {}).get("value") is False
+            for row in self.report["vehicles"]
+        )
 
     def confirmed_power_deviations(self, now):
         """Require advancing accepted power captures, not elapsed wall time or SoC sample age."""
@@ -820,9 +965,7 @@ class EVService:
             "recognition": assigned,
             "energy_issue": checkpoint.get("energy_issue"),
             "status": status,
-            "execution_issue": (
-                EXECUTION_DEVIATION_ADVICE if point_id in plan.deviations else None
-            ),
+            "execution_issue": _execution_advice(plan.deviations.get(point_id)),
             "schedule": schedule,
         }
 

@@ -636,7 +636,7 @@ def service(ev_service):
         ("on_off", 10400, None, 155),
         ("variable", 7200, 0, 0),
         ("variable", 7200, 299, 0),
-        ("variable", 7200, 300, 155),
+        ("variable", 7200, 300, 0),
         ("variable", 7200, None, 155),
         ("variable", 0, 0, 155),
         ("variable", 1399, 0, 155),
@@ -664,6 +664,127 @@ def test_dispatch_lead_distinguishes_continuing_charge_from_a_new_start(
         NOW + timedelta(seconds=155) if lead_seconds == 0 else None
     )
     assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
+
+
+def test_startup_does_not_trigger_a_power_deviation_until_its_original_deadline(service):
+    """Two low readings inside startup do not leave a pending early calculation."""
+    body = observations(service)
+    body["points"][0].update(power_w=0, startup={"vehicle_id": CAR, "started_at": NOW.isoformat()})
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    plan = {
+        "valid_until": (NOW + timedelta(minutes=5)).isoformat(),
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}},
+            }
+        ],
+    }
+    assert not service.execution_deviated(plan, NOW)
+    for seconds, deviated in ((44, False), (60, False), (120, True)):
+        now = NOW + timedelta(seconds=seconds)
+        body["at"] = now.isoformat()
+        if seconds == 60:
+            body["points"][0].pop("startup")
+        service.receive(body, now)
+        assert service.execution_deviated(plan, now) is deviated
+        assert service.startup_grid_allowance(plan, now) == (11000 if seconds < 60 else 0)
+
+
+@pytest.mark.parametrize("control", ["on_off", "variable"])
+def test_scheduled_start_can_overlap_replanning_before_the_first_power_report(service, control):
+    """The already authorized start can continue with 59 seconds still unconfirmed."""
+    configuration = settings()
+    configuration["points"][0]["control"] = control
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = 0
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    (initial,) = service.work(NOW, "Europe/Amsterdam")
+    assert initial.ready_at == NOW + timedelta(seconds=155)
+    plan = {
+        "valid_until": (NOW + timedelta(minutes=5)).isoformat(),
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}},
+            }
+        ],
+    }
+    now = NOW + timedelta(seconds=1)
+    (replacement,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert replacement.ready_at == now
+    assert replacement.startup_delay_s == 59
+    plan["ev_context"] = {
+        "work": [
+            {"point_id": POINT, "continuation_until": (now + timedelta(seconds=155)).isoformat()}
+        ]
+    }
+    plan["input_snapshot"] = {
+        "problem": {
+            "ev_work": [
+                {
+                    "point_id": POINT,
+                    "session_id": SESSION,
+                    "vehicle_id": CAR,
+                    "ready_at": replacement.ready_at.isoformat(),
+                    "startup_delay_s": replacement.startup_delay_s,
+                }
+            ]
+        }
+    }
+    plan["steps"][0]["start"] = now.isoformat()
+    second = NOW + timedelta(seconds=44)
+    (continued,) = service.work(second, "Europe/Amsterdam", current_plan=plan)
+    assert continued.ready_at == second
+    assert continued.startup_delay_s == 16
+    now = NOW + timedelta(seconds=60)
+    (expired,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert expired.ready_at == now + timedelta(seconds=155)
+
+
+def test_later_positive_run_gets_its_own_startup_after_an_earlier_continuation(service):
+    """A later ordinary start keeps its grace even if earlier work was allowed to continue."""
+    startup = NOW + timedelta(minutes=15)
+    now = startup + timedelta(seconds=1)
+    body = observations(service)
+    body["at"] = now.isoformat()
+    body["points"][0]["power_w"] = 0
+    service.receive(body, now)
+    service.assign(POINT, CAR, SESSION, now)
+    active = {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}
+    plan_end = (startup + timedelta(minutes=5)).isoformat()
+    plan = {
+        "valid_until": plan_end,
+        "ev_context": {
+            "work": [
+                {
+                    "point_id": POINT,
+                    "continuation_until": (NOW + timedelta(seconds=155)).isoformat(),
+                }
+            ]
+        },
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: active},
+            },
+            {
+                "start": (NOW + timedelta(minutes=5)).isoformat(),
+                "end": startup.isoformat(),
+                "devices": {POINT: {**active, "power_w": 0}},
+            },
+            {"start": startup.isoformat(), "end": plan_end, "devices": {POINT: active}},
+        ],
+    }
+    (replacement,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert replacement.ready_at == now
+    assert replacement.startup_delay_s == 59
 
 
 @pytest.mark.parametrize(

@@ -30,9 +30,23 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
     ReplayInput,
     read_capture,
     replay,
+    restore_problem,
 )
 from open_energy_planner.storage.adapters.lifecycle import files
 from tests.app.planning.test_ev_fallback import snapshot
+
+
+@pytest.mark.parametrize("startup_delay_s", [0, 60])
+def test_restore_archived_ev_startup_delay(startup_delay_s):
+    """Replay sparse EV evidence and preserve a recorded startup delay."""
+    original = snapshot()
+    (charging,) = original.problem.ev_work
+    problem = replace(
+        original.problem, ev_work=(replace(charging, startup_delay_s=startup_delay_s),)
+    )
+    archived = replace(original, problem=problem).record()["problem"]
+    assert ("startup_delay_s" in archived["ev_work"][0]) is bool(startup_delay_s)
+    assert restore_problem(archived) == problem
 
 
 @pytest.mark.parametrize("after_replacement", [False, True])

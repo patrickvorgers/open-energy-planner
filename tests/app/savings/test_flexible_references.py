@@ -442,3 +442,15 @@ def test_nonshiftable_weather_sensitive_consumption_keeps_its_original_timeline(
         for step, flow in zip(problem.intervals, flows, strict=True)
     ] == pytest.approx([0.3, 0.7])
     assert plan == frozen
+
+
+def test_reference_does_not_discount_ac_cost_or_extend_charge_after_the_target():
+    """An identical 2.3 kW first-quarter request reserves 0.575 AC kWh and credits 14 minutes."""
+    plan = document(prices=(0.2, 0.2))
+    problem = plan["input_snapshot"]["problem"]
+    problem["thermal_work"] = []
+    problem["ev_work"][0].update(startup_delay_s=60)
+    physics, rows = reference_context(plan)
+    assert [row["ev"][0]["ac_kwh"] for row in rows] == pytest.approx([0.575, 0])
+    assert [row["ev"][0]["stored_kwh"] for row in rows] == pytest.approx([0.46 * 14 / 15, 0])
+    assert [step.load_kwh for step in physics.intervals] == pytest.approx([0.575, 0])

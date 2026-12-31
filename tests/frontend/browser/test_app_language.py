@@ -544,9 +544,13 @@ def test_dutch_notifications_translate_recovery_and_publication_paragraphs(app_p
     expect(popup).not_to_contain_text("The inputs are usable again")
 
 
-def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_dutch_ev_charge_statuses_and_history_are_translated(app_page, stopped):
     """Completed requests, execution advice, expired history and disconnected labels are Dutch."""
-    from open_energy_planner.appliances.ev.notifications import EXECUTION_DEVIATION_ADVICE
+    from open_energy_planner.appliances.ev.notifications import (
+        EXECUTION_DEVIATION_ADVICE,
+        NO_CHARGING_ADVICE,
+    )
 
     page, url = app_page
     headers, _before = configure_ev(page, url)
@@ -555,7 +559,7 @@ def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
     point.update(
         status="request_finished",
         session_request_status="completed",
-        execution_issue=EXECUTION_DEVIATION_ADVICE,
+        execution_issue=NO_CHARGING_ADVICE if stopped else EXECUTION_DEVIATION_ADVICE,
     )
     document["points"].append(
         {
@@ -600,11 +604,18 @@ def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
     expect(page.locator("#sessions")).not_to_contain_text(
         "Het start niet automatisch opnieuw op deze verbinding."
     )
-    expect(page.locator("#sessions")).to_contain_text(
-        "Gemeten laden wijkt af van het plan. Controleer de laadlimiet van het voertuig, "
-        "de status van het laadpunt en de laadautomatisering in Home Assistant. "
-        "OEP herplant, maar kan de fysieke oorzaak niet vaststellen."
+    advice = (
+        "Het plan vraagt om te laden, maar de laatste metingen tonen geen laadvermogen. "
+        "Controleer de laadlimiet van het voertuig, de status van het laadpunt "
+        "en de laadautomatisering in Home Assistant."
+        if stopped
+        else (
+            "Gemeten laden wijkt af van het plan. Controleer de laadlimiet van het voertuig, "
+            "de status van het laadpunt en de laadautomatisering in Home Assistant. "
+            "OEP herplant, maar kan de fysieke oorzaak niet vaststellen."
+        )
     )
+    expect(page.locator("#sessions")).to_contain_text(advice)
     expect(page.locator("#sessions")).to_contain_text("Losgekoppeld")
     expect(page.locator("#request-history")).to_contain_text("Verlopen")
     expect(page.locator("#sessions")).not_to_contain_text("Measured charging differs")

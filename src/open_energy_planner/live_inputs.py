@@ -626,4 +626,7 @@ class LiveInputs:
         published = getattr(self.planner, "published", None)
         if not published:
             return False
-        return trajectory_deviates(published, snapshot, self.report, now)
+        startup_allowance = self.ev.startup_grid_allowance(published[1], now) if self.ev else 0
+        return trajectory_deviates(
+            published, snapshot, self.report, now, startup_allowance=startup_allowance
+        )

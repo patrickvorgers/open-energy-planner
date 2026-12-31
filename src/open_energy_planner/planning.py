@@ -17,7 +17,8 @@ from open_energy_planner.appliances.ev.fallback import (
     EVFallbackAttempt,
     uncontrolled_snapshot,
 )
-from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
+from open_energy_planner.appliances.ev.model import delivered_power
+from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.optimization.calculation.consumption import (
     CONSUMPTION_PRIORITY_TOLERANCE_KWH,
@@ -134,8 +135,8 @@ def encode(value):
     raise TypeError(f"Unsupported snapshot value: {type(value).__name__}")
 
 
-def _omit_unassigned_phase_evidence(problem):
-    """Keep earlier plan evidence readable without inventing phase assignments or caps."""
+def _omit_default_device_evidence(problem):
+    """Omit default device evidence from the original planning document."""
     if problem["connection_phases"] is None:
         problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
@@ -143,6 +144,9 @@ def _omit_unassigned_phase_evidence(problem):
     for row in (*problem["inverters"], *problem["ev_work"]):
         if not row["phase"]:
             row.pop("phase")
+    for work in problem["ev_work"]:
+        if not work["startup_delay_s"]:
+            work.pop("startup_delay_s")
 
 
 class _SnapshotRecordMixin:
@@ -159,7 +163,7 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
-        _omit_unassigned_phase_evidence(record["problem"])
+        _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
                 work.pop("continuation_mode")
@@ -794,7 +798,7 @@ def _limited_commands_allowed(units, devices, energy):
 def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     """Check remaining authorized EV charge against current session capacity.
 
-    Prorate each interval's stored kWh to its overlap with the window from the
+    Prorate each interval's maximum possible delivered kWh to its overlap with the window from the
     current measurement to plan expiry. Reject missing sessions with
     `ev_session_unavailable` and insufficient room with `ev_capacity_unavailable`.
     Return None if all sessions can accept the remaining charge.
@@ -806,7 +810,13 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
         if fresh is None:
             return "ev_session_unavailable"
         charge = sum(
-            row["stored_kwh"]
+            (
+                delivered_power(row["power_w"], work.delivery_points)
+                * interval.duration_h
+                / WATTS_PER_KW
+                if work.startup_delay_s
+                else row["stored_kwh"]
+            )
             * max(
                 0,
                 (
