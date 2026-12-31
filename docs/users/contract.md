@@ -166,7 +166,7 @@ OEP identifies a missing slot in the test result. It never substitutes spot
 prices or extends the last rate. A gap within the advertised period prevents
 the response from being used for planning. Historic plans retain their original tariff
 evidence. Measured cash savings require historical effective prices, which
-this forward-looking script connection does not collect.
+this forward-looking script connection does not collect. Cash savings already calculated with market rates remain available after switching to a script.
 
 ### Example: fixed night and day tariffs
 

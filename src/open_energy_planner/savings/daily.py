@@ -288,7 +288,11 @@ def _finalize_report(report, upgrade, previous, now):
         else None
     )
     report["evidence_version"] = version(
-        {key: value for key, value in report.items() if key not in ("evaluated_at", "finalized_at")}
+        {
+            key: value
+            for key, value in report.items()
+            if key not in ("evaluated_at", "finalized_at", "evidence_version")
+        }
     )
 
 
@@ -339,10 +343,20 @@ class DailySavings:
         previous = self.store.day(before=start, latest=True)
         if previous and previous["end"] != start.isoformat():
             raise ValueError("Daily savings calendar continuity is unavailable")
-        report = self.calculate(DailyCalculation(day.isoformat(), timezone, contract, now, initial))
+        calculation = DailyCalculation(day.isoformat(), timezone, contract, now, initial)
+        report = self._report_for_day(calculation, start, _end)
         _finalize_report(report, upgrade, previous, now)
         self._publish_day(day, _end, report)
         return report
+
+    def _report_for_day(self, calculation, start, end):
+        """Keep already priced days while the active source cannot price historic measurements."""
+        if calculation.contract.price_basis is PriceBasis.EFFECTIVE:
+            retained = self.store.day(after=start, before=end, finalized=False)
+            if retained and (retained.get("cash") or {}).get("coverage_seconds"):
+                self.runtime.issue, self.runtime.attention = None, False
+                return retained
+        return self.calculate(calculation)
 
     def _daily_progress(self, timezone, today):
         """Prepare the chronological cursor and freeze the original local calendar."""

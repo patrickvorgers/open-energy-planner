@@ -216,6 +216,7 @@ class TariffScripts:
 
     def start_test(self, entity, currency, now, contract_version):
         """Request a four-quarter preview and bind its proof to the saved contract version."""
+        entity = script_entity(entity)
         if self.catalogue is None or entity not in self.catalogue:
             raise ValueError("The selected script is unavailable in Home Assistant")
         if self.test and self.test.pending(now):

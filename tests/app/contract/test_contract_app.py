@@ -13,14 +13,12 @@ from aiohttp import ClientSession, web
 from open_energy_planner.app import create_app
 from open_energy_planner.contracts import api as contract_api
 from open_energy_planner.contracts.storage import ContractStore
-from open_energy_planner.home_assistant.observations import PlanningBasis
-from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.counters import CounterStore
+from tests.app.contract.support.http import TOKEN, CachedFuture, running
+from tests.app.contract.support.pricing import price_series
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_prices import price_series
-from tests.app.installation.support.problems import installation_problem
 from tests.app.planning.test_live_app import Solver, configure, send, wait_ready
 from tests.database.support.archive import (
     corrupt_document,
@@ -36,8 +34,6 @@ from tests.ha_contract.test_observation_inputs import (
     configuration_document,
     report_body,
 )
-
-TOKEN = "local-test-only-0123456789abcdef"
 
 
 @pytest.mark.parametrize("cancel_count", [1, 2])
@@ -151,83 +147,6 @@ def test_cancelled_contract_write_installs_successful_revision_before_exiting(
             await runner.cleanup()
 
     asyncio.run(scenario())
-
-
-class CachedFuture:
-    """Provide declared energy forecasts. The production contract adapter must supply rates."""
-
-    def __init__(self, now):
-        """Initialize a two-quarter fixture with deliberately incorrect placeholder tariffs."""
-        self.problem = installation_problem(
-            (
-                Interval(now, 0.25, 999, 999, load_kwh=0.25),
-                Interval(now + timedelta(minutes=15), 0.25, 999, 999),
-            ),
-            battery=Battery(1, 0.5, charge_limit_w=0, discharge_limit_w=0),
-        )
-
-    def current(self, config, now, *, report=None):
-        """Expose immutable forecasts and limits without pretending they are production predictions."""
-        return PlanningBasis(
-            config.revision,
-            "test-energy-forecast",
-            "placeholder",
-            now + timedelta(minutes=30),
-            self.problem,
-        )
-
-
-@asynccontextmanager
-async def running(path, *, with_export=False):
-    """Run the real app with isolated cached sources and no external provider or physical device calls."""
-    now = datetime.now(UTC)
-    original = price_series()
-    shift = now - original.points[0].start
-    series = replace(
-        original,
-        received_at=now,
-        issued_at=now,
-        points=tuple(
-            replace(point, start=point.start + shift, end=point.end + shift)
-            for point in original.points
-        ),
-    )
-    store = make_store(path, PriceStore)
-    store.save((series,))
-
-    @asynccontextmanager
-    async def prices(_database_engine):
-        """Yield accepted typed prices without enabling network retrieval."""
-        yield PriceService("NL", None, None, store)
-
-    future = CachedFuture(now)
-    if with_export:
-        future.problem = installation_problem(
-            tuple(
-                replace(step, pv_kwh=pv)
-                for step, pv in zip(future.problem.intervals, (0.75, 1), strict=True)
-            ),
-            battery=future.problem.batteries[0].battery,
-        )
-    runner = web.AppRunner(
-        create_app(
-            path,
-            TOKEN,
-            source="home_assistant",
-            basis_source=future,
-            solver=Solver(),
-            price_factory=prices,
-        )
-    )
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
-    try:
-        async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-            yield session, url
-    finally:
-        await runner.cleanup()
 
 
 def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_path):

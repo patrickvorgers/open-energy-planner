@@ -38,14 +38,14 @@ from open_energy_planner.optimization.domain import Battery, Interval, Status
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.prices.model import PriceKind, PricePoint
 from open_energy_planner.storage.counters import CounterStore
-from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_prices import (
+from tests.app.contract.support.pricing import (
     NOW,
     Future,
     contract,
     input_source,
     price_series,
 )
+from tests.app.contract.support.settings import settings
 from tests.database.support.archive import corrupt_document, make_store, read_document
 from tests.ha_contract.test_observation_inputs import report_body
 

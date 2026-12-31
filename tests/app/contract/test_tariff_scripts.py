@@ -24,9 +24,10 @@ from open_energy_planner.prices.adapters.home_assistant_tariffs import (
 )
 from open_energy_planner.prices.api import CURRENT_PRICE_INPUTS, EFFECTIVE_PRICE_INPUTS, register
 from open_energy_planner.prices.model import PriceBasis, PriceKind, PricePoint, PriceSeries, combine
+from tests.app.contract.support.http import running
+from tests.app.contract.support.pricing import NOW, Future, contract
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import running
-from tests.app.contract.test_contract_prices import NOW, Future, configuration, contract
+from tests.ha_contract.support.observations import configuration
 
 
 def wire_slots(job):
@@ -398,6 +399,16 @@ def test_http_script_source_requires_a_current_paired_preview(
                 url + "/v1/ha/tariff-scripts", json=catalogue, headers=peer
             ) as response:
                 assert response.status == 200
+            for invalid_entity in ([], {}):
+                async with session.post(
+                    url + "/v1/contracts/script-test",
+                    json={
+                        "entity_id": invalid_entity,
+                        "currency": currency,
+                        "expected_version": current["version"],
+                    },
+                ) as response:
+                    assert response.status == 400
             async with session.post(
                 url + "/v1/contracts/script-test",
                 json={

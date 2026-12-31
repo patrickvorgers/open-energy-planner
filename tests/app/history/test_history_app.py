@@ -10,8 +10,8 @@ from aiohttp import ClientSession
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.storage.counters import CounterStore
+from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import running
 from tests.app.planning.test_live_app import wait_ready
 from tests.database.support.archive import (
     corrupt_document,
