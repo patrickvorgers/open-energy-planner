@@ -345,26 +345,23 @@ def parse_bonuses(values, *, installation_timezone=None, periods=(), contract_id
     """
     if not isinstance(values, list) or len(values) > MAX_CONTRACT_RULE_ITEMS:
         raise ValueError("Expected at most 64 bonus rules")
-    return tuple(
-        _parse_bonus_rule(raw, installation_timezone, periods, contract_id, rule_number)
-        for rule_number, raw in enumerate(values, start=1)
-    )
+    bonuses = []
+    for rule_number, raw in enumerate(values, start=1):
+        try:
+            data = _parse_bonus_fields(raw, installation_timezone, rule_number)
+            _bind_bonus_owner(data, periods, contract_id)
+            bonuses.append(BonusRule(**data))
+        except ContractFieldError:
+            raise
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            reason = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
+            issue = _BONUS_FIELD_ISSUES.get(reason, ContractFieldIssue.BONUS_SETTINGS)
+            raise ContractFieldError(issue, rule_number) from error
+    return tuple(bonuses)
 
 
-def _parse_bonus_rule(raw, timezone, periods, contract_id, rule_number):
-    """Add the position of a rejected bonus without exposing its submitted values."""
-    try:
-        return _parse_bonus_definition(raw, timezone, periods, contract_id, rule_number)
-    except ContractFieldError:
-        raise
-    except (ValueError, TypeError, KeyError, OverflowError) as error:
-        reason = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
-        issue = _BONUS_FIELD_ISSUES.get(reason, ContractFieldIssue.BONUS_SETTINGS)
-        raise ContractFieldError(issue, rule_number) from error
-
-
-def _parse_bonus_definition(raw, installation_timezone, periods, contract_id, rule_number):
-    """Decode one rule and bind its stable identity to the owning supplier tariff."""
+def _parse_bonus_fields(raw, installation_timezone, rule_number):
+    """Decode the submitted fields before the caller binds the owning tariff."""
     if not isinstance(raw, dict) or set(raw) - _BONUS_RULE_FIELDS:
         raise ValueError("Unsupported bonus fields")
     data = dict(raw)
@@ -376,7 +373,6 @@ def _parse_bonus_definition(raw, installation_timezone, periods, contract_id, ru
         ContractFieldIssue.BONUS_START,
         rule_number,
     )
-    _bind_bonus_owner(data, periods, contract_id)
     data["rate_formula"] = _rule_formula(
         data.get("rate_formula"), ContractFieldIssue.BONUS_FORMULA, rule_number
     )
@@ -386,7 +382,7 @@ def _parse_bonus_definition(raw, installation_timezone, periods, contract_id, ru
         data["monthly_schedule"] = _parse_monthly_bonus_schedule(data["monthly_schedule"])
     if data.get("daylight_location") is not None:
         data["daylight_location"] = ReferencePlace(**data["daylight_location"])
-    return BonusRule(**data)
+    return data
 
 
 def _bind_bonus_owner(data, periods, contract_id):
