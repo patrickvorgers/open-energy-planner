@@ -251,6 +251,24 @@ def rate_example(market, calculators):
     return sample
 
 
+def _tariff_period_document(period):
+    """Preserve the editable period boundaries and original formula text."""
+    return {
+        "effective_from": period.effective_from.isoformat(),
+        "effective_until": period.effective_until.isoformat()
+        if period.effective_until
+        else None,
+        "import_formula": period.import_formula.text,
+        "export_formula": period.export_formula.text,
+        **({"name": period.name} if period.name else {}),
+        **(
+            {"contract_start": period.contract_start.isoformat()}
+            if period.contract_start
+            else {}
+        ),
+    }
+
+
 def contract_document(contract: ContractSchedule | None) -> dict:
     """Expose original text, recorded/effective times, version and illustrative preview."""
     if contract is None:
@@ -262,23 +280,7 @@ def contract_document(contract: ContractSchedule | None) -> dict:
         "market_area": contract.market_area,
         "currency": contract.currency,
         "recorded_at": contract.recorded_at.isoformat(),
-        "periods": [
-            {
-                "effective_from": period.effective_from.isoformat(),
-                "effective_until": period.effective_until.isoformat()
-                if period.effective_until
-                else None,
-                "import_formula": period.import_formula.text,
-                "export_formula": period.export_formula.text,
-                **({"name": period.name} if period.name else {}),
-                **(
-                    {"contract_start": period.contract_start.isoformat()}
-                    if period.contract_start
-                    else {}
-                ),
-            }
-            for period in contract.periods
-        ],
+        "periods": [_tariff_period_document(period) for period in contract.periods],
         "preview": [
             [
                 rate_example(

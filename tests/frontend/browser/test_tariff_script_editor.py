@@ -9,10 +9,8 @@ from playwright.sync_api import expect
 from tests.frontend.browser.helpers import TOKEN, discover, edit_price_rule, sign_in
 
 
-@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
-def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
-    """Use a simulated peer response while exercising the real contract UI."""
-    page, url = app_page
+def tariff_peer(page, url):
+    """Install the fixture responses around the real contract UI."""
     discover(page, url)
     headers = {"Authorization": "Bearer " + TOKEN}
     current = page.request.get(url + "/v1/contracts", headers=headers).json()
@@ -105,6 +103,14 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     page.route("**/v1/contracts/preview", preview_contract)
     page.route("**/v1/contracts/script-test", start)
     page.route("**/v1/contracts/script-test/fixture", review)
+    return state
+
+
+@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
+def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
+    """Use a simulated peer response while exercising the real contract UI."""
+    page, url = app_page
+    state = tariff_peer(page, url)
     page.clock.install()
     page.goto(url + "/contract")
     sign_in(page)

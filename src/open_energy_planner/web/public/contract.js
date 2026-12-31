@@ -1212,6 +1212,27 @@ function scriptSlotLabel(row, firstDay) {
     return when(row.start, startFormat) + "\u2013" + when(row.end, endFormat);
 }
 
+/** Render the accepted rates and retire the test when its server proof expires. */
+function showTestedScript(entityId, result) {
+    const status = find("script-rate-status");
+    const expires = Date.parse(result.valid_until);
+    if (!(Date.now() < expires)) throw new Error(message("Test the selected script to preview its import and export rates."));
+    testedTariffScript = {entity: entityId, expires};
+    scriptProofTimer = setTimeout(() => {
+        clearScriptTest();
+        saveState.update();
+    }, expires - Date.now());
+    status.textContent = result.available_until
+        ? message("Rates available until {0}.", when(result.available_until))
+        : message("All requested rates received.");
+    const firstDay = dateLabel(result.prices[0].start);
+    find("script-rate-table").replaceChildren(table(
+        message("{0} ({1}/kWh)", firstDay, haCurrency),
+        ["Time slot", "Import", "Export"],
+        result.prices.map(row => [scriptSlotLabel(row, firstDay), money(row.import), money(row.export)]),
+    ));
+}
+
 /** Follow a single peer test. A later selection never receives this test's prices. */
 async function testTariffScript() {
     const entityId = selectedTariffScript();
@@ -1234,22 +1255,7 @@ async function testTariffScript() {
         } while (result.pending);
         if (result.error) throw new Error(result.error);
         if (scriptTest !== controller) return;
-        const expires = Date.parse(result.valid_until);
-        if (!(Date.now() < expires)) throw new Error(message("Test the selected script to preview its import and export rates."));
-        testedTariffScript = {entity: entityId, expires};
-        scriptProofTimer = setTimeout(() => {
-            clearScriptTest();
-            saveState.update();
-        }, expires - Date.now());
-        status.textContent = result.available_until
-            ? message("Rates available until {0}.", when(result.available_until))
-            : message("All requested rates received.");
-        const firstDay = dateLabel(result.prices[0].start);
-        find("script-rate-table").replaceChildren(table(
-            message("{0} ({1}/kWh)", firstDay, haCurrency),
-            ["Time slot", "Import", "Export"],
-            result.prices.map(row => [scriptSlotLabel(row, firstDay), money(row.import), money(row.export)]),
-        ));
+        showTestedScript(entityId, result);
     } catch (error) {
         if (scriptTest !== controller) return;
         status.dataset.state = "error";
