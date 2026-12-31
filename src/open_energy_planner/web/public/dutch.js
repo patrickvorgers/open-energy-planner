@@ -2918,6 +2918,7 @@ export const dutch = {
     "Yes": "Ja",
     "No": "Nee",
     "Currency": "Valuta",
+    "The plan requests charging, but the latest observations show no charging. Check the vehicle charge limit, charge-point status and Home Assistant charging automation.": "Het plan vraagt om te laden, maar de laatste metingen tonen geen laadvermogen. Controleer de laadlimiet van het voertuig, de status van het laadpunt en de laadautomatisering in Home Assistant.",
     "Measured charging differs from the plan. Check the vehicle charge limit, charge-point status and Home Assistant charging automation. OEP replans but cannot determine the physical cause.": "Gemeten laden wijkt af van het plan. Controleer de laadlimiet van het voertuig, de status van het laadpunt en de laadautomatisering in Home Assistant. OEP herplant, maar kan de fysieke oorzaak niet vaststellen.",
     "Historical residual household plus acknowledged appliance cycles": "Historisch restverbruik van het huishouden plus erkende apparaatcycli",
     "Individual consumers and remaining household (decision-validated composition)": "Afzonderlijke verbruikers en het resterende huishouden (samenstelling gevalideerd met beslissingen)",
