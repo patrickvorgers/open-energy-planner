@@ -1375,13 +1375,16 @@ class PlanCoordinator:
         """Follow the currently configured authenticated connection through reconnects."""
         return await self.client.watch_plan_status(cursor)
 
-    async def _report_lifecycle(self, state):
+    async def _report_lifecycle(self, state, *, core_started=False):
         """Send an advisory hint with a short bound during Core startup or shutdown."""
         if self.closed or self.client.instance_mismatch:
             return
+        payload = {"state": state}
+        if core_started:
+            payload["core_started"] = True
         try:
             async with asyncio.timeout(2):
-                await self.client.request("POST", "/v1/ha/lifecycle", {"state": state})
+                await self.client.request("POST", "/v1/ha/lifecycle", payload)
         except (ClientError, TimeoutError, ValueError):
             _LOGGER.debug("Home Assistant lifecycle hint did not reach OEP: %s", state)
 
@@ -1393,7 +1396,9 @@ class PlanCoordinator:
             self.startup_cancel = None
             self.measurement_grace_until = monotonic() + STARTUP_MEASUREMENT_GRACE_SECONDS
             self.catalogue_sent = None
-            await asyncio.gather(self._report_lifecycle("started"), self.sync_services())
+            await asyncio.gather(
+                self._report_lifecycle("started", core_started=True), self.sync_services()
+            )
 
         async def stopping(_event):
             """Report the Core exit reason before its shared HTTP session closes."""

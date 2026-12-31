@@ -186,6 +186,7 @@ class MeasurementOutages:
         configured=None,
         blocking=(),
         suppress_active=False,
+        defer_confirmation=False,
         catalogue_sources=None,
     ):
         """Stage confirmed transitions without waiting on persistence."""
@@ -196,10 +197,16 @@ class MeasurementOutages:
         active = _configured_episodes(previous["active"], configured, blocking, catalogue_sources)
         recovered = [row for row in previous["recovered"] if not row["seen"]]
         for group, sensors in groups.items():
-            failed = sorted(entity for entity, broken in sensors.items() if broken)
+            failed = {entity for entity, broken in sensors.items() if broken}
             current = active.get(group)
             if failed:
-                episode = self._confirm(group, current, failed, captured_at, group in blocking)
+                new_failures = failed.difference(current["entities"] if current else ())
+                confirmed = self._confirmed_failures(
+                    group, new_failures, captured_at, defer_confirmation
+                )
+                episode = _confirmed_episode(
+                    group, current, confirmed, captured_at, group in blocking
+                )
                 if episode is not None:
                     active[group] = _track_catalogue(episode, group, catalogue_sources)
             else:
@@ -225,41 +232,16 @@ class MeasurementOutages:
                 if cancellation is not None:
                     raise cancellation
 
-    def _confirm(self, group, current, failed, captured_at, blocking):
-        """Extend the group episode only with independently confirmed sensors."""
-        existing = set(current["entities"]) if current is not None else set()
-        confirmed = self._confirmed_failures(group, failed, existing, captured_at)
-        if current is not None:
-            return {
-                **current,
-                "key": f"measurement-outage:{group}:{current['since']}:{captured_at.isoformat()}"
-                if confirmed
-                else current["key"],
-                "entities": sorted(existing | confirmed.keys()),
-                "seen": current["seen"] and not confirmed,
-                "blocking": blocking,
-            }
-        if not confirmed:
-            return None
-        first = min(confirmed.values())
-        return {
-            "key": f"measurement-outage:{group}:{first.isoformat()}",
-            "since": first.isoformat(),
-            "entities": sorted(confirmed),
-            "seen": False,
-            "blocking": blocking,
-        }
-
-    def _confirmed_failures(self, group, failed, existing, captured_at):
+    def _confirmed_failures(self, group, new_failures, captured_at, defer_confirmation):
         """Keep a confirmation window per failing sensor across adjacent captures."""
         previous = self.pending.get(group, {})
         pending = {}
         confirmed = {}
-        for entity in set(failed) - existing:
+        for entity in new_failures:
             first, last = previous.get(entity, (captured_at, captured_at))
             if not timedelta() <= captured_at - last <= MAX_CONFIRMATION_GAP:
                 first = captured_at
-            if captured_at - first >= OUTAGE_DELAY:
+            if not defer_confirmation and captured_at - first >= OUTAGE_DELAY:
                 confirmed[entity] = first
             else:
                 pending[entity] = first, captured_at
@@ -289,6 +271,30 @@ class MeasurementOutages:
         if updated != state or self.unsaved is not None:
             self.unsaved = updated
             await self.flush()
+
+
+def _confirmed_episode(group, current, confirmed, captured_at, blocking):
+    """Extend the group episode only with independently confirmed sensors."""
+    if current is not None:
+        return {
+            **current,
+            "key": f"measurement-outage:{group}:{current['since']}:{captured_at.isoformat()}"
+            if confirmed
+            else current["key"],
+            "entities": sorted(set(current["entities"]) | confirmed.keys()),
+            "seen": current["seen"] and not confirmed,
+            "blocking": blocking,
+        }
+    if not confirmed:
+        return None
+    first = min(confirmed.values())
+    return {
+        "key": f"measurement-outage:{group}:{first.isoformat()}",
+        "since": first.isoformat(),
+        "entities": sorted(confirmed),
+        "seen": False,
+        "blocking": blocking,
+    }
 
 
 def _track_catalogue(row, group, catalogue_sources):
