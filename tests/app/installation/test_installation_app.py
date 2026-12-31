@@ -339,10 +339,8 @@ def _expired_snapshot(planning, previous_expiry):
     return previous_expiry
 
 
-def _expired_demand_ready(state, expired_snapshot):
-    """Check that the still-requested expired snapshot now has a complete demand horizon."""
-    if not expired_snapshot or state["planning"]["requested_snapshot_id"] != expired_snapshot:
-        return False
+def _demand_horizon_complete(state):
+    """Check that cached demand coverage has caught up to the current quarter."""
     forecast = state["demand"]["forecast"]
     return bool(forecast and len(forecast["steps"]) >= MINIMUM_HORIZON_STEPS)
 
@@ -355,8 +353,10 @@ async def _retry_expired_plan(session, url, capture_configuration):
         assert response.ok, await response.text()
 
 
-async def _wait_for_live_plan_snapshot(session, url, configuration, *, previous_plan_id=None):
-    """Return the live plan snapshot, retrying an expired solve after demand recovers."""
+async def _wait_for_live_plan_snapshot(
+    session, url, configuration, *, previous_plan_id=None, minimum_steps=0
+):
+    """Wait for the requested horizon, retrying after demand coverage recovers."""
     expired_snapshot = None
     capture_configuration = configuration
     for _ in range(500):
@@ -364,18 +364,23 @@ async def _wait_for_live_plan_snapshot(session, url, configuration, *, previous_
             assert response.ok, await response.text()
             state = await response.json()
         plan = state["plan"]
-        if plan and plan["plan_id"] != previous_plan_id:
+        new_plan = plan and plan["plan_id"] != previous_plan_id
+        if new_plan and (not minimum_steps or len(plan["steps"]) >= minimum_steps):
             return state
         planning = state["planning"]
         expired_snapshot = _expired_snapshot(planning, expired_snapshot)
-        if _expired_demand_ready(state, expired_snapshot):
+        still_expired = expired_snapshot and planning["requested_snapshot_id"] == expired_snapshot
+        if (new_plan or still_expired) and _demand_horizon_complete(state):
             await _retry_expired_plan(session, url, capture_configuration)
             capture_configuration = None
+            if new_plan:
+                previous_plan_id = plan["plan_id"]
         await asyncio.sleep(0.05)
     pytest.fail(f"Live plan was not published. Last planning state: {planning}")
 
 
-def test_replacement_plan_retries_expired_solve_with_fresh_observations():
+@pytest.mark.parametrize("short_publication", [False, True])
+def test_replacement_plan_waits_for_current_demand_coverage(short_publication):
     """Keep waiting past the old plan and incomplete horizon, then request one fresh solve."""
 
     async def scenario():
@@ -383,9 +388,11 @@ def test_replacement_plan_retries_expired_solve_with_fresh_observations():
         from aiohttp.test_utils import TestServer
 
         previous = {"plan_id": "original"}
-        replacement = {"plan_id": "replacement"}
+        short = {"plan_id": "short", "steps": [None] * 191}
+        replacement = {"plan_id": "replacement", "steps": [None] * 192}
         configuration = {"revision": "new-configuration", "bindings": []}
-        states = iter(((previous, 191), (previous, 192), (replacement, 192)))
+        intermediate = short if short_publication else previous
+        states = iter(((intermediate, 191), (intermediate, 192), (replacement, 192)))
         events = []
 
         async def snapshot(_):
@@ -395,7 +402,7 @@ def test_replacement_plan_retries_expired_solve_with_fresh_observations():
                 {
                     "plan": plan,
                     "planning": {
-                        "reason": "input_expired_during_solve",
+                        "reason": None if short_publication else "input_expired_during_solve",
                         "requested_snapshot_id": "expired",
                     },
                     "demand": {"forecast": {"steps": [None] * steps}},
@@ -420,6 +427,7 @@ def test_replacement_plan_retries_expired_solve_with_fresh_observations():
                 str(server.make_url("/")).rstrip("/"),
                 configuration,
                 previous_plan_id=previous["plan_id"],
+                minimum_steps=MINIMUM_HORIZON_STEPS if short_publication else 0,
             )
         assert state["plan"] == replacement
         assert events == [191, 192, configuration["revision"], "replan", 192]
@@ -844,7 +852,9 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 previous_revision, config, metadata = await bind_observations(
                     session, url, installation_setup
                 )
-                state = await _wait_for_live_plan_snapshot(session, url, config)
+                state = await _wait_for_live_plan_snapshot(
+                    session, url, config, minimum_steps=MINIMUM_HORIZON_STEPS
+                )
                 plan = state["plan"]
                 WirePlan.parse(execution_document(plan), config["revision"])
                 assert plan["device_commands"] is True
