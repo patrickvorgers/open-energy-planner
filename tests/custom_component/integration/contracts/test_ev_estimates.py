@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.open_energy_planner import ev
+from custom_components.open_energy_planner.measurements import Measurement
 from tests.app.ev.support.devices import settings
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
@@ -93,24 +94,37 @@ def test_vehicle_status_rejects_bad_original_or_report_timestamps(position_updat
     assert ev.vehicle_status(hass, "device_tracker.synthetic_car", NOW, location=True) is None
 
 
-def test_capture_preserves_meter_observation_time(monkeypatch):
-    """A current HA packet retains a one-minute-old meter observation instead of retiming it."""
+@pytest.mark.parametrize("seconds_since_power_report", [30, 60, None])
+def test_capture_preserves_meter_observation_time(monkeypatch, seconds_since_power_report):
+    """Retain the original meter clocks and reject power that cannot belong to this session."""
     observed = NOW - timedelta(minutes=1)
-    monkeypatch.setattr(
-        ev, "energy_reading", lambda *_args: SimpleNamespace(value=100, observed_at=observed)
+    last_connected = NOW - timedelta(seconds=45)
+    reported = (
+        NOW - timedelta(seconds=seconds_since_power_report)
+        if seconds_since_power_report is not None
+        else None
     )
-    monkeypatch.setattr(ev, "power_reading", lambda *_args: SimpleNamespace(value=0))
+    energy = Measurement("ev.energy.point", "sensor.synthetic_energy", 100, "kWh", observed)
+    power = Measurement("ev.power.point", "sensor.synthetic_power", 7200, "W", observed, reported)
+    monkeypatch.setattr(ev, "energy_reading", lambda *_args: energy)
+    monkeypatch.setattr(ev, "power_reading", lambda *_args: power)
+    connection = SimpleNamespace(state="on", last_changed=last_connected)
     coordinator = SimpleNamespace(
-        hass=SimpleNamespace(
-            states=SimpleNamespace(get=lambda _entity: SimpleNamespace(state="on"))
-        ),
+        hass=SimpleNamespace(states=SimpleNamespace(get=lambda _entity: connection)),
         ev_sessions={},
     )
     point = {"id": "point", "connected_entity": "binary_sensor.synthetic_plug"}
     captured = ev.capture(coordinator, {"configuration_version": "version", "points": [point]}, NOW)
-    assert captured["points"][0]["energy_kwh"] == 100
-    assert captured["points"][0]["energy_observed_at"] == observed.isoformat()
+    (reading,) = captured["points"]
+    assert reading["energy_kwh"] == 100
+    assert reading["energy_observed_at"] == observed.isoformat()
     assert captured["at"] == NOW.isoformat()
+    if seconds_since_power_report == 30:
+        assert reading["power_w"] == 7200
+        assert reading["power_reported_at"] == reported.isoformat()
+    else:
+        assert reading["power_w"] is None
+        assert "power_reported_at" not in reading
 
 
 @pytest.mark.parametrize(
