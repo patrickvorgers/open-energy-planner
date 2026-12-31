@@ -344,6 +344,7 @@ class ContractAPI:
             return web.json_response(
                 {
                     "prices": [row.document() for row in job.rates],
+                    "valid_until": job.proof_valid_until.isoformat(),
                     "available_until": job.rates[-1].end.isoformat()
                     if len(job.rates) < len(job.slots)
                     else None,

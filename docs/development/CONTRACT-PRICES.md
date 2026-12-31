@@ -8,6 +8,7 @@ The contract boundary implements base import/export formulas and separate aggreg
 flowchart LR
     subgraph App["EMS app"]
         P["PriceService: typed wholesale cache"] --> T["TariffCalculator"]
+        E["Accepted effective script rates"] -->|"Final import and export rates"| B
         C["ContractSchedule: dated formulas"] --> T
         C --> R["BonusCompiler: dated gates and exact caps"]
         CS["Confirmed counter archive"] --> R
@@ -22,6 +23,7 @@ flowchart LR
     subgraph HA["Home Assistant"]
         I["Thin custom integration: observations and virtual commands"]
         A["User automation: physical control"]
+        H["Tariff script via integration bridge"] --> E
         I --> A
     end
     I --> S

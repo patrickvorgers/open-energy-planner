@@ -140,10 +140,11 @@ def parse_contract(
     )
     # This mandatory preview catches undefined arithmetic at positive/zero/negative prices.
     # Every actual input is checked again. Samples cannot prove all prices valid.
-    if validate_examples:
-        _validate_rate_examples(result)
-    else:
-        result.preview()
+    if result.tariff_script is None:
+        if validate_examples:
+            _validate_rate_examples(result)
+        else:
+            result.preview()
     return result
 
 
@@ -289,13 +290,14 @@ def contract_document(contract: ContractSchedule | None) -> dict:
                 )
                 for market in RATE_EXAMPLE_PRICES_EUR_PER_KWH
             ]
-            for period in contract.periods
+            for period in (contract.periods if contract.tariff_script is None else ())
         ],
     }
     if contract.tariff_script is not None:
         document["tariff_script"] = contract.tariff_script
     if contract.bonuses:
         document["bonuses"] = [bonus_document(rule) for rule in contract.bonuses]
+    if contract.bonuses and contract.tariff_script is None:
         document["bonus_preview"] = [
             {
                 "rule_id": rule.rule_id,

@@ -7,6 +7,7 @@ from re import fullmatch
 
 from aiohttp import ClientError
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry
 
 _LOGGER = logging.getLogger(__name__)
 QUARTER_SECONDS = 15 * 60
@@ -117,8 +118,14 @@ class TariffScriptBridge:
         """Resolve only a reachable, named Home Assistant script action."""
         if not isinstance(entity, str) or not fullmatch(r"script\.[a-z0-9_]{1,120}", entity):
             return None
-        action = entity.removeprefix("script.")
-        if action in {"turn_on", "turn_off", "toggle", "reload"}:
+        entry = entity_registry.async_get(self.hass).async_get(entity)
+        action = entry.unique_id if entry is not None else entity.removeprefix("script.")
+        if not fullmatch(r"[a-z0-9_]{1,120}", action) or action in {
+            "turn_on",
+            "turn_off",
+            "toggle",
+            "reload",
+        }:
             return None
         if self.hass.states.get(entity) is None or not self.hass.services.has_service(
             "script", action

@@ -17,6 +17,7 @@ from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.prices.adapters.home_assistant_tariffs import (
+    REQUEST_TIMEOUT,
     TariffScripts,
     requested_slots,
     script_rates,
@@ -150,6 +151,54 @@ def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evid
     assert all(item.source_id == "home_assistant_script" for item in basis.tariff_evidence)
 
 
+def test_failed_refresh_retains_accepted_rates_until_coverage_ends():
+    """Refresh short coverage immediately while keeping bounded retries after failure."""
+    start = NOW + timedelta(minutes=14)
+    end = NOW + timedelta(hours=2)
+    rules = replace(contract(), tariff_script="script.oep_rates")
+    scripts = TariffScripts()
+    scripts.currency = "EUR"
+    assert scripts.prices(rules, start, end) is None
+    (initial,) = scripts.request(start, rules.tariff_script)["jobs"]
+    rows = wire_slots(initial)[:1]
+    scripts.complete(
+        initial["request_id"],
+        {"available_until": rows[-1]["end"], "prices": reply(rows)["prices"]},
+        start,
+        rules.tariff_script,
+    )
+
+    boundary = NOW + timedelta(minutes=15)
+    assert scripts.prices(rules, boundary, end) is None
+    (refresh,) = scripts.request(boundary, rules.tariff_script)["jobs"]
+    scripts.complete(
+        refresh["request_id"], reply(wire_slots(refresh)), boundary, rules.tariff_script
+    )
+    accepted = scripts.accepted_prices(rules, boundary)
+    assert accepted is not None
+
+    retry = boundary + timedelta(minutes=5)
+    assert scripts.prices(rules, retry, end) == accepted
+    (failure,) = scripts.request(retry, rules.tariff_script)["jobs"]
+    scripts.complete(failure["request_id"], None, retry, rules.tariff_script)
+    assert scripts.prices(rules, retry, end) == accepted
+    assert scripts.request(retry, rules.tariff_script)["jobs"] == []
+    assert scripts.accepted_prices(rules, boundary + timedelta(minutes=15)) is None
+
+
+def test_script_contract_preserves_inactive_legacy_formula():
+    """Skip formula evaluation for a script while preserving normal market validation."""
+    draft = settings()
+    formula = "1 / (market - 0.2)"
+    draft["periods"][0]["import_formula"] = formula
+    parsed = parse_contract({**draft, "tariff_script": "script.oep_rates"}, NOW)
+    document = contract_document(parsed)
+    assert document["periods"][0]["import_formula"] == formula
+    assert document["preview"] == []
+    with pytest.raises(ValueError, match="Correct the import formula"):
+        parse_contract(draft, NOW)
+
+
 def test_late_test_response_does_not_authorize_saving():
     """Bind test evidence to the exact script, currency, revision and expiry."""
     scripts = TariffScripts()
@@ -157,13 +206,15 @@ def test_late_test_response_does_not_authorize_saving():
     scripts.catalogue = {"script.oep_rates": "OEP rates"}
     request_id = scripts.start_test("script.oep_rates", "EUR", NOW, "base")
     (job,) = scripts.request(NOW, None)["jobs"]
-    scripts.complete(request_id, reply(wire_slots(job)), NOW + timedelta(seconds=46), None)
-    assert not scripts.proved("script.oep_rates", "EUR", "base", NOW + timedelta(seconds=46))
-    renewed = NOW + timedelta(minutes=1)
+    deadline = NOW + REQUEST_TIMEOUT
+    scripts.complete(request_id, reply(wire_slots(job)), deadline, None)
+    assert not scripts.proved("script.oep_rates", "EUR", "base", deadline)
+    renewed = deadline + timedelta(seconds=1)
     request_id = scripts.start_test("script.oep_rates", "EUR", renewed, "base")
     (job,) = scripts.request(renewed, None)["jobs"]
-    scripts.complete(request_id, reply(wire_slots(job)), renewed, None)
-    assert scripts.proved("script.oep_rates", "EUR", "base", renewed)
+    completion = renewed + timedelta(seconds=54)
+    scripts.complete(request_id, reply(wire_slots(job)), completion, None)
+    assert scripts.proved("script.oep_rates", "EUR", "base", completion)
     assert not scripts.proved("script.oep_rates", "EUR", "next", renewed)
 
 

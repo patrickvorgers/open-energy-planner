@@ -1,5 +1,6 @@
 """Verify the tariff-source editor through desktop and mobile Chromium."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
             },
         )
         assert saved.ok, saved.text()
-    state = {"saved": None, "tested": None}
+    state = {"saved": None, "tested": None, "elapsed": timedelta()}
     examples = [
         {"entity_id": "script.night_tariff", "name": "Night and day tariffs"},
         {"entity_id": "script.incomplete_tariff", "name": "Incomplete tariff"},
@@ -74,6 +75,9 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
         route.fulfill(
             json={
                 "available_until": "2027-01-08T06:15:00+01:00",
+                "valid_until": (
+                    datetime.now(UTC) + state["elapsed"] + timedelta(minutes=15)
+                ).isoformat(),
                 "prices": [
                     {
                         "start": "2027-01-08T05:45:00+01:00",
@@ -101,6 +105,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     page.route("**/v1/contracts/preview", preview_contract)
     page.route("**/v1/contracts/script-test", start)
     page.route("**/v1/contracts/script-test/fixture", review)
+    page.clock.install()
     page.goto(url + "/contract")
     sign_in(page)
     source = page.locator("#tariff-source")
@@ -111,6 +116,13 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     edit_price_rule(page)
     rule_name = page.get_by_label("Rule name (optional)", exact=True).locator("..")
     assert rule_name.evaluate("name => name.nextElementSibling.id === 'tariff-source-settings'")
+    bonus = page.get_by_label("Include export bonus", exact=True)
+    bonus.check()
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill("")
+    source.select_option("script")
+    expect(source).to_have_value("market")
+    expect(page.locator("#contract-status")).to_contain_text("Enter the bonus export cap")
+    bonus.uncheck()
     source.select_option("script")
     script.select_option("script.incomplete_tariff")
     expect(save).to_be_disabled()
@@ -145,6 +157,11 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     expect(page.get_by_role("heading", name="Effective dates", exact=True)).to_be_hidden()
     expect(page.get_by_label("Include export bonus", exact=True)).to_be_hidden()
     expect(page.get_by_role("heading", name="Current bonus budget", exact=True)).to_be_hidden()
+    expect(save).to_be_enabled()
+    state["elapsed"] = timedelta(minutes=15, seconds=1)
+    page.clock.fast_forward(15 * 60 * 1000 + 1000)
+    expect(save).to_be_disabled()
+    test.click()
     expect(save).to_be_enabled()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     captures = Path("results/ci/tariff-source")

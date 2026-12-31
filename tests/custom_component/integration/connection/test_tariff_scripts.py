@@ -13,6 +13,7 @@ pytest.importorskip("homeassistant")
 from homeassistant import bootstrap, loader
 from homeassistant.config_entries import ConfigEntries
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
@@ -42,9 +43,15 @@ def test_documented_script_rates_cross_the_night_boundary(tmp_path):
                 {"start": "2027-01-08T04:45:00+00:00", "end": "2027-01-08T05:00:00+00:00"},
                 {"start": "2027-01-08T05:00:00+00:00", "end": "2027-01-08T05:15:00+00:00"},
             ]
+            registry = entity_registry.async_get(hass)
+            registry.async_update_entity(
+                "script.oep_tariff_test", new_entity_id="script.renamed_tariff"
+            )
+            await hass.async_block_till_done()
+            assert not hass.services.has_service("script", "renamed_tariff")
             bridge = TariffScriptBridge(hass)
             job = {
-                "entity_id": "script.oep_tariff_test",
+                "entity_id": "script.renamed_tariff",
                 "start": slots[0]["start"],
                 "end": slots[-1]["end"],
                 "currency": "EUR",

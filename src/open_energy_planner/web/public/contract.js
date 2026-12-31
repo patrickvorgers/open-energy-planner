@@ -22,6 +22,7 @@ let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
 let savedTariffScript = null, testedTariffScript = null, tariffScripts = [], scriptTest = null;
+let scriptProofTimer = null;
 let haCurrency = null, marketCurrency = "EUR", savedCurrency = null;
 const marketMode = () => find("tariff-source").value === "market";
 const draftCurrency = () => marketMode() ? marketCurrency : haCurrency;
@@ -29,7 +30,7 @@ const selectedTariffScript = () => find("tariff-source").value === "script" ? fi
 const scriptSelectionReady = () => selectedTariffScript() === null
     || Boolean(haCurrency && selectedTariffScript() && (
         selectedTariffScript() === savedTariffScript && savedCurrency === haCurrency
-        || selectedTariffScript() === testedTariffScript
+        || (selectedTariffScript() === testedTariffScript?.entity && Date.now() < testedTariffScript.expires)
     ));
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
@@ -1019,7 +1020,10 @@ find("contract-editor").onsubmit = async (event) => {
         if (revision === savedRevision) { previewed = -1; showSavedRules(result); editing = false; saveState.loaded(); selectPeriod(selectedPeriod); say("Contract saved. New planning and affected cost evaluations use this revision. Original plans are preserved."); }
         else say("Previous draft saved. Your newer edits remain unsaved. Preview them before saving.");
         await budgets();
-    } catch (error) { say(message("{0}. Your edits are retained.", error.message.replace(/\.$/, ""))); }
+    } catch (error) {
+        if (error.message === message("Test the selected Home Assistant script before saving")) clearScriptTest();
+        say(message("{0}. Your edits are retained.", error.message.replace(/\.$/, "")));
+    }
     finally { busy = false; saveState.end(); syncEditor(); if (revision !== savedRevision) previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS); }
 };
 
@@ -1192,6 +1196,7 @@ function syncTariffSource(locked = busy || saveState.busy) {
 function clearScriptTest() {
     scriptTest?.abort();
     scriptTest = null;
+    clearTimeout(scriptProofTimer);
     testedTariffScript = null;
     const status = find("script-rate-status");
     status.textContent = message("Test the selected script to preview its import and export rates.");
@@ -1214,7 +1219,7 @@ async function testTariffScript() {
     clearScriptTest();
     const controller = new AbortController();
     scriptTest = controller;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(55000)]);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(85000)]);
     const status = find("script-rate-status");
     status.textContent = message("Waiting for Home Assistant script rates.");
     syncTariffSource();
@@ -1229,7 +1234,13 @@ async function testTariffScript() {
         } while (result.pending);
         if (result.error) throw new Error(result.error);
         if (scriptTest !== controller) return;
-        testedTariffScript = entityId;
+        const expires = Date.parse(result.valid_until);
+        if (!(Date.now() < expires)) throw new Error(message("Test the selected script to preview its import and export rates."));
+        testedTariffScript = {entity: entityId, expires};
+        scriptProofTimer = setTimeout(() => {
+            clearScriptTest();
+            saveState.update();
+        }, expires - Date.now());
         status.textContent = result.available_until
             ? message("Rates available until {0}.", when(result.available_until))
             : message("All requested rates received.");
@@ -1253,6 +1264,14 @@ async function testTariffScript() {
 }
 
 for (const id of ["tariff-source", "tariff-script"]) find(id).addEventListener("change", () => {
+    if (id === "tariff-source" && !marketMode()) {
+        try { bonusDrafts(); }
+        catch (error) {
+            find("tariff-source").value = "market";
+            say(error.message);
+            return;
+        }
+    }
     clearScriptTest();
     syncTariffSource();
     changed();
@@ -1262,4 +1281,4 @@ find("test-tariff-script").onclick = testTariffScript;
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();
 find("show-bonus-examples").onclick = () => find("export-bonus-help").showModal();
 
-window.addEventListener("pagehide", () => { clearTimeout(budgetTimer); clearTimeout(previewTimer); });
+window.addEventListener("pagehide", () => { clearTimeout(budgetTimer); clearTimeout(previewTimer); clearTimeout(scriptProofTimer); });

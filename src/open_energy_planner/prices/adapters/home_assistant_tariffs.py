@@ -13,7 +13,8 @@ STEP = timedelta(minutes=FINE_INTERVAL_MINUTES)
 COVERAGE_BUFFER = timedelta(minutes=15)
 REFRESH_INTERVAL = timedelta(minutes=5)
 RATE_LIFETIME = timedelta(minutes=15)
-REQUEST_TIMEOUT = timedelta(seconds=45)
+# One HA poll may serially transfer discovery, a test and a runtime action.
+REQUEST_TIMEOUT = timedelta(seconds=75)
 MAX_PRICE = 1_000_000
 
 
@@ -136,16 +137,23 @@ class ScriptRequest:
         return not self.rates and self.error is None and now < self.created_at + REQUEST_TIMEOUT
 
     def needs_refresh(self, now, end):
-        """Refresh after the retry interval or when the original request is too short."""
-        return (not self.pending(now) and now >= self.created_at + REFRESH_INTERVAL) or bool(
-            self.rates and self.slots[-1][1] < end
-        )
+        """Refresh expired coverage immediately, with backoff after a failed attempt."""
+        if self.pending(now):
+            return False
+        if self.rates and (not self.available_at(now) or self.slots[-1][1] < end):
+            return True
+        return now >= self.created_at + REFRESH_INTERVAL
 
     def available_at(self, now):
         """Only reuse rates that still cover the current instant."""
         return (
             self.slots[0][0] <= now < self.rates[-1].end and now < self.created_at + RATE_LIFETIME
         )
+
+    @property
+    def proof_valid_until(self):
+        """Return the deadline for using this test to save a script selection."""
+        return self.created_at + RATE_LIFETIME
 
     def document(self):
         """Send absolute slot bounds and the selected script over the peer channel."""
@@ -194,7 +202,7 @@ class TariffScripts:
             and test.entity == entity
             and test.currency == currency
             and self.test_version == version
-            and now < test.created_at + RATE_LIFETIME
+            and now < test.proof_valid_until
         )
 
     def _refresh(self, entity, currency, now, end):
@@ -269,7 +277,7 @@ class TariffScripts:
         }
 
     def complete(self, request_id, response, now, entity):
-        """Accept only a live matching request and remove rejected runtime rates."""
+        """Replace accepted runtime rates only after a successful matching response."""
         job = next(
             (job for job in (self.test, self.runtime) if job and request_id == job.request_id),
             None,
@@ -286,8 +294,8 @@ class TariffScripts:
             job.error = str(error)
         except (ValueError, TypeError, OverflowError):
             job.error = "The script returned an invalid timestamp. Use ISO 8601 with a UTC offset."
-        if job is self.runtime:
-            self.accepted = job if job.rates else None
+        if job is self.runtime and job.rates:
+            self.accepted = job
 
 
 def catalogue_document(rows):
