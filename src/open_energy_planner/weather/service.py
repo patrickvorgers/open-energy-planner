@@ -106,25 +106,32 @@ class LiveWeather:
             self.clear()
             return LiveWeatherPublication((), {}, None, None, None)
         received_at = rows[-1].received_at
-        known_at = datetime.fromisoformat(service["initialized_at"]) if service else received_at
-        age_hours = MAX_LIVE_RUN_AGE_HOURS if service else WEATHER_RECEIPT_AGE_HOURS
+        known_at, age_hours = received_at, WEATHER_RECEIPT_AGE_HOURS
+        if service:
+            known_at = datetime.fromisoformat(service["initialized_at"])
+            age_hours = MAX_LIVE_RUN_AGE_HOURS
         until = known_at + timedelta(hours=age_hours)
         unchanged = self._same_evidence(rows, service)
         reference = self.reference
         if not unchanged:
-            evidence = json.loads(json.dumps([asdict(row) for row in rows], default=str))
-            reference = version(evidence)
-            cancellation = await complete_write(
-                self.store.archive_series, "weather", reference, evidence
-            )
-            if cancellation:
-                raise cancellation
+            reference = await self._archive(rows)
         if datetime.now(UTC) >= until:
             raise ValueError("Live weather expired before publication")
         if not unchanged:
             self.rows, self.service, self.reference = rows, service, reference
         self.known_at, self.valid_until = known_at, until
         return LiveWeatherPublication(self.rows, self.service, self.reference, until, received_at)
+
+    async def _archive(self, rows):
+        """Persist changed evidence before it can replace the active run."""
+        evidence = json.loads(json.dumps([asdict(row) for row in rows], default=str))
+        reference = version(evidence)
+        cancellation = await complete_write(
+            self.store.archive_series, "weather", reference, evidence
+        )
+        if cancellation:
+            raise cancellation
+        return reference
 
     def _same_evidence(self, rows, service):
         """Compare published values and provenance independently of receipt times."""

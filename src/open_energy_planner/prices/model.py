@@ -271,7 +271,17 @@ def price_deadline(source, as_of, *, allow_stale=False):
     return expiry
 
 
-def _composition_boundaries(sources, window, market, as_of, allow_stale):
+def _admitted_series(sources, market, as_of, *, allow_stale):
+    """Validate every source and retain only prices admitted at the cutoff."""
+    for source in sources:
+        if (source.market_area, source.currency) != market:
+            raise ValueError("Price area/currency mismatch")
+        expiry = price_deadline(source, as_of, allow_stale=allow_stale)
+        if expiry is None or expiry > as_of:
+            yield source
+
+
+def _composition_boundaries(sources, window):
     """Collect native overlap boundaries and UTC quarter boundaries separately from source ranking."""
     start, end = window
     starts = {}
@@ -282,11 +292,6 @@ def _composition_boundaries(sources, window, market, as_of, allow_stale):
         boundaries.add(quarter)
         quarter += quarter_duration
     for source_index, source in enumerate(sources):
-        if (source.market_area, source.currency) != market:
-            raise ValueError("Price area/currency mismatch")
-        expiry = price_deadline(source, as_of, allow_stale=allow_stale)
-        if expiry is not None and expiry <= as_of:
-            continue
         for point in source.overlapping_points(start, end):
             left, right = max(start, point.start), min(end, point.end)
             boundaries.update((left, right))
@@ -386,9 +391,8 @@ def combine(
         raise ValueError("Too many price sources")
     if len({source.basis for source in sources}) > 1:
         raise ValueError("Wholesale prices and effective tariffs cannot be mixed")
-    boundaries, starts = _composition_boundaries(
-        sources, (start, end), (market_area, currency), as_of, allow_stale
-    )
+    admitted = _admitted_series(sources, (market_area, currency), as_of, allow_stale=allow_stale)
+    boundaries, starts = _composition_boundaries(admitted, (start, end))
     entries = tuple(_price_slices(boundaries, starts, preferred, as_of))
     used = {entry.source_version for entry in entries}
     stale = tuple(

@@ -983,13 +983,7 @@ def test_installation_save_replans_once_from_current_measurements(
                 assert response.ok, await response.text()
             first = (await wait_ready(session, url))["plan"]
             if stale_prices:
-                async with session.get(url + "/v1/notifications") as response:
-                    notices = (await response.json())["notifications"]
-                (price_notice,) = [
-                    row for row in notices if row["code"] == "market_price_forecast_stale"
-                ]
-                assert "price-fixture" in price_notice["message"]
-                assert price_notice["blocks"] == []
+                await assert_stale_notice(session, url)
             revision = initial["installation"]["configuration"]["version"]
             async with session.put(
                 url + "/v1/installation",
@@ -1026,17 +1020,7 @@ def test_installation_save_replans_once_from_current_measurements(
                 assert response.status == 409
             if sensor_fault:
                 await assert_sensor_blocker(session, url, current)
-            future.available = False
-            async with session.post(
-                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
-            ) as response:
-                assert response.ok, await response.text()
-                assert (await response.json())["plan"] is None
-            future.available = True
-            async with session.post(
-                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
-            ) as response:
-                assert response.ok, await response.text()
+            await restore_forecast(future, session, url, current)
             updated = (await wait_ready(session, url))["plan"]
             assert updated["config_revision"] == current.revision
             assert updated["plan_id"] != first["plan_id"]
@@ -1046,6 +1030,28 @@ def test_installation_save_replans_once_from_current_measurements(
             ) as response:
                 assert response.ok, await response.text()
             assert len(list_plans(tmp_path)) == 2
+
+    async def restore_forecast(future, session, url, current):
+        """Exercise the normal submission path before and after the forecast recovers."""
+        future.available = False
+        async with session.post(
+            url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+        ) as response:
+            assert response.ok, await response.text()
+            assert (await response.json())["plan"] is None
+        future.available = True
+        async with session.post(
+            url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+        ) as response:
+            assert response.ok, await response.text()
+
+    async def assert_stale_notice(session, url):
+        """The accepted fallback is visible as a notice without blocking a new plan."""
+        async with session.get(url + "/v1/notifications") as response:
+            notices = (await response.json())["notifications"]
+        (notice,) = [row for row in notices if row["code"] == "market_price_forecast_stale"]
+        assert "price-fixture" in notice["message"]
+        assert notice["blocks"] == []
 
     async def assert_sensor_blocker(session, url, current):
         """A matching report with a missing reading names the source and still blocks planning."""

@@ -98,7 +98,7 @@ class ContractBasisSource:
         priced = replace(problem, intervals=tuple(intervals), export_bonuses=bonus_rules)
         priced, terminal_tariffs = _with_terminal_tariffs(priced, prices, contract, now)
         tariffs = (*used, *terminal_tariffs)
-        deadline, expiry_source = _price_validity(future, prices, effective, tariffs, now)
+        deadline, expiry_source = _price_validity(future, prices, tariffs, now)
         versions = (contract.version, book.version if bonus_rules else None)
         version = _price_version(versions, location, tariffs)
         return replace(
@@ -162,9 +162,9 @@ def _with_terminal_tariffs(priced, prices, contract, now):
     return replace(priced, terminal_valuations=derive(priced, tariffs)), tariffs
 
 
-def _price_validity(future, prices, effective, tariffs, now):
+def _price_validity(future, prices, tariffs, now):
     """Take the first deadline across forecasts and the actual tariff evidence."""
-    series = (prices,) if effective else prices.series
+    series = (prices,) if isinstance(prices, PriceSeries) else prices.series
     return min(
         ((future.valid_until, future.expiry_source), *_provider_expiries(series, tariffs, now)),
         key=lambda evidence: evidence[0],

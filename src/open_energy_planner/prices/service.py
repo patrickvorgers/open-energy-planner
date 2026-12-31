@@ -716,12 +716,10 @@ class PriceService:
     def _forecast_due(self, key, source, attempted_at):
         """Apply direct recovery only where the provider protects planning coverage."""
         source_id = getattr(source, "SOURCE_ID", None)
-        accepted = self._accepted_forecast(source_id)
-        period = FORECAST_REFRESH_PERIODS.get(source_id)
-        if period is None:
-            due = self._ordinary_forecast_due(key, attempted_at, accepted)
+        if source_id in FORECAST_REFRESH_PERIODS:
+            due = self._market_forecast_due(key, source_id, attempted_at)
         else:
-            due = self._market_forecast_due(key, source_id, attempted_at, accepted, period)
+            due = self._ordinary_forecast_due(key, attempted_at, self._accepted_forecast(source_id))
         if key not in self.issues:
             return min(due, self.next_forecast_comparison or due)
         return due
@@ -737,19 +735,27 @@ class PriceService:
             return attempted_at + cadence
         return _overlap_due(accepted, attempted_at, cadence)
 
-    def _market_forecast_due(self, key, source_id, attempted_at, accepted, period):
-        """Slow standby collection and retain bounded retries if replacement data is needed."""
+    def _market_forecast_due(self, key, source_id, attempted_at):
+        """Schedule standby collection and respect provider rate limits."""
         used, needed, gap = self.forecast_usage
         if self.issues.get(key) == "price_http_429":
             return attempted_at + timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
         if source_id not in used and not gap:
             cadence = timedelta(hours=2 if key in self.issues else FORECAST_COMPARISON_HOURS)
             return attempted_at + cadence
+        return self._active_forecast_due(
+            source_id, attempted_at, overlap=gap or source_id in needed
+        )
+
+    def _active_forecast_due(self, source_id, attempted_at, *, overlap):
+        """Keep retrying missing or expired forecasts and protect needed coverage."""
+        accepted = self._accepted_forecast(source_id)
         if accepted is None or (
             accepted.expires_at is not None and accepted.expires_at <= attempted_at
         ):
             return attempted_at + OVERLAP_RETRY
-        if source_id in needed or gap:
+        period = FORECAST_REFRESH_PERIODS[source_id]
+        if overlap:
             return _overlap_due(accepted, attempted_at, period)
         return attempted_at + period
 
