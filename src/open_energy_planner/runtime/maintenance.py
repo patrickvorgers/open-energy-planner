@@ -206,7 +206,7 @@ class MaintenanceHost:
             _log_migration_phase(phase)
         return cancellation
 
-    async def record_failure(self, message, **changes):
+    async def _record_migration_failure(self, message, **changes):
         """Keep recovery reachable when recording a failure itself encounters a storage error."""
         if self.bootstrap_error:
             return
@@ -546,7 +546,7 @@ class MaintenanceHost:
             type(error).__name__,
             failure_trace(error),
         )
-        await self.record_failure(
+        await self._record_migration_failure(
             "The app could not start. Check database availability and retry startup."
         )
         return True
@@ -563,7 +563,7 @@ class MaintenanceHost:
         except BootstrapDurabilityError:
             return
         except OSError:
-            await self.record_failure(
+            await self._record_migration_failure(
                 "Interrupted migration status could not be saved. Check free space and write permissions on the application data volume, then retry recovery."
             )
 
@@ -611,7 +611,7 @@ class MaintenanceHost:
                 raise cancellation
             self._admit_runtime()
         except SourceArchiveNeedsUpgrade:
-            await self.record_failure(
+            await self._record_migration_failure(
                 "Restore the previous database so OEP can upgrade it, then start a new migration.",
                 source_upgrade_required=True,
             )
@@ -626,7 +626,7 @@ class MaintenanceHost:
                 trace,
                 exc_info=False,
             )
-            await self.record_failure(
+            await self._record_migration_failure(
                 f"Migration stopped during {failed_phase}. "
                 + (
                     "The new database is selected. Check its connection and retry app startup."
@@ -683,7 +683,7 @@ class MaintenanceHost:
                 trace,
                 exc_info=False,
             )
-            await self.record_failure(
+            await self._record_migration_failure(
                 "The app could not start. Check the database connection and retry."
             )
 
