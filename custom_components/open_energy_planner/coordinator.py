@@ -46,6 +46,7 @@ from .service_projection import service_devices, service_grid_configuration
 from .settlement import SettlementBridge, SettlementCaptureError
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
+from .tariff_scripts import TariffScriptBridge
 
 CATALOGUE_RETRY_MINUTES = 5
 CATALOGUE_CONFIRM_SECONDS = 60
@@ -214,6 +215,7 @@ class PlanCoordinator:
         self.solar_history_bridge = HistoryBridge(hass)
         self.solar_forecast_bridge = SolarForecastBridge(hass)
         self.market_prices = MarketPriceBridge(hass)
+        self.tariff_scripts = TariffScriptBridge(hass)
 
     async def load(self):
         """Restore enable/resume intent without blindly restoring a previously accepted plan."""
@@ -1290,6 +1292,7 @@ class PlanCoordinator:
             return
         self.measurement_health_sources = tuple(data.get("measurement_health_sources") or ())
         self.market_prices.start(data.get("market_price_request"), self.client)
+        self.tariff_scripts.start(data.get("tariff_script_request"), self.client)
         if not await self._sync_service_projections(data, intent_at_request, ev_intent_at_request):
             return
         self._publish_service_diagnostics(data)
@@ -1457,6 +1460,7 @@ class PlanCoordinator:
         await asyncio.gather(*exchange_tasks, return_exceptions=True)
         self.catalogue_discovery.close()
         await self.market_prices.close()
+        await self.tariff_scripts.close()
         await self._cancel_optional_transfer(self.solar_feedback_task)
         pending_feedback_reads = tuple(self.solar_feedback_reads.values())
         for task in pending_feedback_reads:

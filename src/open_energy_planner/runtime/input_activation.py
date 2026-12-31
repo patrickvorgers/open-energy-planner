@@ -28,6 +28,7 @@ class ContractInputBinding:
     contracts: ContractStore
     bonus_counters: CounterStore
     owns_market_prices: bool
+    tariff_scripts: object | None = None
 
     def prepare(self, live, installation):
         """Build the contract basis and select it only for a configured app."""
@@ -36,6 +37,7 @@ class ContractInputBinding:
             self.get_prices,
             lambda: self.contracts.current,
             lambda: self.bonus_counters.current,
+            effective_prices=self.tariff_scripts.prices if self.tariff_scripts else None,
         )
         if live and self._contract_authority_available(installation):
             live.basis_source = basis

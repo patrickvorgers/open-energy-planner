@@ -1804,12 +1804,16 @@ def create_app(
 
     register_storage(app, repository.engine, installation_timezone)
 
+    from .prices.adapters.home_assistant_tariffs import TariffScripts
+
+    tariff_scripts = TariffScripts()
     contract_basis = ContractInputBinding(
         basis_source=basis_source,
         get_prices=current_prices,
         contracts=contracts,
         bonus_counters=bonus_counters,
         owns_market_prices=price_factory is not None,
+        tariff_scripts=tariff_scripts,
     ).prepare(live, installation)
     persist_then_install = _configuration_writer(live, contract_basis, price_refresh_requested)
 
@@ -1827,6 +1831,7 @@ def create_app(
         lambda request: snapshot(request),
         pending_contract_id,
         planning_status=planning_status,
+        tariff_scripts=tariff_scripts if source == "home_assistant" else None,
     )
 
     oldest_demand_history = partial(_oldest_demand_history, demand)

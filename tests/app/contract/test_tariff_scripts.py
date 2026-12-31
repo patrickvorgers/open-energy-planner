@@ -1,0 +1,249 @@
+"""Check effective script prices at the peer and planning boundaries."""
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from open_energy_planner.contracts.model import TariffCalculator
+from open_energy_planner.contracts.planning_basis import ContractBasisSource
+from open_energy_planner.contracts.wire import contract_document, parse_contract
+from open_energy_planner.home_assistant.observations import InputsUnavailable
+from open_energy_planner.installation.validation import validate
+from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.prices.adapters.home_assistant_tariffs import (
+    TariffScripts,
+    requested_slots,
+    script_rates,
+)
+from open_energy_planner.prices.model import PriceBasis, PriceKind, PricePoint, PriceSeries, combine
+from tests.app.contract.support.settings import settings
+from tests.app.contract.test_contract_app import running
+from tests.app.contract.test_contract_prices import NOW, Future, configuration, contract
+
+
+def reply(slots, values=None):
+    """Build a Home Assistant response with explicit boundaries and known signed rates."""
+    return {
+        "currency": "EUR",
+        "prices": [
+            {
+                **slot,
+                "import": values[index] if values else -0.02,
+                "export": -0.08,
+            }
+            for index, slot in enumerate(slots)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("start", "local_hours"),
+    [
+        (datetime(2027, 3, 28, 0, 45, tzinfo=UTC), (1, 3, 3, 3, 3, 4)),
+        (datetime(2027, 10, 31, 0, 45, tzinfo=UTC), (2, 2, 2, 2, 2, 3)),
+    ],
+)
+def test_requested_quarters_keep_elapsed_coverage_across_dst(start, local_hours):
+    """Do not generate missing spring periods or collapse repeated autumn clock times."""
+    slots = requested_slots(start, start + timedelta(minutes=90))
+    assert (
+        tuple(left.astimezone(ZoneInfo("Europe/Amsterdam")).hour for left, _ in slots)
+        == local_hours
+    )
+    assert len({left for left, _ in slots}) == 6
+
+
+def test_response_rejects_missing_interval_without_filling_it():
+    """Name the first missing quarter and accept negative prices in a complete response."""
+    slots = requested_slots(NOW, NOW + timedelta(minutes=45))
+    documents = [{"start": start.isoformat(), "end": end.isoformat()} for start, end in slots]
+    valid = reply(documents)
+    assert script_rates(valid, slots, "EUR")[0].export_rate == -0.08
+    valid["prices"].pop(1)
+    with pytest.raises(
+        ValueError, match=f"Missing script prices for {slots[1][0].isoformat()[:16]}"
+    ):
+        script_rates(valid, slots, "EUR")
+
+
+def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evidence():
+    """Feed effective rates into the actual planning basis without wholesale prices."""
+    rules = replace(contract(), tariff_script="script.oep_night_tariffs")
+    scripts = TariffScripts()
+    future = Future(
+        (Interval(NOW, 0.25, 99, 99), Interval(NOW + timedelta(minutes=15), 0.25, 99, 99))
+    )
+    source = ContractBasisSource(
+        future, lambda: None, lambda: rules, effective_prices=scripts.prices
+    )
+    with pytest.raises(InputsUnavailable, match="home_assistant_tariffs_unavailable"):
+        source.current(configuration(), NOW)
+    (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
+    scripts.complete(
+        job["request_id"], reply(job["slots"], [0.18, 0.27, 0.27]), NOW, rules.tariff_script
+    )
+    basis = source.current(configuration(), NOW)
+    assert [step.buy_price for step in basis.problem.intervals] == [0.18, 0.27]
+    assert [step.sell_price for step in basis.problem.intervals] == [-0.08, -0.08]
+    assert [item.market_price for item in basis.tariff_evidence] == [None, None]
+    assert all(item.source_id == "home_assistant_script" for item in basis.tariff_evidence)
+
+
+def test_late_test_response_does_not_authorize_saving():
+    """Bind test evidence to the exact script, currency, revision and expiry."""
+    scripts = TariffScripts()
+    scripts.catalogue = {"script.oep_rates": "OEP rates"}
+    request_id = scripts.start_test("script.oep_rates", "EUR", NOW, "base")
+    (job,) = scripts.request(NOW, None)["jobs"]
+    scripts.complete(request_id, reply(job["slots"]), NOW + timedelta(seconds=46), None)
+    assert not scripts.proved("script.oep_rates", "EUR", "base", NOW + timedelta(seconds=46))
+    renewed = NOW + timedelta(minutes=1)
+    request_id = scripts.start_test("script.oep_rates", "EUR", renewed, "base")
+    (job,) = scripts.request(renewed, None)["jobs"]
+    scripts.complete(request_id, reply(job["slots"]), renewed, None)
+    assert scripts.proved("script.oep_rates", "EUR", "base", renewed)
+    assert not scripts.proved("script.oep_rates", "EUR", "next", renewed)
+
+
+def test_optional_source_round_trips_without_changing_normal_contract_schema():
+    """Keep the saved market document stable and preserve the selected script."""
+    original = contract()
+    assert "tariff_script" not in contract_document(original)
+    expected = replace(original, tariff_script="script.oep_rates")
+    document = contract_document(expected)
+    archive = {
+        key: value
+        for key, value in document.items()
+        if key
+        not in {
+            "status",
+            "version",
+            "preview",
+            "recorded_at",
+        }
+    }
+    assert parse_contract(archive, expected.recorded_at).version == expected.version
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("rates", "charges_early"), [((0.18, 0.27), True), ((0.27, 0.18), False)])
+def test_effective_script_rates_change_the_battery_plan(rates, charges_early):
+    """Use identical forecasts to show that only the effective rates move charging."""
+    rules = replace(contract(), tariff_script="script.oep_night_tariffs")
+    scripts = TariffScripts()
+    future = Future(
+        (
+            Interval(NOW, 0.25, 99, 99),
+            Interval(NOW + timedelta(minutes=15), 0.25, 99, 99, load_kwh=1),
+        ),
+        battery=Battery(1, 0, charge_limit_w=4000, discharge_limit_w=4000),
+    )
+    source = ContractBasisSource(
+        future, lambda: None, lambda: rules, effective_prices=scripts.prices
+    )
+    with pytest.raises(InputsUnavailable):
+        source.current(configuration(), NOW)
+    (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
+    scripts.complete(
+        job["request_id"], reply(job["slots"], [*rates, rates[-1]]), NOW, rules.tariff_script
+    )
+    problem = source.current(configuration(), NOW).problem
+    result = HighsSolver().solve(problem)
+    assert result.plan is not None
+    validate(problem, result.plan)
+    assert (result.plan.flows[0].batteries[0].charge_kwh > 0.5) is charges_early
+
+
+def test_generic_price_series_distinguishes_market_from_effective_prices():
+    """Use a non-HA synthetic provider to exercise the shared timeline and contract calculator."""
+    wholesale = PricePoint(NOW, NOW + timedelta(minutes=15), 0.1, PriceKind.PUBLISHED, 15)
+    market = PriceSeries("wholesale_fixture", "NL", "EUR", NOW, NOW, None, (wholesale,))
+    final_price = replace(wholesale, value=0.18, export_value=-0.08)
+    effective = PriceSeries(
+        "independent_tariff",
+        "NL",
+        "EUR",
+        NOW,
+        NOW,
+        None,
+        (final_price,),
+        basis=PriceBasis.EFFECTIVE,
+    )
+    rules = contract(buy="market + 0.10", sell="market - 0.02")
+    (wholesale_rate,) = TariffCalculator().calculate(
+        market.timeline(NOW, market_area="NL", currency="EUR", hours=0.25), rules
+    )
+    (final_rate,) = TariffCalculator().calculate(
+        effective.timeline(NOW, market_area="NL", currency="EUR", hours=0.25), rules
+    )
+    assert (wholesale_rate.buy_price, wholesale_rate.sell_price) == (0.20, 0.08)
+    assert (final_rate.buy_price, final_rate.sell_price) == (0.18, -0.08)
+    assert final_rate.market_price is None
+    with pytest.raises(ValueError, match="cannot be mixed"):
+        combine((market, effective), NOW, market_area="NL", hours=0.25)
+
+
+def test_http_script_source_requires_a_current_paired_preview(tmp_path, monkeypatch):
+    """Admit only the paired reply after matching a test to an unsaved script choice."""
+    from open_energy_planner import app as app_module
+
+    def paired(request):
+        """Represent a confirmed test peer separately from ordinary browser authentication."""
+        return request.headers.get("X-Test-Peer") == "paired"
+
+    monkeypatch.setattr(app_module, "_authorized_recorder_peer", paired)
+
+    async def scenario():
+        """Use real request routing and contract persistence with a synthetic peer response."""
+        async with running(tmp_path) as (session, url):
+            peer = {"X-Test-Peer": "paired"}
+            async with session.get(url + "/v1/contracts") as response:
+                current = await response.json()
+            entity = "script.night_tariff"
+            draft = {
+                **settings(),
+                "contract_id": current["contract_id"],
+                "expected_version": current["version"],
+                "tariff_script": entity,
+            }
+            async with session.put(url + "/v1/contracts", json=draft) as response:
+                assert response.status == 400
+            catalogue = {"scripts": [{"entity_id": entity, "name": "Night tariff"}]}
+            async with session.post(url + "/v1/ha/tariff-scripts", json=catalogue) as response:
+                assert response.status == 403
+            async with session.post(
+                url + "/v1/ha/tariff-scripts", json=catalogue, headers=peer
+            ) as response:
+                assert response.status == 200
+            async with session.post(
+                url + "/v1/contracts/script-test",
+                json={
+                    "entity_id": entity,
+                    "currency": "EUR",
+                    "expected_version": current["version"],
+                },
+            ) as response:
+                assert response.status == 200, await response.text()
+                test_id = (await response.json())["request_id"]
+            async with session.get(url + "/v1/ha/requests") as response:
+                assert (await response.json())["tariff_script_request"] is None
+            async with session.get(url + "/v1/ha/requests", headers=peer) as response:
+                (job,) = (await response.json())["tariff_script_request"]["jobs"]
+                assert job["request_id"] == test_id
+            async with session.post(
+                url + "/v1/ha/tariff-scripts",
+                headers=peer,
+                json={"request_id": test_id, "response": reply(job["slots"])},
+            ) as response:
+                assert response.status == 200
+            async with session.get(url + "/v1/contracts/script-test/" + test_id) as response:
+                assert (await response.json())["prices"][0]["import"] == -0.02
+            async with session.put(url + "/v1/contracts", json=draft) as response:
+                assert response.status == 200, await response.text()
+                assert (await response.json())["tariff_script"] == entity
+
+    asyncio.run(scenario())

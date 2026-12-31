@@ -9,6 +9,7 @@ from functools import partial
 from hashlib import sha256
 
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceBasis
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
 from ..activities.events import Outcome
@@ -394,7 +395,7 @@ class PlanValuations:
 
     def process(self, contract, book, now):
         """Reprice newest plans first, at most twenty per round. Never replace a successful result with failure."""
-        if contract is None:
+        if contract is None or contract.price_basis is PriceBasis.EFFECTIVE:
             return
         generation = key(
             [contract.version, book.version if book else None, METHOD, "effective-inputs"]
@@ -464,6 +465,9 @@ class PlanValuations:
             plan = self.plans.get_plan(plan_id)
             if plan is None:
                 raise ValueError("Archived plan unavailable")
+            evidence = plan["input_snapshot"].get("tariff_evidence", ())
+            if any(row["market_price"] is None for row in evidence):
+                return "unchanged"
             prepared = _repricing_inputs(plan, contract, book)
             _, counters = prepared
             if self._reuse_latest(plan_id, contract.version, counters):

@@ -16,6 +16,7 @@ from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import ContractPeriod, ContractSchedule
 from open_energy_planner.contracts.windows import MONTHS_PER_YEAR, ClockWindow
 from open_energy_planner.installation.location import ReferencePlace
+from open_energy_planner.prices.adapters.home_assistant_tariffs import script_entity
 
 MAX_CONTRACT_RULE_ITEMS = 64
 RATE_EXAMPLE_PRICES_EUR_PER_KWH = (-0.2, -0.1, 0.0, 0.1, 0.2)
@@ -109,6 +110,7 @@ def parse_contract(
         "currency",
         "periods",
         "expected_version",
+        "tariff_script",
         "bonuses",
     }
     if not isinstance(body, dict) or set(body) - allowed:
@@ -132,6 +134,9 @@ def parse_contract(
             periods=converted,
             contract_id=body["contract_id"],
         ),
+        tariff_script=script_entity(body["tariff_script"])
+        if body.get("tariff_script") is not None
+        else None,
     )
     # This mandatory preview catches undefined arithmetic at positive/zero/negative prices.
     # Every actual input is checked again. Samples cannot prove all prices valid.
@@ -287,6 +292,8 @@ def contract_document(contract: ContractSchedule | None) -> dict:
             for period in contract.periods
         ],
     }
+    if contract.tariff_script is not None:
+        document["tariff_script"] = contract.tariff_script
     if contract.bonuses:
         document["bonuses"] = [bonus_document(rule) for rule in contract.bonuses]
         document["bonus_preview"] = [

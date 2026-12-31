@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceBasis
 
 from .accounting import bill, measured_cash_flows
 from .meter_timing import read_timing, timed_rows
@@ -437,7 +438,11 @@ class DailySavings:
         )
         self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
-        market_rows = self.store.published(start, end, contract.market_area, contract.currency)
+        market_rows = (
+            self.store.published(start, end, contract.market_area, contract.currency)
+            if contract.price_basis is PriceBasis.MARKET
+            else ()
+        )
         totals = _MeasuredTotals()
         cursor = max(start, initial)
         if cursor > start:
@@ -515,6 +520,8 @@ class DailySavings:
         try:
             bindings = context["bindings"]
             add_energy(totals.energy, frame, bindings)
+            if contract.price_basis is PriceBasis.EFFECTIVE:
+                raise PendingSettlement("Historical effective tariffs are unavailable")
             check_market(context, frame.start, contract)
             self._bill_frame(frames, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:

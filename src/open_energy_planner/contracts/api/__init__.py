@@ -32,13 +32,21 @@ from open_energy_planner.contracts.wire import (
     parse_counters,
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
+from open_energy_planner.home_assistant.routes import authorized_recorder_peer
+from open_energy_planner.ingress import administrator, prefix
 from open_energy_planner.notifications.api import NOTIFICATIONS
+from open_energy_planner.prices.adapters.home_assistant_tariffs import catalogue_document
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
 SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
+
+
+def _can_manage_tariff_script(request):
+    """Require HA administrators on ingress and the app's authenticated standalone identity."""
+    return prefix(request) is None or administrator(request)
 
 
 def _contract_validation_error(error):
@@ -242,6 +250,7 @@ class ContractAPI:
         pending_contract_id,
         *,
         planning_status,
+        tariff_scripts=None,
     ):
         """Borrow the app-owned stores and lifecycle callbacks while retaining request-local bonus history faults."""
         self.contracts = contracts
@@ -256,6 +265,7 @@ class ContractAPI:
         self.snapshot = snapshot
         self.pending_contract_id = pending_contract_id
         self.planning_status = planning_status
+        self.tariff_scripts = tariff_scripts
         self.history_issue = None
         self.history_diagnostic = None
         app[NOTIFICATIONS].register("contract-statistics", self.current_statistics_notifications)
@@ -265,12 +275,87 @@ class ContractAPI:
         app[SAVED_CONTRACT] = self.read_saved_contract
         app.router.add_get("/v1/contracts", self.contract_settings)
         app.router.add_post("/v1/contracts/preview", self.preview_contract)
+        app.router.add_post("/v1/contracts/script-test", self.start_script_test)
+        app.router.add_get("/v1/contracts/script-test/{request_id}", self.read_script_test)
+        app.router.add_post("/v1/ha/tariff-scripts", self.receive_tariff_scripts)
         app.router.add_put("/v1/contracts", self.configure_contract)
         app.router.add_get("/v1/bonus-counters", self.counter_settings)
         app.router.add_put("/v1/bonus-counters", self.configure_counters)
         app.router.add_get("/v1/contracts/budgets", self.bonus_budgets)
         app.router.add_post("/v1/contracts/budgets", self.confirm_bonus_budget)
         app.router.add_post("/v1/history", self.receive_history)
+
+    @property
+    def external_tariff_script(self):
+        """Return the sole saved script allowed to supply operational tariffs."""
+        contract = self.contracts.current
+        return contract.tariff_script if contract else None
+
+    def tariff_script_request(self, now):
+        """Return test or current-script work for the authenticated HA peer."""
+        if self.tariff_scripts is None:
+            return None
+        return self.tariff_scripts.request(now, self.external_tariff_script)
+
+    async def start_script_test(self, request):
+        """Queue a bounded test only from the administrator's contract editor."""
+        if self.tariff_scripts is None or not _can_manage_tariff_script(request):
+            raise web.HTTPForbidden(text="Home Assistant script tests require an administrator")
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) != {
+                "entity_id",
+                "currency",
+                "expected_version",
+            }:
+                raise ValueError("Invalid script test request")
+            if body["currency"] != "EUR":
+                raise ValueError("Expected EUR script prices")
+            version = self.contracts.current.version if self.contracts.current else None
+            if body["expected_version"] != version:
+                raise ValueError("Contract changed. Reload before testing")
+            request_id = self.tariff_scripts.start_test(
+                body["entity_id"], body["currency"], datetime.now(UTC), version
+            )
+        except (ValueError, KeyError) as error:
+            raise web.HTTPBadRequest(text=str(error)) from None
+        return web.json_response({"request_id": request_id})
+
+    async def read_script_test(self, request):
+        """Read only the correlated, validated preview; discard late peer replies."""
+        if self.tariff_scripts is None or not _can_manage_tariff_script(request):
+            raise web.HTTPForbidden()
+        job = self.tariff_scripts.test
+        if not job or request.match_info["request_id"] != job.request_id:
+            raise web.HTTPNotFound()
+        if job.rates:
+            return web.json_response({"prices": [row.document() for row in job.rates]})
+        if job.pending(datetime.now(UTC)):
+            return web.json_response({"pending": True})
+        return web.json_response({"error": job.error or "Home Assistant script test timed out"})
+
+    async def receive_tariff_scripts(self, request):
+        """Admit catalogue or rates from the paired integration, never a browser request."""
+        if self.tariff_scripts is None or not authorized_recorder_peer(request):
+            raise web.HTTPForbidden()
+        try:
+            body = await request.json()
+            now = datetime.now(UTC)
+            if set(body) == {"scripts"}:
+                self.tariff_scripts.catalogue = catalogue_document(body["scripts"])
+                self.tariff_scripts.catalogue_at = now
+            elif set(body) == {"request_id", "response"}:
+                previous = self.tariff_scripts.accepted
+                self.tariff_scripts.complete(
+                    body["request_id"], body["response"], now, self.external_tariff_script
+                )
+                if self.tariff_scripts.accepted is not previous and self.live:
+                    self.live.replan_requested = True
+            else:
+                raise ValueError("Invalid script response envelope")
+        except (ValueError, TypeError, KeyError):
+            raise web.HTTPBadRequest(text="Invalid Home Assistant tariff script response") from None
+        return web.json_response({"accepted": True})
 
     def current_notifications(self):
         """Read contract-owned explanations from accepted state without refreshing or persisting inputs."""
@@ -348,6 +433,19 @@ class ContractAPI:
                     if self.contracts.current
                     else self.pending_contract_id,
                     "issue": self.contracts.issue,
+                    **(
+                        {
+                            "tariff_scripts": [
+                                {"entity_id": entity_id, "name": name}
+                                for entity_id, name in sorted(
+                                    (self.tariff_scripts.catalogue or {}).items(),
+                                    key=lambda item: (item[1].casefold(), item[0]),
+                                )
+                            ],
+                        }
+                        if self.tariff_scripts is not None
+                        else {}
+                    ),
                 }
             )
 
@@ -418,6 +516,23 @@ class ContractAPI:
             current_version = self.contracts.current.version if self.contracts.current else None
             if body.get("expected_version") != current_version:
                 raise web.HTTPConflict(text="Contract changed. Reload before saving")
+            if candidate.tariff_script != self.external_tariff_script:
+                if not _can_manage_tariff_script(request):
+                    raise web.HTTPForbidden(
+                        text="Changing the tariff script requires an administrator"
+                    )
+                if candidate.tariff_script and (
+                    self.tariff_scripts is None
+                    or not self.tariff_scripts.proved(
+                        candidate.tariff_script,
+                        candidate.currency,
+                        current_version,
+                        datetime.now(UTC),
+                    )
+                ):
+                    raise web.HTTPBadRequest(
+                        text="Test the selected Home Assistant script before saving"
+                    )
             await self.persist_then_install(self.contracts.save, candidate)
         return await self.contract_settings(request)
 

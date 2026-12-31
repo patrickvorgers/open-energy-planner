@@ -21,13 +21,17 @@ let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
+let savedTariffScript = null, testedTariffScript = null, tariffScripts = [], scriptTest = null;
+const selectedTariffScript = () => find("tariff-source").value === "script" ? find("tariff-script").value : null;
+const scriptSelectionReady = () => selectedTariffScript() === null
+    || Boolean(selectedTariffScript() && (selectedTariffScript() === savedTariffScript || selectedTariffScript() === testedTariffScript));
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
 const monthlyEditors = new WeakMap();
 const locationEditors = new WeakMap();
 let installationPlace = {};
 const activeStarts = {};
-const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, canDiscard: () => editing, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
+const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision && scriptSelectionReady(), canDiscard: () => editing, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select:not(#tariff-source, #tariff-script)"), find("tariff-source"), find("tariff-script")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
 async function api(path, method = "GET", body, signal) {
@@ -138,6 +142,7 @@ function recordSavedRule(inputs, value, bonuses) {
 
 /** Refresh the saved-state snapshot only after load or an unchanged successful save. */
 function showSavedRules(result) {
+    loadTariffSource(result);
     const values = result.periods || [], title = "Price rule";
     activeStarts[title] = values.filter((value) => Date.parse(value.effective_from) <= Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1)?.effective_from;
     periods.forEach((inputs, index) => recordSavedRule(inputs, values[index], result.bonuses || []));
@@ -186,6 +191,8 @@ for (const list of document.querySelectorAll('.contract-help [role="tablist"]'))
 /** Keep the supplier's original start separate from the new price rule's start. */
 function addPriceRuleDates(box, inputs, value, previous) {
     const dates = fieldGroup(box, "Effective dates");
+    dates.classList.add("tariff-rule-dates");
+    dates.previousElementSibling.classList.add("tariff-rule-dates");
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
@@ -217,7 +224,9 @@ function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
     inputs.name = field(box, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
     addPriceRuleDates(box, inputs, value, previous);
-    const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
+    const rates = fieldGroup(box, "Import and export");
+    rates.classList.add("market-tariff-fields");
+    rates.previousElementSibling.classList.add("market-tariff-fields"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
     inputs.export_formula = field(rates, "Export formula", source.export_formula ?? "market", "Export income per kWh before this rule's optional bonus.");
     attachBonusEditor(box, inputs, bonusValue, inherited);
@@ -441,6 +450,7 @@ function payload() {
         contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
         periods: periods.map((inputs, index) => ({name: inputs.name.value.trim(), contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
         bonuses,
+        tariff_script: selectedTariffScript(),
     };
 }
 
@@ -794,6 +804,7 @@ function prepareContractEditor(result, setup) {
     validateMarketArea(result.market_area, options);
     contractId = result.contract_id;
     version = result.version;
+    find("contract-periods").before(find("tariff-source-settings"));
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
@@ -976,7 +987,7 @@ find("refresh-budget").onclick = () => budgets(true);
 find("bonus-budget-actions").onsubmit = event => event.preventDefault();
 find("contract-editor").onsubmit = async (event) => {
     event.preventDefault();
-    if (busy || previewed !== revision) return;
+    if (busy || previewed !== revision || !scriptSelectionReady()) return;
     busy = true;
     // The save attempt owns feedback once it starts.
     previewGeneration += 1;
@@ -1010,6 +1021,8 @@ function selectPeriod(index) {
         details.hidden = periodIndex !== index; details.open = true;
     });
     find("price-rule-select").value = String(index);
+    const nameLabel = periods[index]?.name.parentElement, sourceSettings = find("tariff-source-settings");
+    if (nameLabel && nameLabel.nextElementSibling !== sourceSettings) nameLabel.after(sourceSettings);
     for (const block of document.querySelectorAll(".rule-preview")) block.hidden = Number(block.dataset.periodIndex) !== index;
     syncEditor();
 }
@@ -1025,11 +1038,12 @@ function syncEditorFields(readOnly) {
 function syncEditor() {
     const locked = busy || saveState.busy || !saveState.ready;
     syncEditorFields(locked || !editing);
+    syncTariffSource(locked);
     find("contract-editor").classList.toggle("settings-readonly", !editing);
     find("contract-periods").hidden = !editing;
     find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
     find("contract-summary").hidden = editing;
-    find("contract-example-links").hidden = editing;
+    find("contract-example-links").hidden = editing || Boolean(savedTariffScript);
     find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
     for (const block of document.querySelectorAll(".draft-budget-preview")) {
         block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
@@ -1052,6 +1066,7 @@ find("reload-contract").textContent = message("Cancel");
 
 /** Delete a draft rule directly because read-only fieldsets cannot dispatch button clicks. */
 function removeRule(collection, inputs, title) {
+    find("contract-periods").before(find("tariff-source-settings"));
     collection.splice(collection.indexOf(inputs), 1); inputs.effective_from.closest("details").remove(); changed(); refreshRows(collection, title); selectPeriod(Math.min(selectedPeriod, collection.length - 1));
 }
 
@@ -1095,18 +1110,116 @@ function renderContractSummary() {
     if (!inputs) return;
     const editor = bonusEditors.get(inputs);
     const facts = [
+        ["Tariff source", savedTariffScript ? tariffScripts.find(script => script.entity_id === savedTariffScript)?.name || savedTariffScript : message("OEP price sources")],
         ["Contract starts", dateLabel(inputs.contract_start.value)],
         ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Not set")],
-        ["Import formula", inputs.import_formula.value],
-        ["Export formula", inputs.export_formula.value],
-        ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
+        ...(!savedTariffScript ? [
+            ["Import formula", inputs.import_formula.value],
+            ["Export formula", inputs.export_formula.value],
+            ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
+        ] : []),
     ];
     if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
     for (const [label, value] of facts) contractFact(summary, label, value);
-    if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
+    if (!savedTariffScript && editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
     find("selected-rule-until").textContent = selectedEnd ? message("Until {0}", dateLabel(selectedEnd)) : message("No end date");
 }
+
+/** Restore the persisted source before the SaveBar snapshots its baseline. */
+function loadTariffSource(result) {
+    savedTariffScript = result.tariff_script || null;
+    tariffScripts = result.tariff_scripts || [];
+    find("tariff-source").value = savedTariffScript ? "script" : "market";
+    const choices = tariffScripts.map(({name, entity_id: entityId}) => new Option(name, entityId));
+    if (savedTariffScript && !tariffScripts.some(script => script.entity_id === savedTariffScript)) {
+        choices.push(new Option(savedTariffScript, savedTariffScript));
+    }
+    find("tariff-script").replaceChildren(new Option(message("Select a script"), ""), ...choices);
+    find("tariff-script").value = savedTariffScript || "";
+    clearScriptTest();
+}
+
+/** Keep source editing and preview aligned with the existing contract edit session. */
+function syncTariffSource(locked = busy || saveState.busy) {
+    const scriptMode = find("tariff-source").value === "script";
+    find("contract-editor").classList.toggle("uses-script-tariffs", scriptMode);
+    find("tariff-source-settings").hidden = !editing;
+    find("tariff-source").disabled = locked || !editing;
+    find("tariff-script").disabled = locked || !editing || !scriptMode;
+    find("tariff-script-settings").hidden = !scriptMode;
+    find("test-tariff-script").disabled = locked || !selectedTariffScript() || Boolean(scriptTest);
+    find("script-rate-preview").hidden = !scriptMode;
+    find("market-rate-preview").hidden = scriptMode;
+}
+
+/** Discard old test status when the source or script selection changes. */
+function clearScriptTest() {
+    scriptTest?.abort();
+    scriptTest = null;
+    testedTariffScript = null;
+    const status = find("script-rate-status");
+    status.textContent = message("Test the selected script to preview its import and export rates.");
+    status.removeAttribute("data-state");
+    find("script-rate-table").replaceChildren();
+}
+
+/** Show compact times at the installation timezone, adding the date when it changes. */
+function scriptSlotLabel(row, firstDay) {
+    const startDay = dateLabel(row.start), endDay = dateLabel(row.end);
+    const startFormat = startDay === firstDay ? {timeStyle: "short"} : {};
+    const endFormat = endDay === startDay ? {timeStyle: "short"} : {};
+    return when(row.start, startFormat) + "\u2013" + when(row.end, endFormat);
+}
+
+/** Follow a single peer test. A later selection never receives this test's prices. */
+async function testTariffScript() {
+    const entityId = selectedTariffScript();
+    if (!editing || !entityId || scriptTest) return;
+    clearScriptTest();
+    const controller = new AbortController();
+    scriptTest = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(55000)]);
+    const status = find("script-rate-status");
+    status.textContent = message("Waiting for Home Assistant script rates.");
+    syncTariffSource();
+    try {
+        const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
+            entity_id: entityId, currency: "EUR", expected_version: version,
+        }, signal);
+        let result;
+        do {
+            await new Promise(resolve => setTimeout(resolve, 750));
+            result = await api("v1/contracts/script-test/" + encodeURIComponent(requestId), "GET", undefined, signal);
+        } while (result.pending);
+        if (result.error) throw new Error(result.error);
+        if (scriptTest !== controller) return;
+        testedTariffScript = entityId;
+        status.textContent = message("All requested rates received.");
+        const firstDay = dateLabel(result.prices[0].start);
+        find("script-rate-table").replaceChildren(table(
+            message("{0} (EUR/kWh)", firstDay),
+            ["Time slot", "Import", "Export"],
+            result.prices.map(row => [scriptSlotLabel(row, firstDay), money(row.import), money(row.export)]),
+        ));
+    } catch (error) {
+        if (scriptTest !== controller) return;
+        status.dataset.state = "error";
+        status.textContent = error.name === "TimeoutError" ? message("The Home Assistant script test timed out.") : error.message;
+    } finally {
+        if (scriptTest === controller) {
+            scriptTest = null;
+            syncTariffSource();
+            saveState.update();
+        }
+    }
+}
+
+for (const id of ["tariff-source", "tariff-script"]) find(id).addEventListener("change", () => {
+    clearScriptTest();
+    syncTariffSource();
+});
+find("test-tariff-script").onclick = testTariffScript;
 
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();
 find("show-bonus-examples").onclick = () => find("export-bonus-help").showModal();

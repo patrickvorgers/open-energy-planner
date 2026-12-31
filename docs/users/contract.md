@@ -109,3 +109,90 @@ If a preferred provider is unavailable, inspect the actual source and fallback s
 Return to **Planning**. **Price inputs** shows the original prices of the selected latest or historical plan. New market data and saved contract changes do not overwrite those frozen inputs. When no plan is available, the same graph is labelled **Current tariff preview** and uses current cached prices and saved rules. Contract repricing can evaluate the old flows under changed terms, but it does not make that old plan optimal under those terms.
 
 **Next:** [Understand forecasts](forecasts.md), then [read your plan](read-your-plan.md).
+## Use a Home Assistant script for tariff rates
+
+Open **Settings > Contract > Edit price rule** and set **Tariff source** to
+**Home Assistant script**. Choose a script from the connected installation.
+**Rule name** stays at the top. When editing a saved rule, OEP hides the
+effective dates, market formulas, export-bonus controls and current bonus
+budget for this source. **Add price rule** still asks for the new rule's dates.
+Select **Test script** and check the returned import and export rates in the
+preview. Select **Save contract** to use the script for new plans. The choice
+applies across the dated price rules in that contract.
+
+The script receives an ordered list named `slots` with an ISO 8601 `start` and
+`end` for each requested quarter. Each timestamp includes its UTC offset. Return
+a mapping with `currency: EUR` and a list named `prices`. Every requested
+interval must occur exactly once with both `import` and `export` values.
+
+Return the final marginal amounts in EUR/kWh, including applicable taxes, VAT
+and per-kWh surcharges. A negative import rate pays for using electricity. A
+negative export rate charges for returning it. Include any per-kWh export
+premium that the script can model in the export rate. OEP suspends its separate
+export bonus calculations and related planning restrictions while this source
+is selected. Contracts that depend on a metered allowance or a battery-export
+restriction should use OEP contract rules unless that requirement is handled
+independently. Fixed monthly charges are outside these per-kWh rates.
+
+OEP identifies a missing slot in the test result. Planning waits for complete,
+valid prices from the selected script when needed. It does not substitute spot
+prices or extend the last rate. Historic plans retain their original tariff
+evidence. Measured cash savings require historical effective prices, which
+this forward-looking script connection does not collect.
+
+### Example: fixed night and day tariffs
+
+In Home Assistant, open **Settings > Automations & scenes > Scripts**, create a
+script and choose **Edit in YAML**. Paste this example. The three prices are
+illustrative. Replace them with your final contract rates.
+
+```yaml
+alias: OEP night and day tariffs
+description: Return effective grid rates for the quarters requested by Open Energy Planner.
+variables:
+  night_import: 0.18
+  day_import: 0.27
+  export_rate: 0.08
+sequence:
+  - variables:
+      tariff_response: >-
+        {% set result = namespace(prices=[]) %}
+        {% for slot in slots %}
+          {% set local_start = as_local(as_datetime(slot.start)) %}
+          {% set result.prices = result.prices + [{
+            'start': slot.start,
+            'end': slot.end,
+            'import': night_import if local_start.hour < 6 else day_import,
+            'export': export_rate
+          }] %}
+        {% endfor %}
+        {{ {'currency': 'EUR', 'prices': result.prices} }}
+  - stop: Tariff rates ready
+    response_variable: tariff_response
+```
+
+To test the script in Home Assistant, call its named action under **Tools >
+Actions** with sample slots as action data. For an installation in
+`Europe/Amsterdam`, this winter example crosses the tariff change at 06:00.
+
+```yaml
+action: script.oep_night_and_day_tariffs
+data:
+  slots:
+    - start: "2027-01-08T05:45:00+01:00"
+      end: "2027-01-08T06:00:00+01:00"
+    - start: "2027-01-08T06:00:00+01:00"
+      end: "2027-01-08T06:15:00+01:00"
+```
+
+The expected import rates are €0.18 and €0.27, with €0.08 export in both
+quarters. Then select the script in OEP and run **Test script** before saving.
+
+To use another Home Assistant integration, call its price action once before
+the loop or read its forecast attributes. Match each requested slot to the
+price covering that instant, apply any per-kWh tax and supplier rules, and emit
+the same response fields. If the underlying integration reports EUR/MWh,
+divide by 1,000 before adding charges expressed in EUR/kWh. Preserve the
+requested timestamps in the response. Leave an unavailable slot missing so
+OEP can report it. Keep the script dedicated to reading and computing prices,
+since OEP calls it during normal planning.

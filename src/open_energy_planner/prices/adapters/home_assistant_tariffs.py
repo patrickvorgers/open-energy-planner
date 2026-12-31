@@ -1,0 +1,251 @@
+"""Validate effective Home Assistant tariffs and track bounded peer requests."""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from math import isfinite
+from re import fullmatch
+from uuid import uuid4
+
+from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
+from open_energy_planner.prices.model import PriceBasis, PriceKind, PricePoint, PriceSeries
+
+STEP = timedelta(minutes=FINE_INTERVAL_MINUTES)
+COVERAGE_BUFFER = timedelta(minutes=15)
+REFRESH_INTERVAL = timedelta(minutes=5)
+RATE_LIFETIME = timedelta(minutes=15)
+REQUEST_TIMEOUT = timedelta(seconds=45)
+MAX_PRICE = 1_000_000
+
+
+def script_entity(value):
+    """Require a Home Assistant script entity identifier."""
+    if not isinstance(value, str) or not fullmatch(r"script\.[a-z0-9_]{1,120}", value):
+        raise ValueError("Choose a Home Assistant script")
+    return value
+
+
+def requested_slots(start, end):
+    """Use UTC quarter boundaries even across a repeated local clock hour."""
+    if start.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("Script slots require explicit UTC offsets")
+    start = start.astimezone(UTC)
+    start = start.replace(
+        minute=start.minute // FINE_INTERVAL_MINUTES * FINE_INTERVAL_MINUTES,
+        second=0,
+        microsecond=0,
+    )
+    if not start < end <= start + timedelta(hours=PLANNING_HORIZON_HOURS + 1):
+        raise ValueError("Unsupported tariff horizon")
+    return tuple(
+        (start + index * STEP, start + (index + 1) * STEP)
+        for index in range(-((start - end) // STEP))
+    )
+
+
+@dataclass(frozen=True)
+class ScriptRate:
+    """An effective rate for one requested quarter, in contract currency per kWh."""
+
+    start: datetime
+    end: datetime
+    import_rate: float
+    export_rate: float
+
+    def document(self):
+        """Return the preview representation of the accepted interval."""
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "import": self.import_rate,
+            "export": self.export_rate,
+        }
+
+
+def script_rates(response, slots, currency):
+    """Require exactly one finite signed price pair for each requested interval."""
+    if not isinstance(response, dict) or set(response) != {"currency", "prices"}:
+        raise ValueError("Expected currency and prices from the Home Assistant script")
+    if response["currency"] != currency:
+        raise ValueError(f"Expected script prices in {currency}")
+    rows = response["prices"]
+    if not isinstance(rows, list) or len(rows) > len(slots):
+        raise ValueError("Unexpected number of script price intervals")
+    expected = frozenset(slots)
+    rates = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"start", "end", "import", "export"}:
+            raise ValueError("Invalid script price interval")
+        start, end = (datetime.fromisoformat(row[key]) for key in ("start", "end"))
+        interval = (start, end)
+        if interval not in expected or interval in rates:
+            raise ValueError(f"Unexpected or overlapping script interval at {start.isoformat()}")
+        values = (row["import"], row["export"])
+        if any(
+            type(value) not in (int, float) or abs(value) > MAX_PRICE or not isfinite(value)
+            for value in values
+        ):
+            raise ValueError(f"Invalid script price at {start.isoformat()}")
+        rates[interval] = ScriptRate(start, end, *values)
+    for start, end in slots:
+        if (start, end) not in rates:
+            raise ValueError(f"Missing script prices for {start.isoformat()} to {end.isoformat()}")
+    return tuple(rates[slot] for slot in slots)
+
+
+@dataclass
+class ScriptRequest:
+    """Correlate a bounded HA action with the original immutable requested slots."""
+
+    entity: str
+    currency: str
+    slots: tuple
+    created_at: datetime
+    request_id: str
+    rates: tuple = ()
+    error: str | None = None
+
+    def pending(self, now):
+        """Return whether the action can still produce its first accepted response."""
+        return not self.rates and self.error is None and now < self.created_at + REQUEST_TIMEOUT
+
+    def document(self):
+        """Send absolute slot bounds and the selected script over the peer channel."""
+        return {
+            "request_id": self.request_id,
+            "entity_id": self.entity,
+            "currency": self.currency,
+            "slots": [
+                {"start": start.isoformat(), "end": end.isoformat()} for start, end in self.slots
+            ],
+        }
+
+
+class TariffScripts:
+    """Keep independent test and runtime mailboxes on the app event loop."""
+
+    def __init__(self):
+        """Start without cached rates or a discovered HA script catalogue."""
+        self.catalogue = None
+        self.catalogue_at = None
+        self.test = None
+        self.test_version = None
+        self.runtime = None
+        self.accepted = None
+
+    def _new_request(self, entity, currency, slots, now):
+        """Create a unique peer work item tied to a known script."""
+        return ScriptRequest(script_entity(entity), currency, slots, now, uuid4().hex)
+
+    def start_test(self, entity, currency, now, contract_version):
+        """Request a four-quarter preview and bind its proof to the saved contract version."""
+        if self.catalogue is None or entity not in self.catalogue:
+            raise ValueError("The selected script is unavailable in Home Assistant")
+        if self.test and self.test.pending(now):
+            raise ValueError("A script test is already running")
+        self.test = self._new_request(entity, currency, requested_slots(now, now + 3 * STEP), now)
+        self.test_version = contract_version
+        return self.test.request_id
+
+    def proved(self, entity, currency, version, now):
+        """Check that the exact new script selection was recently tested."""
+        test = self.test
+        return bool(
+            test
+            and test.rates
+            and test.entity == entity
+            and test.currency == currency
+            and self.test_version == version
+            and now < test.created_at + RATE_LIFETIME
+        )
+
+    def coverage(self, entity, currency, now, end):
+        """Schedule one full-horizon action and serve only unexpired matching rates."""
+        runtime = self.runtime
+        slots = requested_slots(now, end + COVERAGE_BUFFER)
+        if (
+            runtime is None
+            or (runtime.entity, runtime.currency) != (entity, currency)
+            or not runtime.pending(now)
+            and now >= runtime.created_at + REFRESH_INTERVAL
+            or runtime.rates
+            and runtime.slots[-1][1] < end
+        ):
+            self.runtime = self._new_request(entity, currency, slots, now)
+        accepted = self.accepted
+        if (
+            accepted is None
+            or (accepted.entity, accepted.currency) != (entity, currency)
+            or now >= accepted.created_at + RATE_LIFETIME
+            or accepted.slots[0][0] > now
+            or accepted.slots[-1][1] < end
+        ):
+            return (), None
+        return accepted.rates, accepted.created_at + RATE_LIFETIME
+
+    def prices(self, contract, now, end):
+        """Publish the latest eligible HA response as an ordinary typed price series."""
+        rates, expires = self.coverage(contract.tariff_script, contract.currency, now, end)
+        if not rates:
+            return None
+        return PriceSeries(
+            "home_assistant_script",
+            contract.market_area,
+            contract.currency,
+            self.accepted.created_at,
+            None,
+            expires,
+            tuple(
+                PricePoint(
+                    rate.start,
+                    rate.end,
+                    rate.import_rate,
+                    PriceKind.PUBLISHED,
+                    FINE_INTERVAL_MINUTES,
+                    export_value=rate.export_rate,
+                )
+                for rate in rates
+            ),
+            basis=PriceBasis.EFFECTIVE,
+        )
+
+    def request(self, now, entity):
+        """Expose current work and request a catalogue refresh over the connected peer."""
+        return {
+            "discover": self.catalogue_at is None or now >= self.catalogue_at + REFRESH_INTERVAL,
+            "jobs": [
+                job.document()
+                for job in (self.test, self.runtime)
+                if job and job.pending(now) and (job is self.test or job.entity == entity)
+            ],
+        }
+
+    def complete(self, request_id, response, now, entity):
+        """Accept only a live matching request and remove rejected runtime rates."""
+        for job in (self.test, self.runtime):
+            if job and request_id == job.request_id and job.pending(now):
+                if job is self.runtime and job.entity != entity:
+                    return
+                try:
+                    if response is None:
+                        raise ValueError("The Home Assistant script did not return rates")
+                    job.rates = script_rates(response, job.slots, job.currency)
+                except (ValueError, TypeError, OverflowError) as error:
+                    job.error = str(error)
+                if job is self.runtime:
+                    self.accepted = job if job.rates else None
+                return
+
+
+def catalogue_document(rows):
+    """Accept an installation-local list of script identifiers and display names."""
+    if not isinstance(rows, list) or len(rows) > 1024:
+        raise ValueError("Invalid script catalogue")
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"entity_id", "name"}:
+            raise ValueError("Invalid script catalogue entry")
+        name = row["name"]
+        if not isinstance(name, str) or not 1 <= len(name) <= 200:
+            raise ValueError("Invalid script name")
+        result[script_entity(row["entity_id"])] = name
+    return result

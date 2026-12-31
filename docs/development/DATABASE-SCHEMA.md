@@ -2659,3 +2659,18 @@ does not require another transfer of unchanged complete data. Incomplete sources
 remain unavailable and a failed publication does not replace accepted evidence.
 The normalized annual chunk cache is process-local, binds the original immutable
 reference and does not add persisted fields or migration dependencies.
+## Effective tariffs from Home Assistant scripts
+
+A contract revision can optionally contain `tariff_script`, a Home Assistant
+`script.*` entity identifier. The field is absent from built-in market contracts
+and their immutable hash inputs. The paired integration executes direct script
+actions with response data, in bounded batches of UTC quarter intervals. The
+app validates both final rates against the original request before admitting
+them. The short-lived response cache and test evidence are runtime-only.
+
+Archived tariff segments from this source record effective `buy_price` and
+`sell_price` in contract currency per kWh, `market_price: null`, and the
+`home_assistant_script` source. The chosen script is preserved in the immutable
+contract revision. No tables, columns or indexes are added. Script prices
+already include the entire per-unit export remuneration, so OEP does not
+compile separate export bonus rules for those plans.

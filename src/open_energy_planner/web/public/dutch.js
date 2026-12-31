@@ -1,5 +1,17 @@
 /** Dutch translations for app-owned messages. English is the source and fallback. */
 export const dutch = {
+    "Tariff source": "Tariefbron",
+    "OEP price sources": "OEP-prijsbronnen",
+    "Home Assistant script": "Home Assistant-script",
+    "Test script": "Test script",
+    "Example script": "Voorbeeldscript",
+    "Script rate preview": "Tariefvoorbeeld uit script",
+    "Select a script": "Selecteer een script",
+    "Test the selected script to preview its import and export rates.": "Test het geselecteerde script om de import- en exporttarieven te bekijken.",
+    "Waiting for Home Assistant script rates.": "Wachten op tarieven van het Home Assistant-script.",
+    "All requested rates received.": "Alle gevraagde tarieven zijn ontvangen.",
+    "The Home Assistant script test timed out.": "Het Home Assistant-script antwoordde niet op tijd.",
+    "Return the final import and export rates in EUR/kWh. OEP export bonuses are paused with this source.": "Geef de uiteindelijke import- en exporttarieven in EUR/kWh terug. OEP berekent bij deze bron geen exportbonus.",
     "New": "Nieuw",
     "Installation section": "Installatieonderdeel",
     "Grid connection type": "Type aansluiting",

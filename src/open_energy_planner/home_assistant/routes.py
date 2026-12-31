@@ -32,6 +32,7 @@ PEER_ROUTES = {
     ("POST", "/v1/ha/catalogue"),
     ("POST", "/v1/ha/source-choices"),
     ("POST", "/v1/ha/market-prices"),
+    ("POST", "/v1/ha/tariff-scripts"),
     ("PUT", "/v1/enabled"),
     ("POST", "/v1/ack"),
     ("POST", "/v1/appliances/tasks"),
