@@ -10,8 +10,11 @@ from script.supervisor import provision_supervisor
 RELOAD = ("ha", "store", "reload", "--raw-json")
 STORE = ("ha", "store", "apps", "--raw-json")
 NEW_VERSION = "0.0.0.dev1"
-READ_TIMEOUT = (
+TCP_TIMEOUT = (
     'Error: Post "http://supervisor/store/reload": read tcp local->supervisor: i/o timeout'
+)
+UNIX_TIMEOUT = (
+    'Error: Post "http://localhost/store/reload": read unix @->/run/supervisor.sock: i/o timeout'
 )
 
 
@@ -35,8 +38,9 @@ def test_store_reload_uses_one_cli_call(monkeypatch):
 
 
 @pytest.mark.parametrize("published_version", [NEW_VERSION, "0.0.0.dev0"])
+@pytest.mark.parametrize("diagnostic", [TCP_TIMEOUT, UNIX_TIMEOUT])
 def test_store_reload_waits_only_for_the_exact_version_after_read_timeout(
-    monkeypatch, published_version
+    monkeypatch, published_version, diagnostic
 ):
     """Poll the existing CLI until the expected app version appears or the budget expires."""
     calls = []
@@ -52,7 +56,7 @@ def test_store_reload_waits_only_for_the_exact_version_after_read_timeout(
         calls.append(arguments)
         if arguments == RELOAD:
             advance(30)
-            raise subprocess.CalledProcessError(1, arguments, stderr=READ_TIMEOUT)
+            raise subprocess.CalledProcessError(1, arguments, stderr=diagnostic)
         assert arguments == STORE
         version = published_version if elapsed >= 34 else "0.0.0.dev0"
         return _reply(
@@ -80,7 +84,14 @@ def test_store_reload_waits_only_for_the_exact_version_after_read_timeout(
 
 @pytest.mark.parametrize(
     ("failure", "expected_version"),
-    [(READ_TIMEOUT, None), ("Error: request refused", NEW_VERSION)],
+    [
+        (TCP_TIMEOUT, None),
+        ("Error: request refused", NEW_VERSION),
+        (
+            'Error: Post "http://supervisor/store/reload": dial tcp address: i/o timeout',
+            NEW_VERSION,
+        ),
+    ],
 )
 def test_failed_store_reload_does_not_poll_or_repeat(monkeypatch, failure, expected_version):
     """Propagate an ordinary failure or a timeout without version evidence."""

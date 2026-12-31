@@ -140,6 +140,21 @@ def _wait_for_store_version(expected_version, timeout):
     wait_for(store_has_version, "the expected local app version in the store", timeout=timeout)
 
 
+def _recover_store_reload(arguments, expected_version, diagnostic, started):
+    """Wait for version evidence only when the CLI timed out reading the reload response."""
+    if arguments != ("store", "reload") or expected_version is None:
+        return False
+    if not re.search(
+        r'Post "[^"\r\n]+/store/reload": read (?:tcp\S*|unix) [^\r\n]+: i/o timeout',
+        diagnostic,
+    ):
+        return False
+    _wait_for_store_version(
+        expected_version, STORE_RELOAD_TIMEOUT_SECONDS - (monotonic() - started)
+    )
+    return True
+
+
 def ha(*arguments, expected_store_version=None):
     """Require a successful actual Supervisor response, without printing potentially private fields."""
     from script.supervisor.diagnostics import redact_diagnostics
@@ -149,21 +164,10 @@ def ha(*arguments, expected_store_version=None):
     try:
         result = json.loads(run("ha", *arguments, "--raw-json"))
     except subprocess.CalledProcessError as error:
-        if (
-            arguments == ("store", "reload")
-            and expected_store_version is not None
-            and re.search(
-                r'Post "[^"\r\n]+/store/reload": read (?:tcp\S*|unix) [^\r\n]+: i/o timeout',
-                error.stderr or "",
-            )
-        ):
-            _wait_for_store_version(
-                expected_store_version, STORE_RELOAD_TIMEOUT_SECONDS - (monotonic() - started)
-            )
+        diagnostic = (error.output or "") + "\n" + (error.stderr or "")
+        if _recover_store_reload(arguments, expected_store_version, diagnostic, started):
             return {}
-        details = redact_diagnostics((error.output or "") + "\n" + (error.stderr or ""))[
-            :MAX_CLI_DIAGNOSTIC_CHARACTERS
-        ]
+        details = redact_diagnostics(diagnostic)[:MAX_CLI_DIAGNOSTIC_CHARACTERS]
         # CLI arguments can contain private options. Retain only the action and redacted response.
         raise RuntimeError(
             f"Supervisor command failed ({operation}, exit {error.returncode}): {details}"
