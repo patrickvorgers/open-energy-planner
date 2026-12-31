@@ -820,6 +820,7 @@ function prepareContractEditor(result, setup) {
     find("contract-timezone").textContent = timezone;
 }
 
+/** Show the saved or detected market area, or explain when none is available. */
 function summarizeMarketArea(saved, options, automatic) {
     find("contract-market-area").textContent = options.length
         ? saved || automatic || message("Choose market area")
@@ -1253,6 +1254,7 @@ function canTestScript(locked) {
     return !locked && editing && Boolean(haCurrency && selectedTariffScript()) && scriptTest === null;
 }
 
+/** Poll until rates are accepted, or reject with the correlated script error. */
 async function requestScriptTest(entityId, signal) {
     const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
         entity_id: entityId, currency: haCurrency, expected_version: version,

@@ -1631,6 +1631,7 @@ class _ApplicationSetup:
     """Assemble one application's services and bind its runtime callbacks."""
 
     def __init__(self, repository, source, basis_source, demand_scorer):
+        """Open the shared stores and construct the app-owned runtime services."""
         self.repository = repository
         self.source = source
         engine = repository.engine
