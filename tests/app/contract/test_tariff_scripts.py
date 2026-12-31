@@ -83,6 +83,16 @@ def test_response_rejects_missing_interval_without_filling_it():
         script_rates(valid, slots, "EUR")
 
 
+@pytest.mark.parametrize("value", [True, "0.12", float("nan"), float("inf"), 1_000_001])
+def test_script_price_row_rejects_values_outside_the_numeric_contract(value):
+    """Reject invalid monetary values at the paired-response boundary."""
+    slots = requested_slots(NOW, NOW + timedelta(minutes=15))
+    documents = [{"start": start.isoformat(), "end": end.isoformat()} for start, end in slots]
+    response = reply(documents, [value])
+    with pytest.raises(ValueError, match="Invalid script price at"):
+        script_rates(response, slots, "EUR")
+
+
 def test_declared_script_coverage_shortens_the_plan_but_rejects_an_internal_gap():
     """Use only the contiguous part explicitly published by the script."""
     rules = replace(contract(), currency="GBP", tariff_script="script.oep_octopus")

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from math import isfinite
 from re import fullmatch
 from uuid import uuid4
 
@@ -74,6 +73,17 @@ def _available_slots(slots, available_until):
     raise ValueError("Script availability must end at a requested quarter boundary")
 
 
+def _price_row(row):
+    """Validate a single interval and both bounded final rates."""
+    if not isinstance(row, dict) or set(row) != {"start", "end", "import", "export"}:
+        raise ValueError("Invalid script price interval")
+    start, end = (datetime.fromisoformat(row[key]) for key in ("start", "end"))
+    values = (row["import"], row["export"])
+    if any(type(value) not in (int, float) or not abs(value) <= MAX_PRICE for value in values):
+        raise ValueError(f"Invalid script price at {start.isoformat()}")
+    return ScriptRate(start, end, *values)
+
+
 def script_rates(response, slots, currency):
     """Require exactly one finite signed price pair for each requested interval."""
     if not isinstance(response, dict) or set(response) - {"currency", "available_until"} != {
@@ -89,19 +99,13 @@ def script_rates(response, slots, currency):
     expected = frozenset(slots)
     rates = {}
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {"start", "end", "import", "export"}:
-            raise ValueError("Invalid script price interval")
-        start, end = (datetime.fromisoformat(row[key]) for key in ("start", "end"))
-        interval = (start, end)
+        rate = _price_row(row)
+        interval = (rate.start, rate.end)
         if interval not in expected or interval in rates:
-            raise ValueError(f"Unexpected or overlapping script interval at {start.isoformat()}")
-        values = (row["import"], row["export"])
-        if any(
-            type(value) not in (int, float) or abs(value) > MAX_PRICE or not isfinite(value)
-            for value in values
-        ):
-            raise ValueError(f"Invalid script price at {start.isoformat()}")
-        rates[interval] = ScriptRate(start, end, *values)
+            raise ValueError(
+                f"Unexpected or overlapping script interval at {rate.start.isoformat()}"
+            )
+        rates[interval] = rate
     for start, end in slots:
         if (start, end) not in rates:
             raise ValueError(f"Missing script prices for {start.isoformat()} to {end.isoformat()}")
@@ -178,14 +182,12 @@ class TariffScripts:
         """Schedule one full-horizon action and serve only unexpired matching rates."""
         runtime = self.runtime
         slots = requested_slots(now, end + COVERAGE_BUFFER)
-        if (
-            runtime is None
-            or (runtime.entity, runtime.currency) != (entity, currency)
-            or not runtime.pending(now)
-            and now >= runtime.created_at + REFRESH_INTERVAL
-            or runtime.rates
-            and runtime.slots[-1][1] < end
-        ):
+        same_source = runtime and (runtime.entity, runtime.currency) == (entity, currency)
+        refresh_due = (
+            runtime and not runtime.pending(now) and now >= runtime.created_at + REFRESH_INTERVAL
+        )
+        horizon_extended = runtime and runtime.rates and runtime.slots[-1][1] < end
+        if not same_source or refresh_due or horizon_extended:
             self.runtime = self._new_request(entity, currency, slots, now)
         accepted = self.accepted
         if (

@@ -1817,6 +1817,8 @@ def create_app(
     ).prepare(live, installation)
     persist_then_install = _configuration_writer(live, contract_basis, price_refresh_requested)
 
+    from .ingress import administrator, prefix
+
     contract_api = ContractAPI(
         app,
         contracts,
@@ -1832,6 +1834,7 @@ def create_app(
         pending_contract_id,
         planning_status=planning_status,
         tariff_scripts=tariff_scripts if source == "home_assistant" else None,
+        can_manage_tariff_script=lambda request: prefix(request) is None or administrator(request),
     )
 
     oldest_demand_history = partial(_oldest_demand_history, demand)

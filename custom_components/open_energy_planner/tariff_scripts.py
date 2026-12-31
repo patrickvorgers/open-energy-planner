@@ -9,6 +9,21 @@ from aiohttp import ClientError
 from homeassistant.exceptions import HomeAssistantError
 
 _LOGGER = logging.getLogger(__name__)
+QUARTER_SECONDS = 15 * 60
+
+
+def _script_period(job):
+    """Return a bounded pair of aligned timestamps with explicit UTC offsets."""
+    start, end = job.get("start"), job.get("end")
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    if first.utcoffset() is None or last.utcoffset() is None:
+        raise ValueError("A tariff request needs explicit UTC offsets")
+    first_second, last_second = first.timestamp(), last.timestamp()
+    if any(value % QUARTER_SECONDS for value in (first_second, last_second)):
+        raise ValueError("A tariff request needs quarter-aligned boundaries")
+    if not 0 < last_second - first_second <= 200 * QUARTER_SECONDS:
+        raise ValueError("Tariff request duration is outside its supported range")
+    return {"start": start, "end": end}
 
 
 class TariffScriptBridge:
@@ -73,42 +88,29 @@ class TariffScriptBridge:
 
     async def call(self, job):
         """Call only a registered script action and request its response data."""
-        entity = job.get("entity_id")
-        start, end = job.get("start"), job.get("end")
         if job.get("currency") != self.hass.config.currency:
             return None
-        if (
-            not isinstance(entity, str)
-            or not fullmatch(r"script\.[a-z0-9_]{1,120}", entity)
-            or not isinstance(start, str)
-            or not isinstance(end, str)
-        ):
-            return None
-        action = entity.removeprefix("script.")
-        if (
-            action in {"turn_on", "turn_off", "toggle", "reload"}
-            or self.hass.states.get(entity) is None
-            or not self.hass.services.has_service("script", action)
-        ):
+        action = self._registered_script(job.get("entity_id"))
+        if action is None:
             return None
         try:
-            first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
-            if first.utcoffset() is None or last.utcoffset() is None:
-                return None
-            first_second, last_second = first.timestamp(), last.timestamp()
-            if (
-                first_second % 900
-                or last_second % 900
-                or not 0 < last_second - first_second <= 200 * 900
-            ):
-                return None
+            period = _script_period(job)
             async with asyncio.timeout(15):
                 return await self.hass.services.async_call(
-                    "script",
-                    action,
-                    {"start": start, "end": end},
-                    blocking=True,
-                    return_response=True,
+                    "script", action, period, blocking=True, return_response=True
                 )
-        except (HomeAssistantError, TimeoutError, ValueError, TypeError, KeyError):
+        except (HomeAssistantError, TimeoutError, ValueError, TypeError, OverflowError):
             return None
+
+    def _registered_script(self, entity):
+        """Resolve only a reachable, named Home Assistant script action."""
+        if not isinstance(entity, str) or not fullmatch(r"script\.[a-z0-9_]{1,120}", entity):
+            return None
+        action = entity.removeprefix("script.")
+        if action in {"turn_on", "turn_off", "toggle", "reload"}:
+            return None
+        if self.hass.states.get(entity) is None or not self.hass.services.has_service(
+            "script", action
+        ):
+            return None
+        return action

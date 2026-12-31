@@ -1160,18 +1160,24 @@ function loadTariffSource(result) {
     clearScriptTest();
 }
 
-/** Keep source editing and preview aligned with the existing contract edit session. */
-function syncTariffSource(locked = busy || saveState.busy) {
-    const scriptMode = !marketMode();
+/** Display the currency used for this source and explain a market-feed fallback. */
+function syncTariffCurrency(scriptMode) {
     const currency = editing ? draftCurrency() : savedCurrency;
     find("tariff-currency").textContent = currency || message("Currency unavailable");
     find("tariff-currency-unavailable").hidden = Boolean(haCurrency);
     find("tariff-currency-preference").hidden = scriptMode || !haCurrency || currency === haCurrency;
     find("tariff-currency-preference").textContent = haCurrency && currency
         ? message("Home Assistant uses {0}. The OEP price source uses {1}.", haCurrency, currency) : "";
+}
+
+/** Keep source editing and preview aligned with the existing contract edit session. */
+function syncTariffSource(locked = busy || saveState.busy) {
+    const scriptMode = !marketMode();
+    syncTariffCurrency(scriptMode);
     const marketArea = find("market-area");
-    find("contract-identity").hidden = !editing || scriptMode || marketArea.type === "hidden";
-    marketArea.required = !scriptMode && marketArea.type !== "hidden";
+    const showMarketArea = !scriptMode && marketArea.type !== "hidden";
+    find("contract-identity").hidden = !editing || !showMarketArea;
+    marketArea.required = showMarketArea;
     find("contract-editor").classList.toggle("uses-script-tariffs", scriptMode);
     find("tariff-source-settings").hidden = !editing;
     find("tariff-source").disabled = locked || !editing;

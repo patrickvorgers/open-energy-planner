@@ -34,7 +34,6 @@ from open_energy_planner.contracts.wire import (
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
 from open_energy_planner.home_assistant.routes import authorized_recorder_peer
-from open_energy_planner.ingress import administrator, prefix
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.prices.adapters.home_assistant_tariffs import catalogue_document
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
@@ -43,11 +42,6 @@ SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
-
-
-def _can_manage_tariff_script(request):
-    """Require HA administrators on ingress and the app's authenticated standalone identity."""
-    return prefix(request) is None or administrator(request)
 
 
 def _contract_validation_error(error):
@@ -252,6 +246,7 @@ class ContractAPI:
         *,
         planning_status,
         tariff_scripts=None,
+        can_manage_tariff_script=lambda _request: False,
     ):
         """Borrow the app-owned stores and lifecycle callbacks while retaining request-local bonus history faults."""
         self.contracts = contracts
@@ -267,6 +262,7 @@ class ContractAPI:
         self.pending_contract_id = pending_contract_id
         self.planning_status = planning_status
         self.tariff_scripts = tariff_scripts
+        self.can_manage_tariff_script = can_manage_tariff_script
         self.history_issue = None
         self.history_diagnostic = None
         app[NOTIFICATIONS].register("contract-statistics", self.current_statistics_notifications)
@@ -300,7 +296,7 @@ class ContractAPI:
 
     async def start_script_test(self, request):
         """Queue a bounded test only from the administrator's contract editor."""
-        if self.tariff_scripts is None or not _can_manage_tariff_script(request):
+        if self.tariff_scripts is None or not self.can_manage_tariff_script(request):
             raise web.HTTPForbidden(text="Home Assistant script tests require an administrator")
         try:
             body = await request.json()
@@ -338,7 +334,7 @@ class ContractAPI:
 
     async def read_script_test(self, request):
         """Read only the correlated, validated preview; discard late peer replies."""
-        if self.tariff_scripts is None or not _can_manage_tariff_script(request):
+        if self.tariff_scripts is None or not self.can_manage_tariff_script(request):
             raise web.HTTPForbidden()
         job = self.tariff_scripts.test
         if not job or request.match_info["request_id"] != job.request_id:
@@ -566,7 +562,7 @@ class ContractAPI:
             if candidate.tariff_script != self.external_tariff_script or (
                 candidate.tariff_script and current and candidate.currency != current.currency
             ):
-                if not _can_manage_tariff_script(request):
+                if not self.can_manage_tariff_script(request):
                     raise web.HTTPForbidden(
                         text="Changing the tariff script requires an administrator"
                     )
