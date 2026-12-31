@@ -670,9 +670,20 @@ def test_script_contract_preserves_provisional_market_cash(settlement):
     assert first["finalized_at"] is None
 
     assert daily.process(switched, now + timedelta(hours=1), site) == first
+    store.put_frames(
+        (frame(start=END + timedelta(minutes=15)),),
+        {"bindings": bindings(), "seeds": [], "location": None},
+    )
+    recovered = daily.process(switched, now + timedelta(hours=2), site)
+    assert recovered["cash"] == first["cash"]
+    assert recovered["scenarios"] == first["scenarios"]
+    assert recovered["energy"]["grid_import"]["coverage_seconds"] == (
+        first["energy"]["grid_import"]["coverage_seconds"] + 900
+    )
+    assert recovered["evidence_version"] != first["evidence_version"]
     finalized_at = datetime(2026, 10, 26, tzinfo=UTC)
     docs.write("daily-progress.json", {"next": "2026-10-26", "timezone": "UTC"})
-    expected = {**first, "finalized_at": finalized_at.isoformat()}
+    expected = {**recovered, "finalized_at": finalized_at.isoformat()}
     assert daily.process(switched, finalized_at, site) == expected
     assert store.day(finalized=True) == expected
 

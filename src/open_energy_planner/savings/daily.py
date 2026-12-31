@@ -350,13 +350,17 @@ class DailySavings:
         return report
 
     def _report_for_day(self, calculation, start, end):
-        """Keep already priced days while the active source cannot price historic measurements."""
+        """Refresh measured energy while preserving cash already priced under a market source."""
+        current = self.calculate(calculation)
         if calculation.contract.price_basis is PriceBasis.EFFECTIVE:
             retained = self.store.day(after=start, before=end, finalized=False)
             if retained and (retained.get("cash") or {}).get("coverage_seconds"):
-                self.runtime.issue, self.runtime.attention = None, False
-                return retained
-        return self.calculate(calculation)
+                return {
+                    **retained,
+                    "energy": current["energy"],
+                    "evaluated_at": current["evaluated_at"],
+                }
+        return current
 
     def _daily_progress(self, timezone, today):
         """Prepare the chronological cursor and freeze the original local calendar."""
