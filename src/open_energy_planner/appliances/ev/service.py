@@ -127,11 +127,12 @@ def _scheduled_startup(plan, point_id, session, now):
         (row for row in plan.get("ev_context", {}).get("work", []) if row["point_id"] == point_id),
         {},
     )
-    until = (
-        _archived_startup_until(plan, point_id, session)
-        if "continuation_until" in work
-        else started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
-    )
+    continuation = work.get("continuation_until")
+    if continuation and started < instant(continuation):
+        # The opening grant may carry an earlier start. A later ordinary run owns its own clock.
+        until = _archived_startup_until(plan, point_id, session)
+    else:
+        until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
     return until if until and now < until else None
 
 

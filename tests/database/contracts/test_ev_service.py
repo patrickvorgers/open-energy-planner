@@ -747,6 +747,46 @@ def test_scheduled_start_can_overlap_replanning_before_the_first_power_report(se
     assert expired.ready_at == now + timedelta(seconds=155)
 
 
+def test_later_positive_run_gets_its_own_startup_after_an_earlier_continuation(service):
+    """A later ordinary start keeps its grace even if earlier work was allowed to continue."""
+    startup = NOW + timedelta(minutes=15)
+    now = startup + timedelta(seconds=1)
+    body = observations(service)
+    body["at"] = now.isoformat()
+    body["points"][0]["power_w"] = 0
+    service.receive(body, now)
+    service.assign(POINT, CAR, SESSION, now)
+    active = {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}
+    plan_end = (startup + timedelta(minutes=5)).isoformat()
+    plan = {
+        "valid_until": plan_end,
+        "ev_context": {
+            "work": [
+                {
+                    "point_id": POINT,
+                    "continuation_until": (NOW + timedelta(seconds=155)).isoformat(),
+                }
+            ]
+        },
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: active},
+            },
+            {
+                "start": (NOW + timedelta(minutes=5)).isoformat(),
+                "end": startup.isoformat(),
+                "devices": {POINT: {**active, "power_w": 0}},
+            },
+            {"start": startup.isoformat(), "end": plan_end, "devices": {POINT: active}},
+        ],
+    }
+    (replacement,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert replacement.ready_at == now
+    assert replacement.startup_delay_s == 59
+
+
 @pytest.mark.parametrize(
     ("control", "observed_w", "grid_limit_w", "opening_w"),
     [("on_off", 11000, 15000, 11000), ("variable", 7200, 7200, 7200)],

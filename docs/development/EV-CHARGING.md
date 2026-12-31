@@ -465,7 +465,9 @@ allowance. Adjacent plan versions and nonzero setpoint changes do not reset it.
 The planner can provisionally use the start of the still-valid published command
 when a planning boundary falls before that request reaches the next Home
 Assistant capture. A further replacement reads the deadline from the prior
-plan's immutable startup input. The integration admits early startup continuation only while
+plan's immutable startup input while the same opening run continues. A later
+ordinary run after a real stop starts its own allowance. The integration admits
+early startup continuation only while
 its own already-published request still qualifies. The optimizer reserves the
 full requested AC capacity and discounts unconfirmed useful energy during the
 remaining startup time. The independent validator checks both the credited
