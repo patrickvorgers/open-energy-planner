@@ -295,28 +295,34 @@ def resume_pending_transfer(source, target):
                 raise OSError("Complete the destination archive update before replacing it")
             if destination_version == APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
                 prepare_archive_schema(destination, required=True)
-            report_schema_progress(SchemaPhase.VERIFYING)
-            converted = {META, *FORECAST_BLOCK_SET_TABLES}
-            if version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
-                converted.update(
-                    (
-                        DOCUMENT_LINKS,
-                        DOCUMENT_LINK_OWNERS,
-                        DOCUMENT_LINK_TARGETS,
-                        DOCUMENTS,
-                        DOCUMENT_METADATA,
-                    )
-                )
-            counts = {
-                table: original.scalar(select(func.count()).select_from(table))
-                for table in SCHEMA.sorted_tables
-                if table not in converted
-            }
-            _verify_copied_tables(original, destination, counts, lambda *_: None)
-            if version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
-                _verify_transferred_documents(original, destination)
-            verify_forecast_sets(original, destination)
+            _verify_pending_transfer(original, destination, version)
     return True
+
+
+def _verify_pending_transfer(original, destination, version):
+    """Compare the original rows and reconstruct the relationships changed by conversion."""
+    report_schema_progress(SchemaPhase.VERIFYING)
+    converted = {META, *FORECAST_BLOCK_SET_TABLES}
+    has_legacy_snapshots = version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION
+    if has_legacy_snapshots:
+        converted.update(
+            (
+                DOCUMENT_LINKS,
+                DOCUMENT_LINK_OWNERS,
+                DOCUMENT_LINK_TARGETS,
+                DOCUMENTS,
+                DOCUMENT_METADATA,
+            )
+        )
+    counts = {
+        table: original.scalar(select(func.count()).select_from(table))
+        for table in SCHEMA.sorted_tables
+        if table not in converted
+    }
+    _verify_copied_tables(original, destination, counts, lambda *_: None)
+    if has_legacy_snapshots:
+        _verify_transferred_documents(original, destination)
+    verify_forecast_sets(original, destination)
 
 
 def migrate_archive(source, target, *, overwrite_target=False, progress=None):
