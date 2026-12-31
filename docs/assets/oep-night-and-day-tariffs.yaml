@@ -1,5 +1,6 @@
 # OEP request: start (inclusive) and end (exclusive), with UTC offsets.
 # The step is always 15 minutes.
+
 # OEP response:
 # prices:
 #   - start: "2027-01-08T05:30:00+00:00"

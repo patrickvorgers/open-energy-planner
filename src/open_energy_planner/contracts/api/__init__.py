@@ -299,21 +299,7 @@ class ContractAPI:
         if self.tariff_scripts is None or not self.can_manage_tariff_script(request):
             raise web.HTTPForbidden(text="Home Assistant script tests require an administrator")
         try:
-            body = await request.json()
-            if not isinstance(body, dict) or set(body) != {
-                "entity_id",
-                "currency",
-                "expected_version",
-            }:
-                raise ValueError("Invalid script test request")
-            if body["currency"] is None or body["currency"] != self.tariff_scripts.currency:
-                raise ValueError("Use the currency received from Home Assistant")
-            version = self.contracts.current.version if self.contracts.current else None
-            if body["expected_version"] != version:
-                raise ValueError("Contract changed. Reload before testing")
-            request_id = self.tariff_scripts.start_test(
-                body["entity_id"], body["currency"], datetime.now(UTC), version
-            )
+            request_id = self._queue_script_test(await request.json())
         except (ValueError, KeyError) as error:
             raise web.HTTPBadRequest(
                 text=request_error_message(
@@ -331,6 +317,21 @@ class ContractAPI:
                 )
             ) from None
         return web.json_response({"request_id": request_id})
+
+    def _queue_script_test(self, body):
+        """Bind the test to the saved revision and current Home Assistant currency."""
+        if not isinstance(body, dict) or set(body) != {"entity_id", "currency", "expected_version"}:
+            raise ValueError("Invalid script test request")
+        currency = self.tariff_scripts.currency
+        if currency is None or body["currency"] != currency:
+            raise ValueError("Use the currency received from Home Assistant")
+        current = self.contracts.current
+        version = current.version if current else None
+        if body["expected_version"] != version:
+            raise ValueError("Contract changed. Reload before testing")
+        return self.tariff_scripts.start_test(
+            body["entity_id"], currency, datetime.now(UTC), version
+        )
 
     async def read_script_test(self, request):
         """Read only the correlated, validated preview; discard late peer replies."""
@@ -360,13 +361,7 @@ class ContractAPI:
             body = await request.json()
             now = datetime.now(UTC)
             if set(body) == {"scripts", "currency"}:
-                currency = body["currency"]
-                if not isinstance(currency, str) or not fullmatch(r"[A-Z]{3}", currency):
-                    raise ValueError("Invalid Home Assistant currency")
-                scripts = catalogue_document(body["scripts"])
-                self.tariff_scripts.currency = currency
-                self.tariff_scripts.catalogue = scripts
-                self.tariff_scripts.catalogue_at = now
+                self._accept_script_catalogue(body["scripts"], body["currency"], now)
             elif set(body) == {"request_id", "response"}:
                 previous = self.tariff_scripts.accepted
                 self.tariff_scripts.complete(
@@ -379,6 +374,15 @@ class ContractAPI:
         except (ValueError, TypeError, KeyError):
             raise web.HTTPBadRequest(text="Invalid Home Assistant tariff script response") from None
         return web.json_response({"accepted": True})
+
+    def _accept_script_catalogue(self, rows, currency, now):
+        """Validate all peer metadata before replacing the current catalogue."""
+        if not isinstance(currency, str) or not fullmatch(r"[A-Z]{3}", currency):
+            raise ValueError("Invalid Home Assistant currency")
+        scripts = catalogue_document(rows)
+        self.tariff_scripts.currency = currency
+        self.tariff_scripts.catalogue = scripts
+        self.tariff_scripts.catalogue_at = now
 
     def current_notifications(self):
         """Read contract-owned explanations from accepted state without refreshing or persisting inputs."""
@@ -522,12 +526,7 @@ class ContractAPI:
         country = (self.setup_catalogue.value or {}).get("country")
         options = COUNTRY_MARKET_AREA_OPTIONS.get(country)
         if candidate.tariff_script:
-            if self.tariff_scripts is None or candidate.currency != self.tariff_scripts.currency:
-                raise web.HTTPBadRequest(text="Use the currency received from Home Assistant")
-            if country and candidate.market_area not in (country, *(options or ())):
-                raise web.HTTPBadRequest(
-                    text="The script contract must match the Home Assistant country"
-                )
+            self._validate_script_identity(candidate, country, options)
             return
         if country and candidate.market_area not in (options or ()):
             raise web.HTTPBadRequest(
@@ -538,6 +537,15 @@ class ContractAPI:
         ):
             raise web.HTTPBadRequest(
                 text="Contract does not match the active market-price area/currency"
+            )
+
+    def _validate_script_identity(self, candidate, country, options):
+        """Allow local scripts where there is no corresponding market-price feed."""
+        if self.tariff_scripts is None or candidate.currency != self.tariff_scripts.currency:
+            raise web.HTTPBadRequest(text="Use the currency received from Home Assistant")
+        if country and candidate.market_area not in (country, *(options or ())):
+            raise web.HTTPBadRequest(
+                text="The script contract must match the Home Assistant country"
             )
 
     async def configure_contract(self, request):
@@ -558,28 +566,23 @@ class ContractAPI:
             current_version = self.contracts.current.version if self.contracts.current else None
             if body.get("expected_version") != current_version:
                 raise web.HTTPConflict(text="Contract changed. Reload before saving")
-            current = self.contracts.current
-            if candidate.tariff_script != self.external_tariff_script or (
-                candidate.tariff_script and current and candidate.currency != current.currency
-            ):
-                if not self.can_manage_tariff_script(request):
-                    raise web.HTTPForbidden(
-                        text="Changing the tariff script requires an administrator"
-                    )
-                if candidate.tariff_script and (
-                    self.tariff_scripts is None
-                    or not self.tariff_scripts.proved(
-                        candidate.tariff_script,
-                        candidate.currency,
-                        current_version,
-                        datetime.now(UTC),
-                    )
-                ):
-                    raise web.HTTPBadRequest(
-                        text="Test the selected Home Assistant script before saving"
-                    )
+            self._validate_script_change(request, candidate, current_version)
             await self.persist_then_install(self.contracts.save, candidate)
         return await self.contract_settings(request)
+
+    def _validate_script_change(self, request, candidate, current_version):
+        """Require one current administrator test when choosing a script or changing its currency."""
+        current = self.contracts.current
+        changed_script = candidate.tariff_script != self.external_tariff_script
+        changed_currency = current and candidate.currency != current.currency
+        if not changed_script and not (candidate.tariff_script and changed_currency):
+            return
+        if not self.can_manage_tariff_script(request):
+            raise web.HTTPForbidden(text="Changing the tariff script requires an administrator")
+        if candidate.tariff_script and not self.tariff_scripts.proved(
+            candidate.tariff_script, candidate.currency, current_version, datetime.now(UTC)
+        ):
+            raise web.HTTPBadRequest(text="Test the selected Home Assistant script before saving")
 
     async def counter_settings(self, _request):
         """Read confirmed bonus-counter baselines independently from proposed plan volumes."""

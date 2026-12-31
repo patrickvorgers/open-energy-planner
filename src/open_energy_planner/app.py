@@ -1613,6 +1613,31 @@ def _device_runtimes(engine, consumers):
     return appliances, installation, ev, thermal
 
 
+def _explain_planning_input(live, setup_catalogue, reason):
+    """Keep source-specific guidance in planning notices and transition logs."""
+    from .appliances.cycles.notifications import explain_problem as explain_appliance_problem
+    from .appliances.ev.notifications import explain_problem as explain_ev_problem
+    from .home_assistant.notifications import explain_live_problem as explain_measurements
+
+    return (
+        explain_appliance_problem(reason)
+        or explain_ev_problem(reason)
+        or explain_measurements(live, reason, setup_catalogue.value)
+    )
+
+
+def _register_planning_notifications(center, lifecycle, status, current_live, catalogue):
+    """Register planning notices from the same state used by transition logs."""
+    center.register(
+        "planning",
+        partial(_planning_notices, status, lifecycle, center),
+        explain=lambda reason, _detail=None: _explain_planning_input(
+            current_live(), catalogue, reason
+        ),
+        fallback=True,
+    )
+
+
 def create_app(
     directory,
     token,
@@ -1719,30 +1744,10 @@ def create_app(
         """Project the current coordinator state without exposing mutation methods."""
         return _notification_planning_status(repository, live, planner)
 
-    def explain_live_problem(reason, _detail=None):
-        """Keep source-specific actionable context in both planning notices and transition logs."""
-        from .appliances.cycles.notifications import explain_problem as explain_appliance_problem
-        from .appliances.ev.notifications import explain_problem as explain_ev_problem
-        from .home_assistant.notifications import explain_live_problem as explain_measurements
-
-        return (
-            explain_appliance_problem(reason)
-            or explain_ev_problem(reason)
-            or explain_measurements(live, reason, setup_catalogue.value)
-        )
-
     service, solve_capture = _planning_service(directory, source, repository, solver)
     planner = PlanningCoordinator(service, publish, explain=notification_center.explain)
-    notification_center.register(
-        "planning",
-        partial(
-            _planning_notices,
-            planning_status,
-            ha_lifecycle,
-            notification_center,
-        ),
-        explain=explain_live_problem,
-        fallback=True,
+    _register_planning_notifications(
+        notification_center, ha_lifecycle, planning_status, lambda: live, setup_catalogue
     )
     live = _restore_app_live_inputs(
         source,

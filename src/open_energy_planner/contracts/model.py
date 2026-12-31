@@ -215,8 +215,16 @@ class TariffEvidence:
     period_index: int
 
 
+def _effective_rates(price, period):
+    """Apply contract formulas to wholesale prices or preserve supplied final rates."""
+    if price.export_value is not None:
+        return None, price.value, price.export_value
+    spot = price.value
+    return spot, period.import_formula.evaluate(spot), period.export_formula.evaluate(spot)
+
+
 class TariffCalculator:
-    """Translate a wholesale timeline through dated formulas without solver dependencies."""
+    """Translate market and effective price series into billing segments."""
 
     def calculate(
         self, timeline: PriceTimeline, contract: ContractSchedule
@@ -230,18 +238,14 @@ class TariffCalculator:
             for index, period in enumerate(contract.periods):
                 until = min(price.end, period.effective_until or price.end)
                 if period.effective_from <= cursor < until:
-                    already_effective = price.export_value is not None
+                    market, buy, sell = _effective_rates(price, period)
                     result.append(
                         TariffEvidence(
                             cursor,
                             until,
-                            None if already_effective else price.value,
-                            price.value
-                            if already_effective
-                            else period.import_formula.evaluate(price.value),
-                            price.export_value
-                            if already_effective
-                            else period.export_formula.evaluate(price.value),
+                            market,
+                            buy,
+                            sell,
                             price.kind.value,
                             price.native_resolution_minutes,
                             price.source_id,

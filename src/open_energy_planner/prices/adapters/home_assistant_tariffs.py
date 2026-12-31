@@ -128,6 +128,18 @@ class ScriptRequest:
         """Return whether the action can still produce its first accepted response."""
         return not self.rates and self.error is None and now < self.created_at + REQUEST_TIMEOUT
 
+    def needs_refresh(self, now, end):
+        """Refresh after the retry interval or when the original request is too short."""
+        return (not self.pending(now) and now >= self.created_at + REFRESH_INTERVAL) or bool(
+            self.rates and self.slots[-1][1] < end
+        )
+
+    def available_at(self, now):
+        """Only reuse rates that still cover the current instant."""
+        return (
+            self.slots[0][0] <= now < self.rates[-1].end and now < self.created_at + RATE_LIFETIME
+        )
+
     def document(self):
         """Send absolute slot bounds and the selected script over the peer channel."""
         return {
@@ -181,21 +193,15 @@ class TariffScripts:
     def coverage(self, entity, currency, now, end):
         """Schedule one full-horizon action and serve only unexpired matching rates."""
         runtime = self.runtime
-        slots = requested_slots(now, end + COVERAGE_BUFFER)
         same_source = runtime and (runtime.entity, runtime.currency) == (entity, currency)
-        refresh_due = (
-            runtime and not runtime.pending(now) and now >= runtime.created_at + REFRESH_INTERVAL
-        )
-        horizon_extended = runtime and runtime.rates and runtime.slots[-1][1] < end
-        if not same_source or refresh_due or horizon_extended:
+        if not same_source or runtime.needs_refresh(now, end):
+            slots = requested_slots(now, end + COVERAGE_BUFFER)
             self.runtime = self._new_request(entity, currency, slots, now)
         accepted = self.accepted
         if (
             accepted is None
             or (accepted.entity, accepted.currency) != (entity, currency)
-            or now >= accepted.created_at + RATE_LIFETIME
-            or accepted.slots[0][0] > now
-            or accepted.rates[-1].end <= now
+            or not accepted.available_at(now)
         ):
             return (), None
         return accepted.rates, accepted.created_at + RATE_LIFETIME
@@ -241,19 +247,22 @@ class TariffScripts:
 
     def complete(self, request_id, response, now, entity):
         """Accept only a live matching request and remove rejected runtime rates."""
-        for job in (self.test, self.runtime):
-            if job and request_id == job.request_id and job.pending(now):
-                if job is self.runtime and job.entity != entity:
-                    return
-                try:
-                    if response is None:
-                        raise ValueError("The Home Assistant script did not return rates")
-                    job.rates = script_rates(response, job.slots, job.currency)
-                except (ValueError, TypeError, OverflowError) as error:
-                    job.error = str(error)
-                if job is self.runtime:
-                    self.accepted = job if job.rates else None
-                return
+        job = next(
+            (job for job in (self.test, self.runtime) if job and request_id == job.request_id),
+            None,
+        )
+        if job is None or not job.pending(now):
+            return
+        if job is self.runtime and job.entity != entity:
+            return
+        try:
+            if response is None:
+                raise ValueError("The Home Assistant script did not return rates")
+            job.rates = script_rates(response, job.slots, job.currency)
+        except (ValueError, TypeError, OverflowError) as error:
+            job.error = str(error)
+        if job is self.runtime:
+            self.accepted = job if job.rates else None
 
 
 def catalogue_document(rows):
