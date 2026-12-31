@@ -9,6 +9,8 @@ export const dutch = {
     "Home Assistant uses {0}. Your market price source uses {1}.": "Home Assistant gebruikt {0}. Je marktprijsbron gebruikt {1}.",
     "Return the final import and export rates per kWh in your Home Assistant currency. Separate export bonuses are paused with this source.": "Geef de definitieve afname- en terugleverprijzen per kWh in de valuta van Home Assistant terug. Afzonderlijke terugleverbonussen zijn bij deze bron gepauzeerd.",
     "Test script": "Test script",
+    "Test the selected Home Assistant script before saving": "Test het geselecteerde Home Assistant-script voordat je opslaat",
+    "{0} ({1}/kWh)": "{0} ({1}/kWh)",
     "Example script": "Voorbeeldscript",
     "Script rate preview": "Tariefvoorbeeld uit script",
     "Select a script": "Selecteer een script",
