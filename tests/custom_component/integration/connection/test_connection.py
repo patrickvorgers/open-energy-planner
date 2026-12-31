@@ -716,17 +716,29 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
 
 def test_integration_bootstrap_imports_outside_the_event_loop(monkeypatch):
     """Real Home Assistant loads OEP bootstrap and config-entry implementation off-loop."""
-    import custom_components.open_energy_planner as integration
+    from homeassistant.core import HomeAssistant
 
     imported = []
-    original_import = integration.import_module
+    executor = HomeAssistant.async_add_executor_job
 
-    def track_import(name):
-        """Record the integration's dynamic imports while loading the actual modules."""
-        imported.append((name.rsplit(".", 1)[-1], get_ident()))
-        return original_import(name)
+    def track_executor(hass, target, *args):
+        """Record OEP module loading when the real executor actually runs it."""
+        if not (
+            getattr(target, "__module__", None) == "importlib"
+            and args
+            and isinstance(args[0], str)
+            and args[0].startswith(f"custom_components.{DOMAIN}.")
+        ):
+            return executor(hass, target, *args)
 
-    monkeypatch.setattr(integration, "import_module", track_import)
+        def track_import():
+            """Invoke the actual module loader from the executor thread."""
+            imported.append((args[0].rsplit(".", 1)[-1], get_ident()))
+            return target(*args)
+
+        return executor(hass, track_import)
+
+    monkeypatch.setattr(HomeAssistant, "async_add_executor_job", track_executor)
 
     async def scenario():
         """Set up an authenticated entry using the installed Home Assistant."""
