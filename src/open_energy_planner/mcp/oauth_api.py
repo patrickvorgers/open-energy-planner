@@ -91,10 +91,10 @@ def _reply(status=200, body=None, *, challenge=None):
     )
 
 
-async def _rpc(oauth, origin, body, dispatch, run):
+async def _rpc(oauth, origin, body, dispatch):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
     authorization = body.get("authorization")
-    snapshot = await run(oauth.rpc_authorization, origin, authorization)
+    snapshot = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
     if not oauth.current(snapshot):
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
@@ -148,7 +148,7 @@ def register_oauth(app, oauth, dispatch, app_details):
         if operation == "server":
             return _reply(body=server_metadata(origin))
         if operation == "rpc":
-            return await _rpc(oauth, origin, body, dispatch, run)
+            return await _rpc(oauth, origin, body, dispatch)
         if operation == "register":
             args = body.get("args")
             if not isinstance(args, dict):

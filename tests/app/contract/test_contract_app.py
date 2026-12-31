@@ -149,11 +149,22 @@ def test_cancelled_contract_write_installs_successful_revision_before_exiting(
     asyncio.run(scenario())
 
 
-def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_path):
+def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_path, monkeypatch):
     """Preview without writes, apply and correct rates, then preserve the original validated plan and rule revision."""
+
+    parser = contract_api.parse_contract
+    parser_threads = []
+
+    def track_parser(*args, **kwargs):
+        """Observe the thread while running the production contract parser."""
+        parser_threads.append(threading.get_ident())
+        return parser(*args, **kwargs)
+
+    monkeypatch.setattr(contract_api, "parse_contract", track_parser)
 
     async def scenario():
         """Exercise authenticated settings, measured-state assembly, real HiGHS validation and immutable plan history."""
+        event_loop_thread = threading.get_ident()
         async with running(tmp_path) as (session, url):
             state = await configure(session, url)
             await send(session, url, state["measurement_config"])
@@ -161,6 +172,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                 assert (await response.json())["planning"]["reason"] == "contract_not_configured"
             body = settings()
             body["periods"][0]["name"] = "Read-only projection probe"
+            parser_threads.clear()
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 assert response.status == 200
                 preview = await response.json()
@@ -176,10 +188,13 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                     "buy_price": 0.121,
                     "sell_price": -0.02,
                 }
+            assert len(parser_threads) == 1 and parser_threads[0] != event_loop_thread
             assert not list_documents(tmp_path, "contracts")
+            parser_threads.clear()
             async with session.put(url + "/v1/contracts", json=body) as response:
                 assert response.status == 200
                 saved = await response.json()
+            assert len(parser_threads) == 1 and parser_threads[0] != event_loop_thread
             async with session.post(url + "/v1/mcp-access", json={}) as response:
                 assert response.status == 200
                 read_token = (await response.json())["token"]
