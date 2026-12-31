@@ -135,8 +135,8 @@ def encode(value):
     raise TypeError(f"Unsupported snapshot value: {type(value).__name__}")
 
 
-def _omit_unassigned_phase_evidence(problem):
-    """Keep earlier plan evidence readable without inventing phase assignments or caps."""
+def _omit_default_device_evidence(problem):
+    """Omit default device evidence from the original planning document."""
     if problem["connection_phases"] is None:
         problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
@@ -144,6 +144,9 @@ def _omit_unassigned_phase_evidence(problem):
     for row in (*problem["inverters"], *problem["ev_work"]):
         if not row["phase"]:
             row.pop("phase")
+    for work in problem["ev_work"]:
+        if not work["startup_delay_s"]:
+            work.pop("startup_delay_s")
 
 
 class _SnapshotRecordMixin:
@@ -160,10 +163,7 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
-        _omit_unassigned_phase_evidence(record["problem"])
-        for work in record["problem"]["ev_work"]:
-            if not work["startup_delay_s"]:
-                work.pop("startup_delay_s")
+        _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
                 work.pop("continuation_mode")

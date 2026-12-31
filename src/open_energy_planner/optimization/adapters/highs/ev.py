@@ -71,16 +71,24 @@ def _declare_windows(context, work, intervals):
     return controls
 
 
+def _exact_ev_overlap(step, end, left, right, reason):
+    """Allow an EV option only when its billing-segment overlap is exact."""
+    active = overlap_hours(step.start, end, left, right)
+    if active and abs(active - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
+        raise ValueError(reason)
+    return active
+
+
 def _interval_ports(step, work, controls):
     """Project an already refined billing segment onto energy and command expressions."""
     end = step.start + timedelta(hours=step.duration_h)
     ac, stored, maximum_stored, command, active_controls = [], [], [], [], []
     for window, full_on, power, stored_power, tails in controls:
-        hours = overlap_hours(step.start, end, window.start, window.end)
+        hours = _exact_ev_overlap(
+            step, end, window.start, window.end, "EV active window is not exactly refined"
+        )
         if hours == 0:
             continue
-        if abs(hours - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
-            raise ValueError("EV active window is not exactly refined")
         ac.append(power * hours / WATTS_PER_KW)
         credited_hours = work.credited_hours(step.start, end) if work.startup_delay_s else hours
         stored.append(stored_power * credited_hours / WATTS_PER_KW)
@@ -88,19 +96,21 @@ def _interval_ports(step, work, controls):
         command.append(power)
         active_controls.append(full_on)
         for tail_power, seconds, choice in tails:
-            active = overlap_hours(
-                step.start, end, window.start, window.start + timedelta(seconds=seconds)
+            active = _exact_ev_overlap(
+                step,
+                end,
+                window.start,
+                window.start + timedelta(seconds=seconds),
+                "EV stop is not exactly refined",
             )
-            if active and abs(active - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
-                raise ValueError("EV stop is not exactly refined")
+            if not active:
+                continue
             ac.append(tail_power * active / WATTS_PER_KW * choice)
             rate = delivered_power(tail_power, work.delivery_points) / WATTS_PER_KW
-            credited = credited_hours if active and work.startup_delay_s else active
-            stored.append(rate * credited * choice)
+            stored.append(rate * credited_hours * choice)
             maximum_stored.append(rate * active * choice)
-            if active:
-                command.append(tail_power * choice)
-                active_controls.append(choice)
+            command.append(tail_power * choice)
+            active_controls.append(choice)
     return sum(ac), sum(stored), sum(maximum_stored), sum(command), sum(active_controls)
 
 

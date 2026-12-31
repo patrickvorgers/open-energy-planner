@@ -146,6 +146,14 @@ def _connection_changed(coordinator, point_id, state):
     return rotated
 
 
+def _ids_by_entity(sources):
+    """Group shared physical HA entities without losing their configured owners."""
+    result = {}
+    for entity_id, device_id in sources:
+        result.setdefault(entity_id, set()).add(device_id)
+    return result
+
+
 def watch_inputs(coordinator):
     """Watch local EV authority for every configured charge point and vehicle."""
     connections = tuple(
@@ -184,15 +192,9 @@ def watch_inputs(coordinator):
         if point_id in active_points
     }
     by_connection = dict(connections)
-    by_soc = {}
-    for entity_id, vehicle_id in soc_sources:
-        by_soc.setdefault(entity_id, set()).add(vehicle_id)
-    by_power = {}
-    for entity_id, point_id in power_sources:
-        by_power.setdefault(entity_id, set()).add(point_id)
-    by_charging = {}
-    for entity_id, vehicle_id in charging_sources:
-        by_charging.setdefault(entity_id, set()).add(vehicle_id)
+    by_soc = _ids_by_entity(soc_sources)
+    by_power = _ids_by_entity(power_sources)
+    by_charging = _ids_by_entity(charging_sources)
     entities = sorted(by_connection.keys() | by_soc.keys() | by_power.keys() | by_charging.keys())
     if not entities:
         return
@@ -205,19 +207,13 @@ def watch_inputs(coordinator):
         entity_id = event.data["entity_id"]
         point_id = by_connection.get(entity_id)
         withdrawals = set(_soc_withdrawals(coordinator, by_soc.get(entity_id, ())))
-        withdrawals.update(_continuation_withdrawals(coordinator, by_power.get(entity_id, ())))
         changed_vehicles = by_charging.get(entity_id, ())
-        if changed_vehicles:
-            withdrawals.update(
-                _continuation_withdrawals(
-                    coordinator,
-                    {
-                        point["id"]
-                        for point in coordinator.ev.get("points", [])
-                        if point.get("vehicle_id") in changed_vehicles
-                    },
-                )
-            )
+        affected_points = by_power.get(entity_id, set()) | {
+            point["id"]
+            for point in coordinator.ev.get("points", [])
+            if point.get("vehicle_id") in changed_vehicles
+        }
+        withdrawals.update(_continuation_withdrawals(coordinator, affected_points))
         if withdrawals:
             coordinator.withdraw_ev_commands(withdrawals)
         if point_id and _connection_changed(coordinator, point_id, event.data.get("new_state")):
@@ -284,24 +280,27 @@ def _startup_report(coordinator, point_id, session, now):
 def record_requested_charging(coordinator, now):
     """Start the clock on a published off-to-on transition, retaining it across plan versions."""
     command = coordinator.projection.command
-    previous = coordinator.ev_startup
-    current = {}
-    for target in command.devices if command else ():
-        if target.kind != "ev" or not target.power_w or target.power_w <= 0:
-            continue
-        identity = target.vehicle_id, target.session_id
-        existing = previous.get(target.device_id)
-        if existing and existing[:2] == identity:
-            current[target.device_id] = existing
-        else:
-            point = next(row for row in coordinator.ev["points"] if row["id"] == target.device_id)
-            work = _scheduled_work(coordinator.schedule.document or {}, point)
-            started = (
-                None if work and _continuation_power_matches(coordinator, point, work, now) else now
-            )
-            current[target.device_id] = (*identity, started)
+    coordinator.ev_startup = (
+        {
+            target.device_id: _request_start(coordinator, target, now)
+            for target in command.devices
+            if target.kind == "ev" and (target.power_w or 0) > 0
+        }
+        if command
+        else {}
+    )
 
-    coordinator.ev_startup = current
+
+def _request_start(coordinator, target, now):
+    """Reuse the original clock or open an allowance only when charging is unconfirmed."""
+    identity = target.vehicle_id, target.session_id
+    existing = coordinator.ev_startup.get(target.device_id)
+    if existing and existing[:2] == identity:
+        return existing
+    point = next(row for row in coordinator.ev["points"] if row["id"] == target.device_id)
+    work = _scheduled_work(coordinator.schedule.document or {}, point)
+    started = None if work and _continuation_power_matches(coordinator, point, work, now) else now
+    return *identity, started
 
 
 def capture(coordinator, projection, now):
@@ -716,15 +715,8 @@ def _continuation_power_matches(coordinator, point, work, now):
     """Check session power and an optional independent vehicle charging state."""
     if point.get("control") != work["control"] or not point.get("power_entity"):
         return False
-    vehicle = next(
-        (row for row in coordinator.ev.get("vehicles", []) if row["id"] == work["vehicle_id"]),
-        {},
-    )
-    charging_entity = vehicle.get("charging_entity")
-    if charging_entity:
-        state = coordinator.hass.states.get(charging_entity)
-        if state is None or state.state != "on":
-            return False
+    if not _vehicle_confirms_charging(coordinator, work["vehicle_id"]):
+        return False
     connection = coordinator.hass.states.get(point["connected_entity"])
     measured = power_reading(coordinator.hass, point, now)
     if not _power_from_connection(connection, measured):
@@ -738,6 +730,18 @@ def _continuation_power_matches(coordinator, point, work, now):
     return (
         measured.value > 0 and abs(measured.value - work["maximum_w"]) < EV_CONTINUATION_TOLERANCE_W
     )
+
+
+def _vehicle_confirms_charging(coordinator, vehicle_id):
+    """Use a configured vehicle charging sensor as an independent local veto."""
+    vehicle = next(
+        (row for row in coordinator.ev.get("vehicles", []) if row["id"] == vehicle_id), {}
+    )
+    entity_id = vehicle.get("charging_entity")
+    if not entity_id:
+        return True
+    state = coordinator.hass.states.get(entity_id)
+    return state is not None and state.state == "on"
 
 
 def _sync_device_name(hass, entry, row):

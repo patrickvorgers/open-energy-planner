@@ -116,8 +116,8 @@ def _reported_startup(actual, vehicle_id, now):
     return until if started <= now < until else None
 
 
-def _scheduled_startup(plan, point_id, session_id, vehicle_id, now):
-    """Cover the boundary where a valid planned start can precede its first HA capture."""
+def _scheduled_startup(plan, point_id, session, now):
+    """Cover a valid planned start that precedes the reporting of its local request."""
     if not plan or now >= instant(plan["valid_until"]):
         return None
     if any(
@@ -125,23 +125,26 @@ def _scheduled_startup(plan, point_id, session_id, vehicle_id, now):
         for row in plan.get("ev_context", {}).get("work", [])
     ):
         return None
+    started = _contiguous_request_start(plan["steps"], point_id, session, now)
+    until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS) if started else None
+    return until if until and now < until else None
+
+
+def _contiguous_request_start(steps, point_id, session, now):
+    """Find the start of the active positive command, across adjacent command segments."""
     started = None
-    for step in plan["steps"]:
+    for step in steps:
         left, right = instant(step["start"]), instant(step["end"])
         if left > now:
             break
         command = step["devices"].get(point_id, {})
-        if (
-            command.get("session_id") == session_id
-            and command.get("vehicle_id") == vehicle_id
-            and (command.get("power_w") or 0) > 0
-        ):
-            started = started or left
-            if left <= now < right:
-                until = started + timedelta(seconds=EV_STARTUP_GRACE_SECONDS)
-                return until if now < until else None
-        else:
+        command_session = command.get("session_id"), command.get("vehicle_id")
+        if command_session != session or (command.get("power_w") or 0) <= 0:
             started = None
+            continue
+        started = started or left
+        if now < right:
+            return started
     return None
 
 
@@ -155,6 +158,16 @@ def _unconfirmed_startup_power(actual, command, now):
     ):
         return 0
     return max(0, power - (actual.get("power_w") or 0))
+
+
+def _new_deviation(previous, signature, power, captured_at):
+    """Restart deviation timing after changed evidence or a reporting gap."""
+    return (
+        previous is None
+        or previous["signature"] != signature
+        or abs(power - previous["power_w"]) >= EV_POWER_DEVIATION_W
+        or (captured_at - previous["last_seen"]).total_seconds() >= REPORT_MAX_AGE_SECONDS
+    )
 
 
 def _execution_advice(deviation):
@@ -551,19 +564,7 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
-        confirmed = self._vehicle_status_for_dispatch(car) is True
-        dispatch = (
-            timing.available_from(point["control"], actual, (minimum, maximum))
-            if confirmed
-            else timing.earliest_dispatch
-        )
-        startup = None
-        if dispatch != timing.now:
-            startup = _reported_startup(actual, car["id"], timing.now) or _scheduled_startup(
-                timing.current_plan, point["id"], actual["session_id"], car["id"], timing.now
-            )
-            if startup is not None:
-                dispatch = timing.now
+        dispatch, startup = self._admitted_dispatch(point, actual, car, (minimum, maximum), timing)
         ready = min(
             max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
@@ -584,6 +585,19 @@ class EVService:
             phase,
             startup_delay_s=max(0, ((startup or ready) - ready).total_seconds()),
         )
+
+    def _admitted_dispatch(self, point, actual, car, limits, timing):
+        """Keep an ordinary start window unless the session is running or still starting."""
+        if (
+            self._vehicle_status_for_dispatch(car) is True
+            and timing.available_from(point["control"], actual, limits) == timing.now
+        ):
+            return timing.now, None
+        session = actual["session_id"], car["id"]
+        startup = _reported_startup(actual, car["id"], timing.now) or _scheduled_startup(
+            timing.current_plan, point["id"], session, timing.now
+        )
+        return (timing.now, startup) if startup else (timing.earliest_dispatch, None)
 
     def _vehicle_status_for_dispatch(self, car):
         """Use the current configured status as a veto independently of its report age."""
@@ -843,12 +857,7 @@ class EVService:
             return None
         signature = (actual.get("session_id"), expected)
         previous = self.power_deviations.get(point_id)
-        if (
-            previous is None
-            or previous["signature"] != signature
-            or abs(power - previous["power_w"]) >= EV_POWER_DEVIATION_W
-            or (captured_at - previous["last_seen"]).total_seconds() >= REPORT_MAX_AGE_SECONDS
-        ):
+        if _new_deviation(previous, signature, power, captured_at):
             previous = {
                 "signature": signature,
                 "power_w": power,
