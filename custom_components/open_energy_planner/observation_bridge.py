@@ -43,6 +43,7 @@ class ObservationBridge:
             for binding in self.bindings
             if battery_override_id(binding.key)
         }
+        self.battery_override_boundary = None
         self._battery_override_states = {
             entity: self._override_is_on(self.states.get(entity))
             for entity in self.battery_override_sources.values()
@@ -60,7 +61,12 @@ class ObservationBridge:
             for identity, entity in self.battery_override_sources.items()
             if self._override_is_on(self.states.get(entity))
         )
-        return document.get("battery_power_overrides", []) == active
+        if self.battery_override_sources and self.battery_override_boundary is None:
+            return False
+        return (
+            document.get("battery_power_overrides", []) == active
+            and document.get("battery_override_boundary") == self.battery_override_boundary
+        )
 
     def observe_grid_mode(self, entity_id, now):
         """Record each confirmed transition before debounced observation transport."""
@@ -100,15 +106,22 @@ class ObservationBridge:
 
     def source_changed(self, entity_id, state, now):
         """Return whether a local event invalidates the previously installed commands."""
-        if entity_id == self.island_entity:
-            return self.record_grid_mode(state.state if state is not None else None, now)
-        if entity_id in self._battery_override_states:
-            active = self._override_is_on(state)
-            previous = self._battery_override_states[entity_id]
-            self._battery_override_states[entity_id] = active
-            if active != previous:
-                return True
-        return not self.required_entity_ready(entity_id, now)
+        grid_changed = entity_id == self.island_entity and self.record_grid_mode(
+            state.state if state is not None else None, now
+        )
+        override_changed = self._observe_battery_override(entity_id, state, now)
+        return grid_changed or override_changed or not self.required_entity_ready(entity_id, now)
+
+    def _observe_battery_override(self, entity_id, state, now):
+        """Keep the last effective transition even when later events coalesce into one report."""
+        if entity_id not in self._battery_override_states:
+            return False
+        active = self._override_is_on(state)
+        if active == self._battery_override_states[entity_id]:
+            return False
+        self._battery_override_states[entity_id] = active
+        self.battery_override_boundary = now.isoformat()
+        return True
 
     def _requires(self, key, required):
         """Keep battery measurements required while the disconnected grid may be unavailable."""
@@ -142,6 +155,9 @@ class ObservationBridge:
             "readings": readings,
             "issues": [asdict(issue) for issue in batch.issues],
         }
+        if self.battery_override_sources:
+            self.battery_override_boundary = self.battery_override_boundary or now.isoformat()
+            document["battery_override_boundary"] = self.battery_override_boundary
         if location is not None:
             document["location"] = location
         ready = not any(self._requires(issue.key, issue.required) for issue in batch.issues)

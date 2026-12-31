@@ -341,15 +341,17 @@ def test_override_transitions_withdraw_commands_and_request_a_new_round():
     )
     live.configuration = config
 
-    for seconds, value, planning_calls in (
-        (0, 0, 1),
-        (1, 1, 2),
-        (2, 1, 2),
-        (3, None, 3),
-        (4, 0, 3),
+    for seconds, value, boundary, planning_calls in (
+        (0, 0, 0, 1),
+        (1, 1, 1, 2),
+        (2, 1, 1, 2),
+        (3, 1, 3, 3),
+        (4, None, 4, 4),
+        (5, 0, 4, 4),
     ):
         now = clock[0] = NOW + timedelta(seconds=seconds)
         body = report_body(config, now=now)
+        body["battery_override_boundary"] = (NOW + timedelta(seconds=boundary)).isoformat()
         reading = body["readings"].pop()
         if value is None:
             body["issues"].append({**role, "reason": "unavailable"})
@@ -360,9 +362,13 @@ def test_override_transitions_withdraw_commands_and_request_a_new_round():
 
     assert (
         planner.invalidate.call_args_list
-        == [call("battery_power_override_changed", block_text=None)] * 2
+        == [call("battery_power_override_changed", block_text=None)] * 3
     )
-    assert repository.invalidate_plan.call_count == 2
+    assert repository.invalidate_plan.call_count == 3
+    assert (
+        planner.submit.call_args.args[0].battery_override_boundary
+        == (NOW + timedelta(seconds=4)).isoformat()
+    )
 
 
 @pytest.mark.parametrize("required_measurement", [False, True])

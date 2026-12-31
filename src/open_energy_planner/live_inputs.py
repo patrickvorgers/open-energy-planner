@@ -68,7 +68,7 @@ def _battery_override_states(report):
         {}
         if report is None
         else {
-            reading.key: reading.value == 1
+            reading.key: {"entity_id": reading.entity_id, "active": reading.value == 1}
             for reading in report.readings
             if battery_override_key(reading.key)
         }
@@ -77,7 +77,16 @@ def _battery_override_states(report):
 
 def _active_overrides(states):
     """An unavailable override has the same planning effect as off."""
-    return {key for key, active in states.items() if active}
+    return {key for key, state in states.items() if state["active"]}
+
+
+def _battery_override_changed(previous, current):
+    """Treat a coalesced transition and an effective state change as new command authority."""
+    return (
+        previous.battery_override_boundary != current.battery_override_boundary
+        or _active_overrides(_battery_override_states(previous))
+        != _active_overrides(_battery_override_states(current))
+    )
 
 
 class ObservationState(Protocol):
@@ -318,12 +327,10 @@ class LiveInputs:
         """Reject reordered reports before replacing the current capture."""
         if self.report is not None and report.captured_at <= self.report.captured_at:
             raise ValueError("Observation reports must advance capture time")
-        first_capture = self.report is None
-        previous_overrides = _battery_override_states(self.report)
+        previous = self.report
+        first_capture = previous is None
         self.report = report
-        if not first_capture and _active_overrides(previous_overrides) != _active_overrides(
-            _battery_override_states(report)
-        ):
+        if previous is not None and _battery_override_changed(previous, report):
             self.invalidate("battery_power_override_changed")
         self._accept_island_mode(report)
         if first_capture:

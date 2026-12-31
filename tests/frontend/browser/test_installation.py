@@ -4056,15 +4056,33 @@ def test_battery_power_schedule_sections_and_saved_limits(app_page):
     images.mkdir(parents=True, exist_ok=True)
     layout = editor.locator('[data-battery-section="power"]')
     _capture_battery_time_limits(page, layout, images, "installation-editor")
+    replacement = _choose_battery_power_override(
+        page, url, catalogue, entity="switch.battery_quiet_override"
+    )
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert (
+        read_settings(page, url)["installation"]["batteries"][0]["power_schedule"][
+            "override_entity"
+        ]
+        == replacement
+    )
+    summary = page.locator("#installation-summary-content")
+    expect(summary).to_contain_text(replacement)
+    expect(
+        summary.get_by_text("Time window applies: Home Assistant entity unavailable", exact=True)
+    ).to_be_visible()
+    installation_area(page, 2, edit=True)
     toggle.uncheck()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert "power_schedule" not in read_settings(page, url)["installation"]["batteries"][0]
 
 
-def _choose_battery_power_override(page, url, catalogue):
+def _choose_battery_power_override(
+    page, url, catalogue, *, entity="input_boolean.skip_battery_limits"
+):
     """Offer the helper only in the real on-demand chooser response."""
-    entity = "input_boolean.skip_battery_limits"
     candidates = [
         {
             "entity_id": identity,
@@ -4075,7 +4093,7 @@ def _choose_battery_power_override(page, url, catalogue):
             "device_id": "",
         }
         for identity, label in (
-            (entity, "Skip battery limits"),
+            ("input_boolean.skip_battery_limits", "Skip battery limits"),
             ("switch.battery_quiet_override", "Battery quiet override"),
             ("binary_sensor.normal_power_requested", "Normal power requested"),
         )
@@ -4098,9 +4116,10 @@ def _choose_battery_power_override(page, url, catalogue):
     ).ok
     page.clock.fast_forward(1000)
     expect(dialog.get_by_text("3 sensors", exact=True).first).to_be_visible()
-    dialog.get_by_role("searchbox").fill("Skip battery limits")
+    dialog.get_by_role("searchbox").fill(entity)
     choose_sensor_in_dialog(dialog, entity)
-    catalogue["entities"].append(candidates[0])
+    if not any(row["entity_id"] == entity for row in catalogue["entities"]):
+        catalogue["entities"].append(next(row for row in candidates if row["entity_id"] == entity))
     return entity
 
 
@@ -4114,6 +4133,7 @@ def _assert_battery_override_status(page, url):
         (1, "Time window skipped"),
         (0, "Time window applies"),
         (None, "Time window applies: Home Assistant entity unavailable"),
+        (1, "Time window skipped"),
     ):
         _post_battery_override(page, url, headers, config, value)
         wait_for_product_reads(page)

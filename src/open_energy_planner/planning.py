@@ -178,6 +178,7 @@ class _SnapshotRecordMixin:
             record["problem"].pop("monthly_peak")
         for field, absent in (
             ("solver_budget_s", None),
+            ("battery_override_boundary", None),
             ("financial_tolerance", None),
             ("island_start_entities", ()),
         ):
@@ -248,6 +249,7 @@ class InputSnapshot(_SnapshotRecordMixin):
     future_expiry_source: str | None = None
     solver_budget_s: int | None = None
     grid_mode_boundary: str | None = None
+    battery_override_boundary: str | None = None
     island_mode: bool = False
     island_start_entities: tuple[str, ...] = ()
 
@@ -969,14 +971,28 @@ def _planning_failure_reason(snapshot, outcome):
     return outcome.reason or "no_usable_plan"
 
 
+def _battery_schedule_zones(snapshot):
+    """Bind the time zones used to apply the local daily windows in the solver."""
+    return {
+        unit.device_id: unit.schedule_timezone
+        for unit in snapshot.problem.batteries
+        if unit.power_schedule is not None
+    }
+
+
 def _authority_boundary_changed(original, current):
     """Reject a candidate prepared for a different configuration, strategy or grid transition."""
     if (original.config_revision, original.strategy) != (current.config_revision, current.strategy):
         return "configuration_changed"
     if original.grid_mode_boundary != current.grid_mode_boundary:
         return "island_mode_changed"
-    if original.battery_power_overrides != current.battery_power_overrides:
+    if (
+        original.battery_override_boundary != current.battery_override_boundary
+        or original.battery_power_overrides != current.battery_power_overrides
+    ):
         return "battery_power_override_changed"
+    if _battery_schedule_zones(original) != _battery_schedule_zones(current):
+        return "configuration_changed"
     if original.island_start_entities != current.island_start_entities:
         return "island_permissions_changed"
     return None

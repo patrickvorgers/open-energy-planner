@@ -2,8 +2,10 @@
 
 import asyncio
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+
+import pytest
 
 from custom_components.open_energy_planner import observation_push
 from custom_components.open_energy_planner.observation_bridge import ObservationBridge
@@ -59,12 +61,13 @@ def bridge(revision, *entities, maximum_age_s=300):
     )
 
 
-def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
-    """HA refuses a command based on the bypass once its on-state disappears."""
-    entity = "input_boolean.skip_battery_limits"
+@pytest.mark.parametrize("shared", [False, True])
+def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan(shared):
+    """One observation boundary preserves effective transitions, including a shared grid source."""
+    entity = "binary_sensor.skip_battery_limits" if shared else "input_boolean.skip_battery_limits"
     key = "battery.my-battery.skip"
     now = datetime.now(UTC)
-    states = {entity: SimpleNamespace(state="off")}
+    states = {}
     configuration = {
         "revision": "install",
         "bindings": [
@@ -79,20 +82,41 @@ def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
             }
         ],
     }
+    if shared:
+        configuration["bindings"].append(
+            {**configuration["bindings"][0], "key": "grid.island_mode"}
+        )
     bridge = ObservationBridge(states, configuration)
-    active_plan = {"battery_power_overrides": ["my-battery"]}
-    assert bridge.island_entity is None
-    assert bridge.admits_battery_overrides({})
-    states[entity] = SimpleNamespace(state="on")
-    assert bridge.source_changed(entity, states[entity], now)
-    assert not bridge.source_changed(entity, states[entity], now)
-    assert bridge.admits_battery_overrides(active_plan)
-    assert not bridge.admits_battery_overrides({})
-    states[entity] = SimpleNamespace(state="unavailable")
-    assert bridge.source_changed(entity, states[entity], now)
-    assert not bridge.admits_battery_overrides(active_plan)
-    assert bridge.admits_battery_overrides({})
-    assert not bridge.source_changed(entity, None, now)
+    _, captured = bridge.capture(now)
+    boundary = {"battery_override_boundary": captured["battery_override_boundary"]}
+    assert bridge.island_entity == (entity if shared else None)
+    assert bridge.admits_battery_overrides(boundary)
+    for seconds, value in ((1, "on"), (2, "off"), (3, "on")):
+        at = now + timedelta(seconds=seconds)
+        states[entity] = SimpleNamespace(state=value)
+        assert bridge.source_changed(entity, states[entity], at)
+        assert not bridge.source_changed(entity, states[entity], at)
+        if seconds == 1:
+            old_active = {
+                "battery_power_overrides": ["my-battery"],
+                "battery_override_boundary": at.isoformat(),
+            }
+            assert bridge.admits_battery_overrides(old_active)
+    assert not bridge.admits_battery_overrides(old_active)
+    current_active = {**old_active, "battery_override_boundary": at.isoformat()}
+    assert bridge.admits_battery_overrides(current_active)
+    states.pop(entity)
+    unavailable = now + timedelta(seconds=4)
+    assert bridge.source_changed(entity, None, unavailable)
+    assert not bridge.admits_battery_overrides(current_active)
+    _, captured = bridge.capture(unavailable)
+    assert captured["battery_override_boundary"] == unavailable.isoformat()
+    assert bridge.admits_battery_overrides(
+        {"battery_override_boundary": captured["battery_override_boundary"]}
+    )
+    assert not bridge.source_changed(entity, None, unavailable)
+    if shared:
+        assert bridge.island_reading[0] == "on"
 
 
 def test_selected_events_are_coalesced_and_listener_is_replaced(monkeypatch):

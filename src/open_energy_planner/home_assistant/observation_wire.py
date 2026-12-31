@@ -243,8 +243,13 @@ def parse_report(body, configuration, now):
         for raw in raw_issues
     )
     location = _parse_report_location(body.get("location"))
+    boundary = body.get("battery_override_boundary")
+    if boundary is not None:
+        if not any(battery_override_key(key) for key in specs):
+            raise ValueError("Battery power override boundary requires a configured source")
+        boundary = stamp(boundary, captured).isoformat()
     return ObservationReport(
-        str(uuid4()), configuration.revision, captured, readings, issues, location
+        str(uuid4()), configuration.revision, captured, readings, issues, location, boundary
     )
 
 

@@ -79,6 +79,7 @@ class ObservationReport:
     readings: tuple[Observation, ...]
     issues: tuple[ObservationIssue, ...]
     location: SiteLocation | None = None
+    battery_override_boundary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -253,6 +254,7 @@ class SnapshotAssembler:
             demand_evidence=basis.demand_evidence,
             solar_evidence=basis.solar_evidence,
             site_location=report.location,
+            battery_override_boundary=report.battery_override_boundary,
             future_valid_until=basis.valid_until,
             future_expiry_source=basis.expiry_source,
         )

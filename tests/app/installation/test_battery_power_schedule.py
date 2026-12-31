@@ -14,7 +14,7 @@ from open_energy_planner.installation.storage import parse, parse_edit, sources
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval, Status
-from open_energy_planner.planning import InputSnapshot
+from open_energy_planner.planning import InputSnapshot, _authority_boundary_changed
 from open_energy_planner.runtime.diagnostics.solver_replay import restore_problem
 from open_energy_planner.savings.context import physical_context
 from open_energy_planner.solar.calculation.model import SolarConfiguration, SolarInverter
@@ -190,9 +190,14 @@ def test_home_assistant_override_changes_the_solved_and_published_limits(entity)
         assert unit.power_schedule == schedule
         assert unit.power_schedule_overridden is overridden
         assert unit.terminal_power_limits(START) == ((2000, 2000) if overridden else (1000, 0))
-        problem = replace(basis.problem, intervals=basis.problem.intervals[:2])
+        intervals = tuple(
+            replace(step, buy_price=1, load_kwh=0.5) for step in basis.problem.intervals[:2]
+        )
+        problem = replace(basis.problem, intervals=intervals)
         result = HighsSolver().solve(problem)
         costs = validate(problem, result.plan)
+        discharged = [flow.batteries[0].discharge_kwh for flow in result.plan.flows]
+        assert discharged == pytest.approx([0.5, 0.5] if overridden else [0, 0])
         snapshot = InputSnapshot(
             "override", configuration.revision, START, report.version, "forecast", "prices", problem
         )
@@ -203,6 +208,33 @@ def test_home_assistant_override_changes_the_solved_and_published_limits(entity)
         )
         restored = physical_context(plan)
         assert restored.batteries == problem.batteries
+
+
+def test_in_flight_battery_plan_cannot_publish_after_timezone_change():
+    """Reject the original solve if the same local window maps to new UTC quarters."""
+    problem = installation_problem(
+        (Interval(START, 0.25, 0.2, 0, 0, 0),),
+        Battery(5, 2, charge_limit_w=2000, discharge_limit_w=2000),
+    )
+    unit = replace(
+        problem.batteries[0],
+        power_schedule=BatteryPowerSchedule(1320, 420, 1000),
+        schedule_timezone="Europe/Amsterdam",
+    )
+    original = InputSnapshot(
+        "zone",
+        "config",
+        START,
+        "measurement",
+        "forecast",
+        "prices",
+        replace(problem, batteries=(unit,)),
+    )
+    changed = replace(
+        original, problem=replace(problem, batteries=(replace(unit, schedule_timezone="UTC"),))
+    )
+    assert _authority_boundary_changed(original, original) is None
+    assert _authority_boundary_changed(original, changed) == "configuration_changed"
 
 
 def test_follow_grid_uses_the_scheduled_caps_across_a_boundary():

@@ -106,7 +106,8 @@ function appendBatteryTimeLimitFacts(list, battery, config) {
     if (!entity) return;
     const metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity);
     const label = metadata ? `${sourceName(metadata, message("Sensor"))} (${entity})` : entity;
-    const state = config.battery_power_override_status?.[`battery.${battery.device_id}.skip`];
+    const report = config.battery_power_override_status?.[`battery.${battery.device_id}.skip`];
+    const state = report?.entity_id === entity ? report.active : null;
     const effect = state === true ? "Time window skipped" : state === false
         ? "Time window applies" : "Time window applies: Home Assistant entity unavailable";
     summaryFact(list, "Time limit override", label);
