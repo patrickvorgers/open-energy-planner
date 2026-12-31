@@ -106,15 +106,19 @@ def _settlement_frames(pending, body, now):
 
 def _parse_capture_frames(body, *, sparse, timing):
     """Require the exact bounded response shape and decode each measured frame."""
-    if set(body) != {"request_version", "frames", "imports", "exports"} | (
-        {"scanned_until"} if sparse else set()
-    ) | ({"battery_timing"} if timing else set()):
+    keys = {"request_version", "frames", "imports", "exports"}
+    if timing:
+        if set(body) != keys | {"scanned_until", "battery_timing"} or body["frames"] != []:
+            raise ValueError("Invalid battery timing response")
+        return ()
+    if sparse:
+        keys.add("scanned_until")
+    if set(body) != keys:
         raise ValueError("Invalid settlement response")
     frames = body["frames"]
     if (
         not isinstance(frames, list)
         or not (0 if sparse else 1) <= len(frames) <= MAX_BATCH_INTERVALS
-        or (timing and (frames or not sparse))
     ):
         raise ValueError("Invalid settlement batch")
     return tuple(parse_frame(row) for row in frames)
@@ -210,6 +214,18 @@ def capture_start(instant):
     """Start at the first complete quarter after publication, preserving an exactly aligned midnight."""
     boundary = quarter(instant)
     return boundary if instant == boundary else boundary + SETTLEMENT_INTERVAL
+
+
+def _timing_boundaries(gaps, first, last):
+    """Yield the left edges of recoverable quarters whose full pair fits the day."""
+    for gap in gaps:
+        if gap["reason"] != TIMING_GAP:
+            continue
+        boundary = max(first, capture_start(datetime.fromisoformat(gap["start"])))
+        gap_end = datetime.fromisoformat(gap["end"])
+        while boundary < gap_end and boundary + SETTLEMENT_INTERVAL <= last:
+            yield boundary
+            boundary += SETTLEMENT_INTERVAL
 
 
 @dataclass(frozen=True)
@@ -406,18 +422,13 @@ class SavingsRuntime:
         earliest = max(cursor, datetime.fromisoformat(report["start"]))
         first = capture_start(earliest) + SETTLEMENT_INTERVAL
         last = min(recorded_until, datetime.fromisoformat(report["end"]))
-        for gap in gaps:
-            if gap["reason"] != TIMING_GAP:
+        for boundary in _timing_boundaries(gaps, first, last):
+            if boundary_key(boundary) in evidence:
                 continue
-            boundary = max(first, capture_start(datetime.fromisoformat(gap["start"])))
-            gap_end = min(datetime.fromisoformat(gap["end"]), last)
-            while boundary < gap_end and boundary + SETTLEMENT_INTERVAL <= last:
-                start, end = boundary - SETTLEMENT_INTERVAL, boundary + SETTLEMENT_INTERVAL
-                if boundary_key(boundary) not in evidence:
-                    context = self._timing_context(start, boundary, end)
-                    if context is not None:
-                        return CaptureWindow(start, end, timing_context=context)
-                boundary += SETTLEMENT_INTERVAL
+            start, end = boundary - SETTLEMENT_INTERVAL, boundary + SETTLEMENT_INTERVAL
+            context = self._timing_context(start, boundary, end)
+            if context is not None:
+                return CaptureWindow(start, end, timing_context=context)
         return None
 
     def _timing_context(self, start, boundary, end):
@@ -491,7 +502,7 @@ class SavingsRuntime:
         frames, start, scanned = _settlement_frames(pending, body, now)
         _validate_meter_bindings(pending["bindings"], body, frames)
         if pending.get("battery_timing"):
-            self._receive_timing(pending, body, start, scanned, now)
+            self._receive_timing(pending, body, (start, scanned), now)
             return
         context = json.loads(
             json.dumps(
@@ -523,8 +534,9 @@ class SavingsRuntime:
             if start < previous:
                 self.documents.write("recovery.json", {"end": scanned.isoformat()})
 
-    def _receive_timing(self, pending, body, start, scanned, now):
+    def _receive_timing(self, pending, body, window, now):
         """Commit a comparison witness and recovery cursor independently of raw quarter frames."""
+        start, scanned = window
         boundary = start + SETTLEMENT_INTERVAL
         if (
             start != quarter(start)

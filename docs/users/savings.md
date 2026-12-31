@@ -58,7 +58,8 @@ If the battery charge meter reports a step late, Savings may use Home Assistant'
 recorded battery power to estimate how much charging belongs in the preceding
 quarter. Both quarters keep their own electricity rates. Only the comparison
 without the battery is estimated this way. Meter readings and actual grid costs
-remain as recorded. This can fill gaps while the daily result is provisional.
+remain as recorded. This can fill gaps between quarters in the same local day
+while that day's result is provisional.
 If the timing evidence or either quarter's prices are missing, the gap remains.
 If Savings reports negative household consumption, check the battery, grid and
 solar meter histories around the affected quarter in Home Assistant.

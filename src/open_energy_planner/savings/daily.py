@@ -460,7 +460,7 @@ class DailySavings:
                     totals.scenarios, cursor, frame.start, MISSING_MEASUREMENTS
                 )
             priced = self._price_frame(
-                frame, row["context"], tariff_evidence, totals, comparison_frame
+                (frame, comparison_frame), row["context"], tariff_evidence, totals
             )
             totals.record(frame, priced)
             cursor = frame.end
@@ -505,8 +505,9 @@ class DailySavings:
             return False
         return True
 
-    def _price_frame(self, frame, context, tariff_evidence, totals, comparison_frame=None):
+    def _price_frame(self, frames, context, tariff_evidence, totals):
         """Keep measured energy and price eligible scenarios, recording frame-wide evidence failures."""
+        frame, comparison_frame = frames
         contract, market_rows, check_market = tariff_evidence
         priced = _FrameAccounting(
             totals.price_versions, comparison_estimated=comparison_frame is not None
@@ -515,14 +516,15 @@ class DailySavings:
             bindings = context["bindings"]
             add_energy(totals.energy, frame, bindings)
             check_market(context, frame.start, contract)
-            self._bill_frame(frame, context, (contract, market_rows), priced, comparison_frame)
+            self._bill_frame(frames, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:
             reason = self._problem(error)
             priced.missing_reasons = dict.fromkeys(SCENARIOS, reason)
         return priced
 
-    def _bill_frame(self, frame, context, tariff_evidence, priced, comparison_frame):
+    def _bill_frame(self, frames, context, tariff_evidence, priced):
         """Price each available scenario while retaining independent failures."""
+        frame, comparison_frame = frames
         contract, market_rows = tariff_evidence
         bindings = context["bindings"]
         flows = {}

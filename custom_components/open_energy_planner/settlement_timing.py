@@ -24,8 +24,9 @@ def _quantity(state, factors):
     return value if isfinite(value) else None
 
 
-def _charge_energy(states, start, boundary, end, inverted):
+def _charge_energy(states, step, boundary, inverted):
     """Integrate observed charge before and after the boundary without filling power gaps."""
+    start, end = step
     timestamps = [state.last_updated for state in states]
     first = bisect_right(timestamps, start) - 1
     last = bisect_left(timestamps, end)
@@ -45,8 +46,9 @@ def _charge_energy(states, start, boundary, end, inverted):
     return before_kwh, after_kwh
 
 
-def _counter_witness(meter, counters, power, start, boundary, end, inverted):
+def _counter_witness(counters, power, window, inverted):
     """Pair adjacent real counter observations straddling a single quarter boundary."""
+    start, boundary, end = window
     position = bisect_right([state.last_updated for state in counters], boundary)
     if not 0 < position < len(counters):
         return None
@@ -58,11 +60,10 @@ def _counter_witness(meter, counters, power, start, boundary, end, inverted):
     previous_kwh, next_kwh = (_quantity(state, COUNTER_UNITS) for state in (before, after))
     if previous_kwh is None or next_kwh is None or not 0 <= previous_kwh < next_kwh:
         return None
-    split = _charge_energy(power, before.last_updated, boundary, after.last_updated, inverted)
+    split = _charge_energy(power, (before.last_updated, after.last_updated), boundary, inverted)
     if split is None:
         return None
     return [
-        meter,
         before.last_updated.isoformat(),
         after.last_updated.isoformat(),
         previous_kwh,
@@ -91,20 +92,10 @@ def read_battery_timing(hass, meters, window):
         ).get(entity, ())
         if len(readings) <= MAX_READINGS_PER_METER:
             states[entity] = readings
-    boundary = start + QUARTER
-    return [
-        witness
-        for charge, (power, inverted) in meters.items()
-        if (
-            witness := _counter_witness(
-                charge,
-                states.get(charge, ()),
-                states.get(power, ()),
-                start,
-                boundary,
-                end,
-                inverted,
-            )
-        )
-        is not None
-    ]
+    window = start, start + QUARTER, end
+    witnesses = []
+    for charge, (power, inverted) in meters.items():
+        witness = _counter_witness(states.get(charge, ()), states.get(power, ()), window, inverted)
+        if witness is not None:
+            witnesses.append([charge, *witness])
+    return witnesses

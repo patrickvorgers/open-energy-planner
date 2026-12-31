@@ -202,27 +202,56 @@ def test_daily_contract_gap_still_requests_action_after_an_unknown_evidence_fail
     assert savings.runtime.issue == "Contract coverage is missing"
 
 
-@pytest.mark.parametrize(
-    "case", ["valid", "no_price", "reset", "wrong_counter", "power_mismatch", "changed_binding"]
-)
-def test_provisional_day_recovers_late_battery_meter_after_restart(tmp_path, monkeypatch, case):
-    """Shift 0.6 kWh to the first quarter for comparison, pricing it at 0.20 instead of 0.40."""
+def _late_battery_quarters():
+    """Create a 1 kWh charge increment whose late attribution makes the second quarter negative."""
     boundary = START + timedelta(minutes=15)
-    end = boundary + timedelta(minutes=15)
-    now = START + timedelta(days=1)
-    charge, power = "sensor.charge", "sensor.power"
+    charge = "sensor.charge"
     before = frame(imported_kwh=1)
     after = frame(start=boundary, imported_kwh=0.44)
     before = replace(before, channels={**before.channels, charge: 0})
     after = replace(after, channels={**after.channels, charge: 1}, meter_start={charge: 99})
     selected = bindings()
     selected["terms"].append({"entity_id": charge, "sign": -1})
-    selected["batteries"][0].update(charge_energy_entity=charge, power_entity=power)
+    selected["batteries"][0].update(charge_energy_entity=charge, power_entity="sensor.power")
     context = {
         "bindings": selected,
         "location": None,
         "market_identity": {"currency": "EUR", "market_area": "NL"},
     }
+    return before, after, context
+
+
+def _timing_reply(pending, boundary, case):
+    """Represent Recorder's original 99 to 100 kWh step with 0.6 kWh before the boundary."""
+    counter, counter_end = {"reset": (99, 2), "wrong_counter": (40, 41)}.get(case, (99, 100))
+    witness = [
+        "sensor.charge",
+        (boundary - timedelta(minutes=6)).isoformat(),
+        (boundary + timedelta(minutes=4)).isoformat(),
+        counter,
+        counter_end,
+        0.25 if case == "power_mismatch" else 0.6,
+        0.4,
+    ]
+    return {
+        "request_version": pending["version"],
+        "frames": [],
+        "imports": pending["bindings"]["imports"],
+        "exports": pending["bindings"]["exports"],
+        "scanned_until": pending["end"],
+        "battery_timing": [witness],
+    }
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "no_price", "reset", "wrong_counter", "power_mismatch", "changed_binding"]
+)
+def test_provisional_day_recovers_late_battery_meter_after_restart(tmp_path, monkeypatch, case):
+    """Shift 0.6 kWh to the first quarter for comparison, pricing it at 0.20 instead of 0.40."""
+    before, after, context = _late_battery_quarters()
+    boundary, end = after.start, after.end
+    now = START + timedelta(days=1)
+    selected = context["bindings"]
     tariffs = [{**prices(START)[0], "price": 0.20}, {**prices(boundary)[0], "price": 0.40}]
     site = SiteLocation(52, 5, "UTC")
     selected_contract = contract(buy="market", sell="market")
@@ -257,29 +286,7 @@ def test_provisional_day_recovers_late_battery_meter_after_restart(tmp_path, mon
             return
         assert pending["battery_timing"] and pending["bindings"] == selected
         assert (pending["start"], pending["end"]) == (START.isoformat(), end.isoformat())
-        counter, counter_end = {"reset": (99, 2), "wrong_counter": (40, 41)}.get(case, (99, 100))
-        witness = [
-            charge,
-            (boundary - timedelta(minutes=6)).isoformat(),
-            (boundary + timedelta(minutes=4)).isoformat(),
-            counter,
-            counter_end,
-            0.25 if case == "power_mismatch" else 0.6,
-            0.4,
-        ]
-        runtime.receive(
-            pending,
-            {
-                "request_version": pending["version"],
-                "frames": [],
-                "imports": selected["imports"],
-                "exports": selected["exports"],
-                "scanned_until": end.isoformat(),
-                "battery_timing": [witness],
-            },
-            now,
-            site,
-        )
+        runtime.receive(pending, _timing_reply(pending, boundary, case), now, site)
         restarted = daily.DailySavings(
             SavingsRuntime(store, SqlDocuments(repository.engine, "savings"), runtime.plans)
         )

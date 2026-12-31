@@ -61,17 +61,15 @@ def _witness_datetime(value):
 def _timing_amount(row, pair_start, boundary, pair_end):
     """Verify one counter increment and require independent power corroboration."""
     start, end = map(_witness_datetime, row[1:3])
+    if not pair_start <= start < boundary < end <= pair_end or end - start > SETTLEMENT_INTERVAL:
+        return None
     counter_before, counter_after = (energy(value, MAX_CUMULATIVE_ENERGY_KWH) for value in row[3:5])
     before_kwh, after_kwh = map(energy, row[5:])
     delta = counter_after - counter_before
     observed = before_kwh + after_kwh
-    if (
-        not pair_start <= start < boundary < end <= pair_end
-        or end - start > SETTLEMENT_INTERVAL
-        or not MIN_COUNTER_STEP_KWH <= delta <= MAX_ENERGY_KWH
-        or before_kwh == 0
-        or abs(delta - observed) > max(COUNTER_MATCH_KWH, POWER_MATCH_FRACTION * delta)
-    ):
+    if not MIN_COUNTER_STEP_KWH <= delta <= MAX_ENERGY_KWH or before_kwh == 0:
+        return None
+    if abs(delta - observed) > POWER_MATCH_FRACTION * delta:
         return None
     return [counter_before, delta, delta * (before_kwh / observed)]
 
@@ -79,21 +77,27 @@ def _timing_amount(row, pair_start, boundary, pair_end):
 def admit_timing(pending, rows, pair_start, pair_end):
     """Accept only the requested, configured meter witnesses for one complete pair."""
     boundary = pair_start + SETTLEMENT_INTERVAL
-    meters = charge_meters(pending["bindings"])
+    meters = pending["battery_timing"]
     if not isinstance(rows, list) or len(rows) > len(meters):
         raise ValueError("Invalid battery timing evidence")
     admitted, seen = {}, set()
     for row in rows:
-        if not isinstance(row, list) or len(row) != 7 or not isinstance(row[0], str):
-            raise ValueError("Invalid battery timing evidence")
-        meter = row[0]
-        if meter not in meters or meter in seen:
-            raise ValueError("Invalid battery timing meter")
+        meter = _witness_meter(row, meters, seen)
         seen.add(meter)
         amount = _timing_amount(row, pair_start, boundary, pair_end)
         if amount is not None:
             admitted[meter] = [meters[meter], *amount]
     return admitted
+
+
+def _witness_meter(row, meters, seen):
+    """Reject malformed rows and unrequested or repeated sensors before reading their values."""
+    if not isinstance(row, list) or len(row) != 7 or not isinstance(row[0], str):
+        raise ValueError("Invalid battery timing evidence")
+    meter = row[0]
+    if meter not in meters or meter in seen:
+        raise ValueError("Invalid battery timing meter")
+    return meter
 
 
 def retain_timing(documents, boundary, admitted, now):
@@ -112,15 +116,9 @@ def _apply_charge_shift(before, after, bindings, evidence):
     left, right = before.channels.copy(), after.channels.copy()
     meters = charge_meters(bindings)
     for meter, (power, counter, step, shift) in evidence.items():
-        if (
-            meters.get(meter) != power
-            or meter not in left
-            or meter not in right
-            or meter not in after.meter_start
-            or not isclose(after.meter_start[meter], counter, rel_tol=0, abs_tol=COUNTER_MATCH_KWH)
-            or not all(isfinite(value) for value in (step, shift))
-            or not ENERGY_TOLERANCE_KWH < shift <= step <= right[meter] + ENERGY_TOLERANCE_KWH
-        ):
+        if meters.get(meter) != power or meter not in left or meter not in right:
+            continue
+        if not _matches_counter(after, meter, counter, step, shift):
             continue
         moved = min(shift, right[meter])
         left[meter] += moved
@@ -128,27 +126,30 @@ def _apply_charge_shift(before, after, bindings, evidence):
     return left, right
 
 
+def _matches_counter(frame, meter, counter, step, shift):
+    """Match the original counter and limit the move to the retained channel delta."""
+    original = frame.meter_start.get(meter)
+    if original is None or not isclose(original, counter, rel_tol=0, abs_tol=COUNTER_MATCH_KWH):
+        return False
+    if not all(isfinite(value) for value in (step, shift)):
+        return False
+    return ENERGY_TOLERANCE_KWH < shift <= step <= frame.channels[meter] + ENERGY_TOLERANCE_KWH
+
+
+def is_recorded_quarter(frame):
+    """Timing evidence may only modify a full quarter built from native meter endpoints."""
+    return frame.end - frame.start == SETTLEMENT_INTERVAL and frame.quality == "recorded"
+
+
 def comparison_pair(before, after, bindings, evidence):
     """Return adjusted comparison frames only for a proven negative right-hand balance."""
-    if (
-        not evidence
-        or before.end != after.start
-        or any(
-            frame.end - frame.start != SETTLEMENT_INTERVAL or frame.quality != "recorded"
-            for frame in (before, after)
-        )
-    ):
+    if before.end != after.start or not all(map(is_recorded_quarter, (before, after))):
         return None
     try:
         measured_cash_flows(before, bindings)
     except (ValueError, KeyError, TypeError):
         return None
-    try:
-        measured_cash_flows(after, bindings)
-    except (ValueError, KeyError, TypeError) as error:
-        if str(error) != TIMING_ISSUE:
-            return None
-    else:
+    if not _negative_household(after, bindings):
         return None
     try:
         left, right = _apply_charge_shift(before, after, bindings, evidence)
@@ -160,29 +161,45 @@ def comparison_pair(before, after, bindings, evidence):
     return corrected
 
 
+def _negative_household(frame, bindings):
+    """Restrict timing recovery to the specific negative household balance issue."""
+    try:
+        measured_cash_flows(frame, bindings)
+    except (ValueError, KeyError, TypeError) as error:
+        return str(error) == TIMING_ISSUE
+    return False
+
+
 def timed_rows(rows, evidence, priceable):
     """Yield disjoint, same-context repairs while retaining the original rows for actual cash."""
     before = None
     for after in rows:
-        if before is not None:
-            frame, row = before
-            next_frame, next_row = after
-            boundary_evidence = evidence.get(boundary_key(next_frame.start))
-            if boundary_evidence and row["context"] == next_row["context"]:
-                corrected = comparison_pair(
-                    frame,
-                    next_frame,
-                    row["context"]["bindings"],
-                    boundary_evidence,
-                )
-                if corrected is not None and all(
-                    priceable(candidate, row["context"]) for candidate in corrected
-                ):
-                    yield frame, row, corrected[0]
-                    yield next_frame, next_row, corrected[1]
-                    before = None
-                    continue
-            yield frame, row, None
+        if before is None:
+            before = after
+            continue
+        corrected = _priced_pair(before, after, evidence, priceable)
+        if corrected is not None:
+            yield *before, corrected[0]
+            yield *after, corrected[1]
+            before = None
+            continue
+        yield *before, None
         before = after
     if before is not None:
         yield *before, None
+
+
+def _priced_pair(before, after, evidence, priceable):
+    """Require matching historical context and complete price evidence for the entire pair."""
+    frame, row = before
+    next_frame, next_row = after
+    context = row["context"]
+    boundary_evidence = evidence.get(boundary_key(next_frame.start))
+    if not boundary_evidence or context != next_row["context"]:
+        return None
+    adjusted = comparison_pair(frame, next_frame, context["bindings"], boundary_evidence)
+    return (
+        adjusted
+        if adjusted and all(priceable(candidate, context) for candidate in adjusted)
+        else None
+    )
