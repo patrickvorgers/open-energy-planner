@@ -25,11 +25,15 @@ notification. Show the real blocker immediately when no current plan is
 available. Required live measurements, device unavailability and topology or
 authority changes retain their direct checks.
 
+Healthy price comparison providers still contribute genuine observations from the same hourly polling round. Independent retries never manufacture comparison pairs from cached prices. These schedules indicate when a request becomes due. They do not guarantee that the provider has released new data by that time.
+
 ## Source inventory
 
 | Source | Appropriate refresh and recovery |
 |---|---|
-| Energy Price Forecast EU, Epex Predictor and Jeroen.nl | Poll against the accepted source's own deadline. Healthy price comparison providers still provide genuine observations from the same hourly polling round. Additional retries never manufacture a comparison pair from cached prices. |
+| Energy Price Forecast EU | Six hours from the model issue time, when known. Reserve the final hour for recovery. Without the issue time, the response expires one hour after generation. Overlap is then at most half an hour and can be shorter when the received response is already older. |
+| Epex Predictor | Two hours from receipt. The ordinary hourly refresh leaves one hour before expiry. |
+| Jeroen.nl | Twenty-seven hours from model issue. Poll hourly as usual and reserve the last hour for recovery. |
 | Nord Pool published day-ahead prices, through Home Assistant or directly | Request tomorrow's published prices at the market publication time, well before its delivery day begins. Keep 30-minute missing-day retries and the post-publication correction check. Final delivery prices have no forecast receipt expiry. Existing forecast fallback covers delivery intervals where final prices are absent. |
 | Open-Meteo live ECMWF IFS metadata and forecasts | Refresh the admitted run in advance. Keep usable weather through failed and empty replies. Only a genuinely new applicable run can move its model deadline. PVWatts and demand use the same weather source. |
 | Forecast.Solar, Solcast Solar and Open-Meteo Solar Forecast via Home Assistant Energy | The upstream HA integration owns its requests and quota. OEP reads the cache on provider events and on its existing five-minute cadence. A temporary coordinator failure can reuse a previously observed receipt from the same active configuration and coordinator until its original two-hour age limit. Use the existing PVWatts fallback when applicable. |
