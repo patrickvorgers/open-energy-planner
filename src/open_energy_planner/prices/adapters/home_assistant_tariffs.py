@@ -130,9 +130,8 @@ class ScriptRequest:
             "request_id": self.request_id,
             "entity_id": self.entity,
             "currency": self.currency,
-            "slots": [
-                {"start": start.isoformat(), "end": end.isoformat()} for start, end in self.slots
-            ],
+            "start": self.slots[0][0].isoformat(),
+            "end": self.slots[-1][1].isoformat(),
         }
 
 

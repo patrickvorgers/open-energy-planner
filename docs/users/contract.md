@@ -119,8 +119,8 @@ Home Assistant currency when supported, otherwise they use EUR.
 
 Open **Settings > Contract > Edit price rule** and set **Tariff source** to
 **Home Assistant script**. Choose a script from the connected installation.
-Download a starting point for [fixed night and day tariffs](../assets/oep-night-and-day-tariffs.yaml){:download}
-or [Octopus Energy UK](../assets/oep-octopus-uk-tariffs.yaml){:download}.
+Download the [fixed night and day tariff script](../assets/oep-night-and-day-tariffs.yaml){:download}
+as a starting point.
 
 **Rule name** stays at the top. When editing a saved rule, OEP hides the
 effective dates, market formulas, export-bonus controls and current bonus
@@ -129,10 +129,13 @@ Select **Test script** and check the returned import and export rates in the
 preview. Select **Save contract** to use the script for new plans. The choice
 applies across the dated price rules in that contract.
 
-The script receives an ordered list named `slots` with an ISO 8601 `start` and
-`end` for each requested quarter. Each timestamp includes its UTC offset. Return
-a mapping with a `prices` list. Keep the requested timestamps and offsets.
-Each price row contains both `import` and `export` as numbers.
+OEP calls the script once for the requested period. It passes ISO 8601
+`start` and `end` values with explicit UTC offsets. The start is inclusive
+and the end is exclusive. Iterate in 15-minute steps in UTC. Convert a
+quarter's start to local time only to apply rules such as a night tariff.
+
+Return a mapping with a `prices` list. Each price row contains its quarter
+boundaries with UTC offsets, plus numeric `import` and `export` rates.
 
 ```yaml
 prices:
@@ -173,17 +176,14 @@ script and choose **Edit in YAML**. Paste the contents of the downloaded file.
 The three rates are at the top. Replace them with your final contract rates.
 
 To test the script in Home Assistant, call its named action under **Tools >
-Actions** with sample slots as action data. For an installation in
+Actions** with a sample period as action data. For an installation in
 `Europe/Amsterdam`, this winter example crosses the tariff change at 06:00.
 
 ```yaml
 action: script.oep_night_and_day_tariffs
 data:
-  slots:
-    - start: "2027-01-08T05:45:00+01:00"
-      end: "2027-01-08T06:00:00+01:00"
-    - start: "2027-01-08T06:00:00+01:00"
-      end: "2027-01-08T06:15:00+01:00"
+  start: "2027-01-08T05:45:00+01:00"
+  end: "2027-01-08T06:15:00+01:00"
 ```
 
 The expected import rates are €0.18 and €0.27, with €0.08 export in both
@@ -197,22 +197,17 @@ divide by 1,000 before adding charges expressed in EUR/kWh. Preserve the
 requested timestamps in the response. Leave an unavailable slot missing so
 OEP can report it. Keep the script dedicated to reading and computing prices,
 since OEP calls it during normal planning.
-### Example: Octopus Energy UK
 
-[Download the Octopus UK tariff script](../assets/oep-octopus-uk-tariffs.yaml){:download}.
+### Use Octopus Energy UK with your own script
 
-This example reads the current-day and next-day electricity rate events from
-the [Home Assistant Octopus Energy integration](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/community/).
-Enable the rate entities for import and export and replace the example entity
-IDs at the top of the file. If your export tariff is fixed, set
-`fixed_export_gbp_per_kwh` to its actual rate instead. Set it to `0` only if you
-receive no payment for export.
+Set the Home Assistant currency to **GBP**. A custom script can read final
+import and export rates from the
+[Home Assistant Octopus Energy integration](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/community/)
+and return them in the OEP format above. Use the same price for both
+quarters covered by a published half-hour rate. Return your actual fixed
+export rate if your export tariff is fixed.
 
-Set the Home Assistant currency to **GBP** for this example. The script uses
-the integration's VAT-inclusive values in GBP/kWh. A half-hour
-rate covers both quarters within it. The script omits any quarter it cannot
-match in full for both import and export. Octopus only publishes rates for a
-limited period. The script reports the last quarter covered by both tariffs,
-and OEP limits planning to that period. When Octopus publishes the next day,
-the following refresh can extend the horizon. Missing quarters before the
-reported end still block the response.
+If the provider only publishes part of the requested period, set
+`available_until` to the last requested quarter covered by both tariffs.
+OEP can plan up to that boundary, provided there are no missing quarters
+before it.

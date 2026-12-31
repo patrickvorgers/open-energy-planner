@@ -74,14 +74,14 @@ class TariffScriptBridge:
     async def call(self, job):
         """Call only a registered script action and request its response data."""
         entity = job.get("entity_id")
-        slots = job.get("slots")
+        start, end = job.get("start"), job.get("end")
         if job.get("currency") != self.hass.config.currency:
             return None
         if (
             not isinstance(entity, str)
             or not fullmatch(r"script\.[a-z0-9_]{1,120}", entity)
-            or not isinstance(slots, list)
-            or not 1 <= len(slots) <= 200
+            or not isinstance(start, str)
+            or not isinstance(end, str)
         ):
             return None
         action = entity.removeprefix("script.")
@@ -92,13 +92,23 @@ class TariffScriptBridge:
         ):
             return None
         try:
-            for slot in slots:
-                for key in ("start", "end"):
-                    if datetime.fromisoformat(slot[key]).utcoffset() is None:
-                        return None
+            first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+            if first.utcoffset() is None or last.utcoffset() is None:
+                return None
+            first_second, last_second = first.timestamp(), last.timestamp()
+            if (
+                first_second % 900
+                or last_second % 900
+                or not 0 < last_second - first_second <= 200 * 900
+            ):
+                return None
             async with asyncio.timeout(15):
                 return await self.hass.services.async_call(
-                    "script", action, {"slots": slots}, blocking=True, return_response=True
+                    "script",
+                    action,
+                    {"start": start, "end": end},
+                    blocking=True,
+                    return_response=True,
                 )
         except (HomeAssistantError, TimeoutError, ValueError, TypeError, KeyError):
             return None

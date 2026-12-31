@@ -25,6 +25,19 @@ from tests.app.contract.test_contract_app import running
 from tests.app.contract.test_contract_prices import NOW, Future, configuration, contract
 
 
+def wire_slots(job):
+    """Expand the public period into fixture rows at 15-minute steps."""
+    start, end = (datetime.fromisoformat(job[key]) for key in ("start", "end"))
+    quarter = timedelta(minutes=15)
+    return [
+        {
+            "start": (start + index * quarter).isoformat(),
+            "end": (start + (index + 1) * quarter).isoformat(),
+        }
+        for index in range((end - start) // quarter)
+    ]
+
+
 def reply(slots, values=None):
     """Build a Home Assistant response with explicit boundaries and known signed rates."""
     return {
@@ -83,7 +96,7 @@ def test_declared_script_coverage_shortens_the_plan_but_rejects_an_internal_gap(
     with pytest.raises(InputsUnavailable, match="home_assistant_tariffs_unavailable"):
         source.current(configuration(), NOW)
     (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
-    published = job["slots"][:2]
+    published = wire_slots(job)[:2]
     response = {"available_until": published[-1]["end"], "prices": reply(published)["prices"]}
     with pytest.raises(ValueError, match="Missing script prices"):
         script_rates(
@@ -115,7 +128,7 @@ def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evid
         source.current(configuration(), NOW)
     (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
     scripts.complete(
-        job["request_id"], reply(job["slots"], [0.18, 0.27, 0.27]), NOW, rules.tariff_script
+        job["request_id"], reply(wire_slots(job), [0.18, 0.27, 0.27]), NOW, rules.tariff_script
     )
     basis = source.current(configuration(), NOW)
     assert [step.buy_price for step in basis.problem.intervals] == [0.18, 0.27]
@@ -131,12 +144,12 @@ def test_late_test_response_does_not_authorize_saving():
     scripts.catalogue = {"script.oep_rates": "OEP rates"}
     request_id = scripts.start_test("script.oep_rates", "EUR", NOW, "base")
     (job,) = scripts.request(NOW, None)["jobs"]
-    scripts.complete(request_id, reply(job["slots"]), NOW + timedelta(seconds=46), None)
+    scripts.complete(request_id, reply(wire_slots(job)), NOW + timedelta(seconds=46), None)
     assert not scripts.proved("script.oep_rates", "EUR", "base", NOW + timedelta(seconds=46))
     renewed = NOW + timedelta(minutes=1)
     request_id = scripts.start_test("script.oep_rates", "EUR", renewed, "base")
     (job,) = scripts.request(renewed, None)["jobs"]
-    scripts.complete(request_id, reply(job["slots"]), renewed, None)
+    scripts.complete(request_id, reply(wire_slots(job)), renewed, None)
     assert scripts.proved("script.oep_rates", "EUR", "base", renewed)
     assert not scripts.proved("script.oep_rates", "EUR", "next", renewed)
 
@@ -182,7 +195,7 @@ def test_effective_script_rates_change_the_battery_plan(rates, charges_early):
         source.current(configuration(), NOW)
     (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
     scripts.complete(
-        job["request_id"], reply(job["slots"], [*rates, rates[-1]]), NOW, rules.tariff_script
+        job["request_id"], reply(wire_slots(job), [*rates, rates[-1]]), NOW, rules.tariff_script
     )
     problem = source.current(configuration(), NOW).problem
     result = HighsSolver().solve(problem)
@@ -277,10 +290,14 @@ def test_http_script_source_requires_a_current_paired_preview(
             async with session.get(url + "/v1/ha/requests", headers=peer) as response:
                 (job,) = (await response.json())["tariff_script_request"]["jobs"]
                 assert job["request_id"] == test_id
+                assert set(job) == {"request_id", "entity_id", "currency", "start", "end"}
             async with session.post(
                 url + "/v1/ha/tariff-scripts",
                 headers=peer,
-                json={"request_id": test_id, "response": {"prices": reply(job["slots"])["prices"]}},
+                json={
+                    "request_id": test_id,
+                    "response": {"prices": reply(wire_slots(job))["prices"]},
+                },
             ) as response:
                 assert response.status == 200
             async with session.get(url + "/v1/contracts/script-test/" + test_id) as response:
