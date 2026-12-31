@@ -4113,15 +4113,18 @@ def _assert_battery_override_status(page, url):
     for value, label in (
         (1, "Time window skipped"),
         (0, "Time window applies"),
-        (None, "Time window applies · Home Assistant entity unavailable"),
+        (None, "Time window applies: Home Assistant entity unavailable"),
     ):
         _post_battery_override(page, url, headers, config, value)
         wait_for_product_reads(page)
         with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
             page.clock.fast_forward(31000)
-        expect(summary).to_contain_text(
-            f"Skip battery limits (input_boolean.skip_battery_limits) · {label}"
-        )
+        expect(
+            summary.get_by_text(
+                "Skip battery limits (input_boolean.skip_battery_limits)", exact=True
+            )
+        ).to_be_visible()
+        expect(summary.get_by_text(label, exact=True)).to_be_visible()
         if value == 1:
             images = Path("results/ci/battery-time-limits")
             images.mkdir(parents=True, exist_ok=True)

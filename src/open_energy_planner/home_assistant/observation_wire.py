@@ -123,10 +123,18 @@ def _sensor_quantity(quantity, entity, key):
 def _validate_binary_role(key, quantity, required, attribute):
     """Reserve unitless binary observations for the optional grid and battery states."""
     binary = quantity == "binary"
-    if (key == "grid.island_mode" or battery_override_key(key)) != binary:
-        raise ValueError("Invalid island mode source binding")
-    if binary and (required or attribute is not None):
-        raise ValueError("Invalid island mode source binding")
+    override = battery_override_key(key)
+    if ((key == "grid.island_mode" or override) != binary) or (
+        binary and (required or attribute is not None)
+    ):
+        role = (
+            "battery power override"
+            if override
+            else "island mode"
+            if key == "grid.island_mode"
+            else "binary"
+        )
+        raise ValueError(f"Invalid {role} source binding")
 
 
 def _source_direction(raw, quantity):

@@ -5,15 +5,22 @@ from dataclasses import dataclass
 from math import floor
 from zoneinfo import ZoneInfo
 
+from open_energy_planner.core.units import HOURS_PER_DAY, MINUTES_PER_HOUR
+from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 from open_energy_planner.solar.calculation.model import number
 
-BATTERY_OVERRIDE_SUFFIX = ".power_schedule_override"
+BATTERY_OVERRIDE_SUFFIX = ".skip"
+MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
 BATTERY_OVERRIDE_ENTITY = re.compile(r"(?:binary_sensor|input_boolean|switch)\.[a-z0-9_]+")
 
 
 def battery_override_key(key):
     """Identify the optional binary override role for an installed battery."""
-    return key.startswith("battery.") and key.endswith(BATTERY_OVERRIDE_SUFFIX)
+    return (
+        key.startswith("battery.")
+        and key.endswith(BATTERY_OVERRIDE_SUFFIX)
+        and len(key) > len("battery.") + len(BATTERY_OVERRIDE_SUFFIX)
+    )
 
 
 @dataclass(frozen=True)
@@ -30,7 +37,9 @@ class BatteryPowerSchedule:
         """Reject ambiguous boundaries and schedules without a power limit."""
         if (
             any(
-                type(value) is not int or not 0 <= value < 1440 or value % 15
+                type(value) is not int
+                or not 0 <= value < MINUTES_PER_DAY
+                or value % FINE_INTERVAL_MINUTES
                 for value in (self.start_minute, self.end_minute)
             )
             or self.start_minute == self.end_minute
@@ -57,7 +66,7 @@ class BatteryPowerSchedule:
     def contains(self, instant, timezone):
         """Evaluate both occurrences of a repeated local time in the same way."""
         local = instant.astimezone(ZoneInfo(timezone))
-        minute = local.hour * 60 + local.minute
+        minute = local.hour * MINUTES_PER_HOUR + local.minute
         start, end = self.start_minute, self.end_minute
         if start < end:
             return start <= minute < end

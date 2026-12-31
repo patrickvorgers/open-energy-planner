@@ -10,7 +10,7 @@ import pytest
 from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import Installation, InstalledBattery
 from open_energy_planner.installation.power_schedule import BatteryPowerSchedule
-from open_energy_planner.installation.storage import parse, parse_edit
+from open_energy_planner.installation.storage import parse, parse_edit, sources
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval, Status
@@ -45,6 +45,29 @@ def test_power_schedule_roundtrips_and_clears_explicitly():
         BatteryPowerSchedule(420, 420, 1000)
     with pytest.raises(ValueError):
         replace(battery, power_schedule=BatteryPowerSchedule(1320, 420, 2001))
+
+
+def test_override_binding_accepts_a_battery_at_the_existing_measurement_key_limit():
+    """The optional override fits any battery identity whose existing power key fits."""
+    identity = "b" * 114
+    battery = InstalledBattery(
+        identity,
+        "inverter",
+        "sensor.soc",
+        "sensor.power",
+        5,
+        2000,
+        2000,
+        power_schedule=BatteryPowerSchedule(1320, 420, 1000, override_entity="input_boolean.skip"),
+    )
+    settings = Installation(
+        "sensor.grid", 4000, 4000, (SolarInverter("inverter", 2000, 1),), (battery,)
+    )
+    restored = parse(json.loads(json.dumps(settings.record())))
+    assert restored == settings
+    bindings = {binding.key: binding.entity_id for binding in sources(restored).bindings}
+    assert bindings[f"battery.{identity}.power"] == "sensor.power"
+    assert bindings[f"battery.{identity}.skip"] == "input_boolean.skip"
 
 
 def test_local_window_includes_midnight_and_repeated_quarter():
@@ -152,7 +175,7 @@ def test_home_assistant_override_changes_the_solved_and_published_limits(entity)
         store=SimpleNamespace(issue=None), configuration=SolarConfiguration((), ()), forecast=None
     )
     source, configuration, off = forecast_basis(START, solar, settings=settings)
-    key = "battery.battery.power_schedule_override"
+    key = "battery.battery.skip"
     spec = next(row for row in configuration.bindings if row.key == key)
     assert (spec.entity_id, spec.quantity, spec.required) == (entity, "binary", False)
 

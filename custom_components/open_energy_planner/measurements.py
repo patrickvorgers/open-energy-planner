@@ -7,7 +7,7 @@ from enum import StrEnum
 from math import isfinite
 
 MAX_READING_AGE_SECONDS = 300
-BATTERY_OVERRIDE_SUFFIX = ".power_schedule_override"
+BATTERY_OVERRIDE_SUFFIX = ".skip"
 BATTERY_OVERRIDE_DOMAINS = "(?:binary_sensor|input_boolean|switch)"
 
 
@@ -54,12 +54,20 @@ def _validate_timestamp_attribute(attribute):
 
 
 def _validate_binary_role(key, quantity, required, timestamp_attribute):
-    """Allow an optional binary states only for grid mode and battery overrides."""
+    """Allow optional binary states only for grid mode and battery overrides."""
     binary = quantity == Quantity.BINARY
-    if (key == "grid.island_mode" or bool(battery_override_id(key))) != binary:
-        raise ValueError("Invalid island mode source binding")
-    if binary and (required or timestamp_attribute is not None):
-        raise ValueError("Invalid island mode source binding")
+    override = bool(battery_override_id(key))
+    if ((key == "grid.island_mode" or override) != binary) or (
+        binary and (required or timestamp_attribute is not None)
+    ):
+        role = (
+            "battery power override"
+            if override
+            else "island mode"
+            if key == "grid.island_mode"
+            else "binary"
+        )
+        raise ValueError(f"Invalid {role} source binding")
 
 
 class Quantity(StrEnum):

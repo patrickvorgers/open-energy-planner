@@ -62,7 +62,7 @@ def bridge(revision, *entities, maximum_age_s=300):
 def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
     """HA refuses a command based on the bypass once its on-state disappears."""
     entity = "input_boolean.skip_battery_limits"
-    key = "battery.my-battery.power_schedule_override"
+    key = "battery.my-battery.skip"
     now = datetime.now(UTC)
     states = {entity: SimpleNamespace(state="off")}
     configuration = {

@@ -22,10 +22,12 @@ export function batterySection(key, editable = false) {
     return {section, body};
 }
 
+/** Format local minutes since midnight as HH:MM for the time input. */
 function clockText(minute) {
     return [Math.floor(minute / 60), minute % 60].map(value => String(value).padStart(2, "0")).join(":");
 }
 
+/** Convert the HH:MM display or input value to local minutes since midnight. */
 function minuteOfDay(time) {
     const [hour, minute] = time.split(":").map(Number);
     return 60 * hour + minute;

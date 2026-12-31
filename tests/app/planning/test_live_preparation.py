@@ -325,7 +325,7 @@ def test_override_transitions_withdraw_commands_and_request_a_new_round():
     """Only transitions in effective authority trigger an immediate calculation."""
     document = configuration_document(configuration())
     role = {
-        "key": "battery.battery.power_schedule_override",
+        "key": "battery.battery.skip",
         "entity_id": "input_boolean.skip_limits",
     }
     document["bindings"].append({**role, "quantity": "binary", "required": False})
