@@ -14,6 +14,7 @@ from open_energy_planner.home_assistant.observations import (
     PlanningBasis,
     SnapshotAssembler,
     SourceConfiguration,
+    report_capture_is_fresh,
 )
 
 from .home_assistant.observed_trajectory import trajectory_deviates
@@ -494,7 +495,10 @@ class LiveInputs:
 
     def battery_power_override_status(self):
         """Expose available override states without treating unavailable as an active override."""
-        return _battery_override_states(self.report)
+        report = self.report
+        if report is None or not report_capture_is_fresh(report.captured_at, self.clock()):
+            return {}
+        return _battery_override_states(report)
 
     def grid_mode_status(self):
         """Project the last confirmed state and whether the current capture includes the sensor."""

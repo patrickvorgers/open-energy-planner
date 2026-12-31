@@ -359,6 +359,16 @@ def test_override_transitions_withdraw_commands_and_request_a_new_round():
             body["readings"].append({**reading, "value": value, "unit": "binary"})
         live.receive(parse_report(body, config, now))
         assert planner.submit.call_count == planning_calls
+        assert live.battery_power_override_status() == (
+            {}
+            if value is None
+            else {role["key"]: {"entity_id": role["entity_id"], "active": value == 1}}
+        )
+
+    accepted_report = live.report
+    clock[0] = accepted_report.captured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)
+    assert live.battery_power_override_status() == {}
+    assert live.report is accepted_report
 
     assert (
         planner.invalidate.call_args_list

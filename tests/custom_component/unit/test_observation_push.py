@@ -98,12 +98,16 @@ def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
     assert not bridge.admits_battery_overrides(old_active)
     current_active = {**old_active, "battery_override_boundary": at.isoformat()}
     assert bridge.admits_battery_overrides(current_active)
+    assert not bridge.admits_battery_overrides({"battery_override_boundary": at.isoformat()})
     states.pop(entity)
     unavailable = now + timedelta(seconds=4)
     assert bridge.source_changed(entity, None, unavailable)
     assert not bridge.admits_battery_overrides(current_active)
     _, captured = bridge.capture(unavailable)
     assert captured["battery_override_boundary"] == unavailable.isoformat()
+    assert not bridge.admits_battery_overrides(
+        {**current_active, "battery_override_boundary": unavailable.isoformat()}
+    )
     assert bridge.admits_battery_overrides(
         {"battery_override_boundary": captured["battery_override_boundary"]}
     )

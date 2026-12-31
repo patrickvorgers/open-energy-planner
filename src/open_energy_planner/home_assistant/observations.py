@@ -196,6 +196,11 @@ def required_for_grid_mode(spec, island_mode):
     return spec.required and not (island_mode and spec.key.startswith("grid."))
 
 
+def report_capture_is_fresh(captured_at, now):
+    """Use the same capture deadline for planning and displayed source status."""
+    return 0 <= (now - captured_at).total_seconds() < MAX_OBSERVATION_AGE_SECONDS
+
+
 class SnapshotAssembler:
     """Combine validated current observations with independent future forecasts and prices."""
 
@@ -203,7 +208,7 @@ class SnapshotAssembler:
         """Return the earliest required-source/report deadline or raise InputsUnavailable."""
         if report.config_revision != configuration.revision:
             raise InputsUnavailable("report_configuration_mismatch")
-        if not 0 <= (now - report.captured_at).total_seconds() < MAX_OBSERVATION_AGE_SECONDS:
+        if not report_capture_is_fresh(report.captured_at, now):
             raise InputsUnavailable(
                 "report_expired", block_text=report_expiry_notice(report.captured_at, now)
             )
