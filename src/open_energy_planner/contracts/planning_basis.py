@@ -91,8 +91,7 @@ class ContractBasisSource:
             if prices is None or prices.basis is not PriceBasis.EFFECTIVE:
                 raise InputsUnavailable("home_assistant_tariffs_unavailable")
         coverage = _command_tariffs(prices, contract, problem.intervals, now)
-        if effective and coverage.covered_until != end:
-            raise InputsUnavailable("tariff_coverage_gap")
+
         include_bonus = not island_mode and not effective
         location = report.location if report else None
         intervals, used = _billable_intervals(

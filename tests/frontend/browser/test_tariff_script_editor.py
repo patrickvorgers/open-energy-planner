@@ -73,6 +73,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
             return
         route.fulfill(
             json={
+                "available_until": "2027-01-08T06:15:00+01:00",
                 "prices": [
                     {
                         "start": "2027-01-08T05:45:00+01:00",
@@ -86,7 +87,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
                         "import": 0.27,
                         "export": 0.08,
                     },
-                ]
+                ],
             }
         )
 
@@ -128,6 +129,8 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     script.select_option("script.night_tariff")
     test.click()
     expect(page.locator("#tariff-currency")).to_have_text("EUR")
+    expect(page.locator("#script-rate-status")).to_contain_text("Rates available until")
+    expect(page.locator("#script-rate-table tbody tr")).to_have_count(2)
     expect(page.locator("#script-rate-table")).to_contain_text("0.27")
     expect(page.locator("#script-rate-table")).to_contain_text("0.08")
     preview = page.locator("#script-rate-table .table-scroll")

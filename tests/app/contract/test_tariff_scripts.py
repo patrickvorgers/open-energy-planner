@@ -70,6 +70,36 @@ def test_response_rejects_missing_interval_without_filling_it():
         script_rates(valid, slots, "EUR")
 
 
+def test_declared_script_coverage_shortens_the_plan_but_rejects_an_internal_gap():
+    """Use only the contiguous part explicitly published by the script."""
+    rules = replace(contract(), currency="GBP", tariff_script="script.oep_octopus")
+    scripts = TariffScripts()
+    scripts.currency = "GBP"
+    quarter = timedelta(minutes=15)
+    future = Future(tuple(Interval(NOW + index * quarter, 0.25, 99, 99) for index in range(4)))
+    source = ContractBasisSource(
+        future, lambda: None, lambda: rules, effective_prices=scripts.prices
+    )
+    with pytest.raises(InputsUnavailable, match="home_assistant_tariffs_unavailable"):
+        source.current(configuration(), NOW)
+    (job,) = scripts.request(NOW, rules.tariff_script)["jobs"]
+    published = job["slots"][:2]
+    response = {"available_until": published[-1]["end"], "prices": reply(published)["prices"]}
+    with pytest.raises(ValueError, match="Missing script prices"):
+        script_rates(
+            {**response, "prices": response["prices"][1:]},
+            requested_slots(NOW, NOW + 4 * quarter),
+            "GBP",
+        )
+    scripts.complete(job["request_id"], response, NOW, rules.tariff_script)
+    basis = source.current(configuration(), NOW)
+    assert len(basis.problem.intervals) == 2
+    assert basis.problem.intervals[-1].start == NOW + quarter
+    solved = HighsSolver().solve(basis.problem)
+    assert solved.plan is not None
+    validate(basis.problem, solved.plan)
+
+
 def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evidence():
     """Feed effective rates into the actual planning basis without wholesale prices."""
     rules = replace(contract(), tariff_script="script.oep_night_tariffs")

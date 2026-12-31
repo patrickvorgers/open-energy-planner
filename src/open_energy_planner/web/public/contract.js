@@ -1224,7 +1224,9 @@ async function testTariffScript() {
         if (result.error) throw new Error(result.error);
         if (scriptTest !== controller) return;
         testedTariffScript = entityId;
-        status.textContent = message("All requested rates received.");
+        status.textContent = result.available_until
+            ? message("Rates available until {0}.", when(result.available_until))
+            : message("All requested rates received.");
         const firstDay = dateLabel(result.prices[0].start);
         find("script-rate-table").replaceChildren(table(
             message("{0} ({1}/kWh)", firstDay, haCurrency),

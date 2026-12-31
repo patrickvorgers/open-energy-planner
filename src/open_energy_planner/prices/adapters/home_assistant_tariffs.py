@@ -61,12 +61,28 @@ class ScriptRate:
         }
 
 
+def _available_slots(slots, available_until):
+    """Shorten the request only at a declared, requested quarter boundary."""
+    if available_until is None:
+        return slots
+    if not isinstance(available_until, str):
+        raise TypeError("Script availability must end at a requested quarter boundary")
+    limit = datetime.fromisoformat(available_until)
+    for count, (_, end) in enumerate(slots, start=1):
+        if end == limit:
+            return slots[:count]
+    raise ValueError("Script availability must end at a requested quarter boundary")
+
+
 def script_rates(response, slots, currency):
     """Require exactly one finite signed price pair for each requested interval."""
-    if not isinstance(response, dict) or set(response) - {"currency"} != {"prices"}:
+    if not isinstance(response, dict) or set(response) - {"currency", "available_until"} != {
+        "prices"
+    }:
         raise ValueError("Expected prices from the Home Assistant script")
     if response.get("currency", currency) != currency:
         raise ValueError(f"Expected script prices in {currency}")
+    slots = _available_slots(slots, response.get("available_until"))
     rows = response["prices"]
     if not isinstance(rows, list) or len(rows) > len(slots):
         raise ValueError("Unexpected number of script price intervals")
@@ -178,7 +194,7 @@ class TariffScripts:
             or (accepted.entity, accepted.currency) != (entity, currency)
             or now >= accepted.created_at + RATE_LIFETIME
             or accepted.slots[0][0] > now
-            or accepted.slots[-1][1] < end
+            or accepted.rates[-1].end <= now
         ):
             return (), None
         return accepted.rates, accepted.created_at + RATE_LIFETIME

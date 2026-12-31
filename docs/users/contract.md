@@ -132,7 +132,10 @@ applies across the dated price rules in that contract.
 The script receives an ordered list named `slots` with an ISO 8601 `start` and
 `end` for each requested quarter. Each timestamp includes its UTC offset. Return
 a mapping with a list named `prices`. Every requested interval must occur
-exactly once with both `import` and `export` values. If the script also returns a
+exactly once with both `import` and `export` values. If the provider publishes
+only part of the horizon, return `available_until` set to the last available
+requested slot end. OEP can use that shorter horizon. Every quarter from the
+start up to that boundary is still required. If the script also returns a
 `currency` code, it must match Home Assistant.
 
 Return final marginal amounts per kWh in the Home Assistant currency, including applicable taxes, VAT
@@ -144,9 +147,9 @@ is selected. Contracts that depend on a metered allowance or a battery-export
 restriction should use OEP contract rules unless that requirement is handled
 independently. Fixed monthly charges are outside these per-kWh rates.
 
-OEP identifies a missing slot in the test result. Planning waits for complete,
-valid prices from the selected script when needed. It does not substitute spot
-prices or extend the last rate. Historic plans retain their original tariff
+OEP identifies a missing slot in the test result. It never substitutes spot
+prices or extends the last rate. A gap within the advertised period prevents
+the response from being used for planning. Historic plans retain their original tariff
 evidence. Measured cash savings require historical effective prices, which
 this forward-looking script connection does not collect.
 
@@ -197,7 +200,7 @@ receive no payment for export.
 The script uses the integration's VAT-inclusive values in GBP/kWh. A half-hour
 rate covers both quarters within it. The script omits any quarter it cannot
 match in full for both import and export. Octopus only publishes rates for a
-limited period. If the requested planning horizon extends beyond it, planning
-waits for complete script rates. The short script test may succeed even when
-planning needs more coverage. To cover the longer horizon, the script needs
-an additional source for those future rates.
+limited period. The script reports the last quarter covered by both tariffs,
+and OEP limits planning to that period. When Octopus publishes the next day,
+the following refresh can extend the horizon. Missing quarters before the
+reported end still block the response.

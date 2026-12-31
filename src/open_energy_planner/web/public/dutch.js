@@ -4,6 +4,7 @@ export const dutch = {
     "OEP price sources": "OEP-prijsbronnen",
     "Home Assistant script": "Home Assistant-script",
     "Currency unavailable": "Valuta niet beschikbaar",
+    "Rates available until {0}.": "Tarieven beschikbaar tot {0}.",
     "Currency unavailable from Home Assistant.": "Valuta niet ontvangen van Home Assistant.",
     "Home Assistant uses {0}. The OEP price source uses {1}.": "Home Assistant gebruikt {0}. De OEP-prijsbron gebruikt {1}.",
     "Return the final import and export rates per kWh in your Home Assistant currency. OEP export bonuses are paused with this source.": "Geef de definitieve afname- en terugleverprijzen per kWh in de valuta van Home Assistant terug. OEP pauzeert exportbonussen bij deze bron.",

@@ -13,7 +13,11 @@ sequence:
           + (state_attr(import_tomorrow, 'rates') or []) %}
         {% set sell_rates = (state_attr(export_today, 'rates') or [])
           + (state_attr(export_tomorrow, 'rates') or []) %}
-        {% set result = namespace(prices=[]) %}
+        {% set buy_end = buy_rates | map(attribute='end') | map('as_timestamp') | max | default(0) %}
+        {% set sell_end = (sell_rates | map(attribute='end') | map('as_timestamp') | max | default(0))
+          if fixed_export_gbp_per_kwh is none else buy_end %}
+        {% set coverage_end = [buy_end, sell_end] | min %}
+        {% set result = namespace(prices=[], available_until=none) %}
         {% for slot in slots %}
           {% set start = as_timestamp(slot.start) %}
           {% set end = as_timestamp(slot.end) %}
@@ -32,6 +36,9 @@ sequence:
               {% endif %}
             {% endfor %}
           {% endif %}
+          {% if end <= coverage_end %}
+            {% set result.available_until = slot.end %}
+          {% endif %}
           {% if match.buy | count == 1 and match.sell | count == 1 %}
             {% set result.prices = result.prices + [{
               'start': slot.start,
@@ -41,6 +48,6 @@ sequence:
             }] %}
           {% endif %}
         {% endfor %}
-        {{ {'currency': 'GBP', 'prices': result.prices} }}
+        {{ {'currency': 'GBP', 'prices': result.prices, 'available_until': result.available_until} }}
   - stop: Tariff rates ready
     response_variable: tariff_response
