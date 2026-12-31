@@ -54,20 +54,19 @@ export function balancePeriodEnergy(intervals, start, end) {
 function projectedQuarter(source, start, first, last) {
     const end = start + QUARTER_MILLISECONDS;
     const coveredStart = Math.max(start, first), coveredEnd = Math.min(end, last);
-    let cursor = coveredStart, weighted = 0, valid = true, reserveRecovery = false;
+    let cursor = coveredStart, weighted = 0, valid = true, recoveryEvidence;
     for (const row of source) {
         const left = Math.max(coveredStart, row.start), right = Math.min(coveredEnd, Math.round(row.end));
         if (right <= left) continue;
         if (Math.abs(left - cursor) > TIMESTAMP_ROUNDOFF_MILLISECONDS || !finite(row.value)) valid = false;
         weighted += (right - left) * row.value;
-        reserveRecovery ||= row.reserveRecovery === true && row.value < 0;
+        if (row.reserveRecovery === true && row.value < 0) recoveryEvidence = {reserveRecovery: true};
         cursor = right;
     }
     if (Math.abs(cursor - coveredEnd) > TIMESTAMP_ROUNDOFF_MILLISECONDS) valid = false;
     const duration = coveredEnd - coveredStart;
-    const quarter = {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null};
-    if (valid && reserveRecovery) quarter.reserveRecovery = true;
-    return quarter;
+    return {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null,
+        ...(valid && recoveryEvidence)};
 }
 
 /** Project balance bars onto UTC quarters without changing archived flows or SoC points.
@@ -130,7 +129,9 @@ export function batteryRouteValues(battery, attribution, direction) {
 /** Mark archived charging intervals that start below a battery's mandatory minimum reserve. */
 function reserveRecoveryIntervals(unit, rows) {
     const {initial_kwh: initial, minimum_kwh: minimum, recover_reserve: enabled} = unit.battery;
-    if (enabled !== true || !(initial < minimum) || (unit.calibration_charge && !unit.calibration_due_at)) return [];
+    const mandatoryShortfall = enabled === true && initial < minimum;
+    const calibrationPriority = unit.calibration_charge && !unit.calibration_due_at;
+    if (!mandatoryShortfall || calibrationPriority) return [];
     return rows.map((row, index) => {
         const previous = index ? rows[index - 1]?.end_kwh : initial;
         return finite(previous) && previous < minimum - BALANCE_TOLERANCE_KWH
