@@ -45,6 +45,28 @@ That checker verifies an installation. It does not deploy or upgrade Home Assist
 
 ## Device and lifecycle observations
 
+For a disposable HAOS VM, copy `script/supervisor/check_haos_console.sh` into
+the guest and run it from the local host shell after installing and starting the
+matching app and integration. Use the actual installed app slug and expected
+release version. For example:
+
+```sh
+sh check_haos_console.sh 35c3ba25_open_energy_planner 2026.12.6
+```
+
+The read-only check calls the console's `ha` command and uses the HAOS-provided
+`jq` to verify the installed version and started state. HAOS 19 provides `ha`
+on the host. Older HAOS releases expose `ha` from the console through the CLI
+container. The check never looks up that container or copies a Supervisor token.
+It prints only the version summary. Keep the existing private Docker Supervisor
+acceptance for CI, including its bounded store reload. That environment has no
+HAOS console.
+
+Check the integration connection and authenticated ingress separately. With
+synthetic Energy sources configured, also verify that Home Assistant acknowledges
+the same plan that the app published. Record whether the proof covers a fresh
+installation or an in-place OS upgrade.
+
 Use the [virtual device contract](VIRTUAL-DEVICES.md) for requested modes, missing
 measurements, pause and recovery. Existing user automations own physical control.
 Installation checks do not authorize operating real equipment. Record actual
