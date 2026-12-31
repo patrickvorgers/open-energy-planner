@@ -94,7 +94,11 @@ def _settlement_frames(pending, body, now):
     if not isinstance(body, dict) or body.get("request_version") != pending["version"]:
         raise ValueError("Settlement request changed")
     sparse = "scanned_until" in body
-    frames = _parse_capture_frames(body, sparse=sparse, timing=pending.get("battery_timing", False))
+    frames = (
+        _parse_timing_receipt(body)
+        if pending.get("battery_timing")
+        else _parse_capture_frames(body, sparse=sparse)
+    )
     start, end = (
         datetime.fromisoformat(pending["start"]),
         datetime.fromisoformat(pending["end"]),
@@ -104,13 +108,25 @@ def _settlement_frames(pending, body, now):
     return frames, start, scanned
 
 
-def _parse_capture_frames(body, *, sparse, timing):
+def _parse_timing_receipt(body):
+    """Keep auxiliary timing evidence separate from ordinary immutable frame receipts."""
+    if set(body) != {
+        "request_version",
+        "frames",
+        "imports",
+        "exports",
+        "scanned_until",
+        "battery_timing",
+    }:
+        raise ValueError("Invalid battery timing response")
+    if body["frames"] != []:
+        raise ValueError("Invalid battery timing response")
+    return ()
+
+
+def _parse_capture_frames(body, *, sparse):
     """Require the exact bounded response shape and decode each measured frame."""
     keys = {"request_version", "frames", "imports", "exports"}
-    if timing:
-        if set(body) != keys | {"scanned_until", "battery_timing"} or body["frames"] != []:
-            raise ValueError("Invalid battery timing response")
-        return ()
     if sparse:
         keys.add("scanned_until")
     if set(body) != keys:

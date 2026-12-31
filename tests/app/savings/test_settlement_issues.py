@@ -15,6 +15,7 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings import daily
 from open_energy_planner.savings.daily import DailyCalculation
+from open_energy_planner.savings.meter_timing import admit_timing
 from open_energy_planner.savings.runtime import SavingsRuntime, SettlementRequest
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -243,6 +244,39 @@ def _timing_reply(pending, boundary, case):
     }
 
 
+@pytest.mark.parametrize("bad_meter", [None, "sensor.unrequested", "sensor.charge"])
+def test_timing_receipt_rejects_malformed_unrequested_and_duplicate_meters(bad_meter):
+    """Only a single well-formed witness for each requested battery may enter the archive."""
+    _, after, context = _late_battery_quarters()
+    pending = {
+        "version": "synthetic",
+        "bindings": context["bindings"],
+        "end": after.end.isoformat(),
+        "battery_timing": {
+            "sensor.charge": ["sensor.power", False],
+            "sensor.second_charge": ["sensor.second_power", False],
+        },
+    }
+    rows = _timing_reply(pending, after.start, "valid")["battery_timing"]
+    rows.append([bad_meter, *rows[0][1:]])
+    with pytest.raises(ValueError, match="Invalid battery timing"):
+        admit_timing(pending, rows, START, after.end)
+
+
+def _assert_timing_cash(report, original, case):
+    """Check independent quarter rates and insist on the original matched result when repair fails."""
+    cash = report["cash"]
+    if case == "valid":
+        assert report["scenarios"]["actual"] == original["scenarios"]["actual"]
+        assert cash["actual_cost"] == pytest.approx(0.376)
+        assert cash["without_battery_cost"] == pytest.approx(0.096)
+        assert cash["estimated_seconds"] == cash["coverage_seconds"] == 1800
+    else:
+        assert cash["without_battery_cost"] == pytest.approx(0.20)
+        assert cash["estimated_seconds"] == 0
+        assert cash["coverage_seconds"] == 900
+
+
 @pytest.mark.parametrize(
     "case", ["valid", "no_price", "reset", "wrong_counter", "power_mismatch", "changed_binding"]
 )
@@ -295,16 +329,7 @@ def test_provisional_day_recovers_late_battery_meter_after_restart(tmp_path, mon
         report = restarted.process(selected_contract, now, site)
         assert report["energy"] == first["energy"]
         assert store.frames() == retained
-        if case == "valid":
-            assert report["scenarios"]["actual"] == first["scenarios"]["actual"]
-            assert report["cash"]["actual_cost"] == pytest.approx(0.376)
-            assert report["cash"]["without_battery_cost"] == pytest.approx(0.096)
-            assert report["cash"]["estimated_seconds"] == 1800
-            assert report["cash"]["coverage_seconds"] == 1800
-        else:
-            assert report["cash"]["without_battery_cost"] == pytest.approx(0.20)
-            assert report["cash"]["estimated_seconds"] == 0
-            assert report["cash"]["coverage_seconds"] == 900
+        _assert_timing_cash(report, first, case)
 
         late = now + timedelta(days=5)
         documents.write(

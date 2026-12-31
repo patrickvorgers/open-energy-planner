@@ -118,7 +118,7 @@ def _apply_charge_shift(before, after, bindings, evidence):
     for meter, (power, counter, step, shift) in evidence.items():
         if meters.get(meter) != power or meter not in left or meter not in right:
             continue
-        if not _matches_counter(after, meter, counter, step, shift):
+        if not _matches_counter(after, meter, (counter, step, shift)):
             continue
         moved = min(shift, right[meter])
         left[meter] += moved
@@ -126,8 +126,9 @@ def _apply_charge_shift(before, after, bindings, evidence):
     return left, right
 
 
-def _matches_counter(frame, meter, counter, step, shift):
+def _matches_counter(frame, meter, increment):
     """Match the original counter and limit the move to the retained channel delta."""
+    counter, step, shift = increment
     original = frame.meter_start.get(meter)
     if original is None or not isclose(original, counter, rel_tol=0, abs_tol=COUNTER_MATCH_KWH):
         return False
