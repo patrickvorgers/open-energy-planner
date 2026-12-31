@@ -341,8 +341,8 @@ def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path,
     """
     from open_energy_planner.installation.validation import validate
     from open_energy_planner.optimization.domain import Interval
+    from tests.app.contract.support.pricing import NOW, Future, contract, input_source
     from tests.app.contract.test_contract_bonuses import measured_inputs, rule
-    from tests.app.contract.test_contract_prices import NOW, Future, contract, input_source
 
     installation = tmp_path / "installation"
     installation.mkdir()

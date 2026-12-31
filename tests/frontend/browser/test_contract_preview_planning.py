@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from playwright.async_api import async_playwright, expect
 
-from tests.app.contract.test_contract_app import TOKEN, running
+from tests.app.contract.support.http import TOKEN, running
 from tests.app.planning.test_live_app import configure, send, wait_ready
 from tests.ha_contract.support.metadata import setup_metadata
 

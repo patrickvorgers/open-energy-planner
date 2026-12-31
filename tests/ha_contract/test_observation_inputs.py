@@ -29,25 +29,9 @@ from open_energy_planner.solar.calculation.model import SolarConfiguration, Sola
 from open_energy_planner.synthetic import capture
 from tests.app.forecast.support.basis import forecast_basis
 from tests.app.installation.support.problems import installation_problem
+from tests.ha_contract.support.observations import configuration
 
 NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
-
-
-def configuration(*, battery=True, optional=False):
-    """Build explicit typed sensor bindings with or without battery measurements."""
-    bindings = [{"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}]
-    if battery:
-        bindings.extend(
-            [
-                {"key": "battery.soc", "entity_id": "sensor.soc", "quantity": "soc"},
-                {"key": "battery.power", "entity_id": "sensor.battery", "quantity": "power"},
-            ]
-        )
-    if optional:
-        bindings.append(
-            {"key": "pv.power", "entity_id": "sensor.pv", "quantity": "power", "required": False}
-        )
-    return parse_configuration({"bindings": bindings}, revision="sources-1")
 
 
 def report_body(config=None, *, now=NOW, soc=50):

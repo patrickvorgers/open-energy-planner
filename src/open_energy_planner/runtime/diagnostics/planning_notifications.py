@@ -342,6 +342,12 @@ _PLANNING_NOTICES = {
         "Review solar installation",
         "/setup",
     ),
+    "home_assistant_tariffs_unavailable": NoticeText(
+        "Home Assistant script rates are unavailable",
+        "The selected script did not supply usable current rates. Test the script in Contract settings.",
+        "Check tariff source",
+        "/contract",
+    ),
     "market_prices_unavailable": NoticeText(
         "Market prices are unavailable",
         "No usable market prices are available. Check the price sources in Installation settings. "

@@ -29,6 +29,13 @@ def aware(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
+class PriceBasis(StrEnum):
+    """Distinguish a wholesale quote from a complete import/export tariff."""
+
+    MARKET = "market"
+    EFFECTIVE = "effective"
+
+
 class PriceKind(StrEnum):
     """Distinguish final published wholesale prices from uncertain model forecasts."""
 
@@ -57,6 +64,7 @@ class PricePoint:
     value: float
     kind: PriceKind
     native_resolution_minutes: int
+    export_value: float | None = None
 
     def __post_init__(self):
         """Reject malformed time, value, classification and resolution metadata."""
@@ -66,6 +74,9 @@ class PricePoint:
             raise ValueError("Invalid price interval")
         _validate_point_metadata(self.value, self.kind, self.native_resolution_minutes)
         object.__setattr__(self, "value", float(self.value))
+        if self.export_value is not None:
+            _validate_point_metadata(self.export_value, self.kind, self.native_resolution_minutes)
+            object.__setattr__(self, "export_value", float(self.export_value))
 
 
 def _validate_point_metadata(value, kind, resolution):
@@ -92,6 +103,7 @@ class PriceSeries:
     issued_at: datetime | None
     expires_at: datetime | None
     points: tuple[PricePoint, ...]
+    basis: PriceBasis = PriceBasis.MARKET
 
     def __post_init__(self):
         """Validate immutable ordered content and source/temporal identity."""
@@ -108,6 +120,15 @@ class PriceSeries:
         ):
             raise ValueError("Price identity is required")
         self._validate_points()
+        self._validate_basis()
+
+    def _validate_basis(self):
+        """Require exactly one export price for each effective import price."""
+        if not isinstance(self.basis, PriceBasis) or any(
+            (point.export_value is not None) != (self.basis is PriceBasis.EFFECTIVE)
+            for point in self.points
+        ):
+            raise ValueError("Price basis does not match the import/export values")
 
     def _validate_points(self):
         """Check the immutable bounded interval collection before building its archive identity."""
@@ -121,12 +142,25 @@ class PriceSeries:
         ):
             raise ValueError("Price intervals overlap or are unordered")
 
+    def document(self):
+        """Encode a series while preserving the original wholesale archive format."""
+        body = asdict(self)
+        if self.basis is PriceBasis.MARKET:
+            body.pop("basis")
+            for point in body["points"]:
+                point.pop("export_value")
+        return body
+
     @cached_property
     def version(self) -> str:
         """Identify exact source content/issue metadata without receipt-time churn."""
-        body = asdict(self)
+        body = self.document()
         body.pop("received_at")
         return hashlib.sha256(json.dumps(body, default=str, sort_keys=True).encode()).hexdigest()
+
+    def timeline(self, now, *, hours, market_area, currency):
+        """Compose a selected single source through the shared price timeline."""
+        return combine((self,), now, market_area=market_area, currency=currency, hours=hours)
 
     @cached_property
     def _point_ends(self):
@@ -176,6 +210,7 @@ class PriceSlice:
     native_resolution_minutes: int
     source_id: str
     source_version: str
+    export_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -274,6 +309,7 @@ def _price_slices(boundaries, starts, preferred, as_of):
             point.native_resolution_minutes,
             source.source_id,
             source.version,
+            point.export_value,
         )
 
 
@@ -322,6 +358,8 @@ def combine(
     sources = tuple(islice(series, MAX_PRICE_SERIES + 1))
     if len(sources) > MAX_PRICE_SERIES:
         raise ValueError("Too many price sources")
+    if len({source.basis for source in sources}) > 1:
+        raise ValueError("Wholesale prices and effective tariffs cannot be mixed")
     boundaries, starts = _composition_boundaries(
         sources, (start, end), (market_area, currency), as_of
     )

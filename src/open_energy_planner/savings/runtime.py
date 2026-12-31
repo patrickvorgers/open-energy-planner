@@ -35,6 +35,7 @@ EVALUATION_HEAD = "head.json"
 
 # Only fixed owned guidance is public. Other caught exceptions may contain stored or driver values.
 PENDING_SETTLEMENT_MESSAGES = {
+    "Historical effective tariffs are unavailable": "Measured financial savings require historical effective tariffs. The current tariff source provides prices for planning.",
     "Historical market identity is unresolved": "The historical electricity market or currency cannot be confirmed for some measurements. Those intervals are excluded from cash savings.",
     "Historical market identity changed": "Some measurements belong to a different historical electricity market or currency. Those intervals are excluded from cash savings.",
     "Without-battery comparison requires measured AC solar energy": "The solar source measures DC energy. A without-battery cash comparison requires measured AC solar energy at the household boundary.",

@@ -9,15 +9,15 @@ from open_energy_planner.installation.valuation import TerminalValuation, derive
 from open_energy_planner.optimization.domain import Status
 from open_energy_planner.prices.model import PriceKind
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
-from tests.app.contract.test_contract_prices import (
+from tests.app.contract.support.pricing import (
     NOW,
     Future,
-    configuration,
     contract,
     input_source,
     price_series,
 )
 from tests.app.installation.test_installation import problem, solve
+from tests.ha_contract.support.observations import configuration
 
 
 def valued(inputs):

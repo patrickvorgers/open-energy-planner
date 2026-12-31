@@ -2,18 +2,16 @@
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import TariffCalculator
-from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.wire import parse_contract
 from open_energy_planner.home_assistant.observations import (
     InputsUnavailable,
-    PlanningBasis,
     SnapshotAssembler,
 )
 from open_energy_planner.installation.commands import execution_document
@@ -22,19 +20,15 @@ from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.optimization.export_bonus import ExportBonus
 from open_energy_planner.planning_policy import planning_grid
-from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries, combine
-from open_energy_planner.prices.service import PriceService
-from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.prices.model import PriceKind, PricePoint, combine
+from tests.app.contract.support.pricing import NOW, Future, contract, input_source, price_series
 from tests.app.contract.support.settings import settings
-from tests.app.installation.support.problems import installation_problem
 from tests.database.support.archive import corrupt_document, make_store, read_document
 from tests.ha_contract.test_observation_inputs import (
     configuration,
     parse_report,
     report_body,
 )
-
-NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
@@ -55,66 +49,6 @@ def test_nextenergy_example_adds_the_inclusive_purchase_fee_after_vat(market, ex
     assert Formula("(market + 0.09161) * 1.21 + 0.0219").evaluate(market) == pytest.approx(
         expected, abs=1e-12
     )
-
-
-def contract(**kwargs):
-    """Create a revision already recorded before the deterministic planning clock."""
-    return parse_contract(settings(**kwargs), NOW - timedelta(hours=1))
-
-
-def price_series(values=(0.1, 0.4), *, minutes=15, kind=PriceKind.PUBLISHED):
-    """Supply explicit wholesale intervals with stable identity and native duration."""
-    return PriceSeries(
-        "price-fixture",
-        "NL",
-        "EUR",
-        NOW,
-        NOW,
-        None,
-        tuple(
-            PricePoint(
-                NOW + timedelta(minutes=minutes * index_item),
-                NOW + timedelta(minutes=minutes * (index_item + 1)),
-                value,
-                kind,
-                minutes,
-            )
-            for index_item, value in enumerate(values)
-        ),
-    )
-
-
-class Future:
-    """Supply declared future energy/limits while tariff placeholders must be overwritten."""
-
-    def __init__(self, intervals=None, *, battery=None):
-        """Freeze deterministic forecasts with conspicuously incorrect placeholder prices."""
-        self.problem = installation_problem(
-            intervals
-            or (
-                Interval(NOW, 0.25, 999, 999),
-                Interval(NOW + timedelta(minutes=15), 0.25, 999, 999),
-            ),
-            battery=battery,
-        )
-
-    def current(self, config, now, *, report=None):
-        """Return an independently named forecast revision and bounded freshness."""
-        return PlanningBasis(
-            config.revision,
-            "forecast-fixture",
-            "unused-placeholder",
-            NOW + timedelta(hours=1),
-            self.problem,
-        )
-
-
-def input_source(tmp_path, *, rules=None, series=None, future=None):
-    """Compose real price-cache orchestration and the contract adapter without network or HA."""
-    store = make_store(tmp_path, PriceStore)
-    store.save((series or price_series(),))
-    prices = PriceService("NL", None, None, store)
-    return ContractBasisSource(future or Future(), lambda: prices, lambda: rules or contract())
 
 
 def test_island_mode_does_not_require_export_counter_baseline(tmp_path):

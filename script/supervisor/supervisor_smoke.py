@@ -713,7 +713,7 @@ def update(*, verify_models=True):
     }
     for directory in (app / "src/open_energy_planner", integration):
         (directory / "build-info.json").write_text(json.dumps(identity) + "\n")
-    ha("store", "reload")
+    ha("store", "reload", expected_store_version=LOCAL_UPDATE_VERSION)
     assert ha("apps", "info", APP_SLUG)["update_available"]
     ha("apps", "update", APP_SLUG)
     wait_for(

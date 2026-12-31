@@ -11,9 +11,9 @@ from open_energy_planner.contracts.model import TariffCalculator
 from open_energy_planner.contracts.windows import BonusWindow, ClockWindow
 from open_energy_planner.contracts.wire import contract_document, parse_contract
 from open_energy_planner.prices.model import combine
+from tests.app.contract.support.pricing import NOW, contract, price_series
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_bonuses import rule
-from tests.app.contract.test_contract_prices import NOW, contract, price_series
 
 
 def monthly(**months):
