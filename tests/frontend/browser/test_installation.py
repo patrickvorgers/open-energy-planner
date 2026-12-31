@@ -4119,7 +4119,9 @@ def _assert_battery_override_status(page, url):
         wait_for_product_reads(page)
         with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
             page.clock.fast_forward(31000)
-        expect(summary).to_contain_text(f"Skip battery limits (input_boolean.skip_battery_limits) · {label}")
+        expect(summary).to_contain_text(
+            f"Skip battery limits (input_boolean.skip_battery_limits) · {label}"
+        )
         if value == 1:
             images = Path("results/ci/battery-time-limits")
             images.mkdir(parents=True, exist_ok=True)
