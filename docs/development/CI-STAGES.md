@@ -207,13 +207,17 @@ the frozen head and rechecks both revisions before emitting a command.
 
 After every push, including to a Draft, verify that the RepoWise check and report
 cover the current head and base. Read the full report even when the check is
-green. Verify every finding against the current code and tests. Fix each
-confirmed finding before merging, including all severity levels and any health
-notes. For complexity findings, simplify the underlying control flow or split
-responsibilities where the boundary improves readability. For estimated test
-reach, verify reach and add a focused regression if behaviour is uncovered. After
-fixes, rerun the affected tests and check the new scan. Inspect unscanned changed
-files where relevant.
+green. Resolve every reported finding before merging, including health notes at
+all severities. Critical and high findings, `complex_method`, and `large_method`
+require a correction. For complexity and method size, simplify the control flow
+or split responsibilities along an existing boundary.
+
+The sole exception is `untested_complexity` when focused tests or measured
+coverage on the current revision demonstrate that the flagged behavior is
+already exercised. Identify the tests and the paths or branches they cover in
+the disposition. Add a focused regression when the behavior is uncovered.
+Rerun the affected tests and inspect the new exact scan after each correction.
+Inspect unscanned changed files where relevant.
 
 The PR author or repository owner posts a new PR conversation comment. Its first
 line is the following marker, using the two full commit SHAs and the numeric
@@ -225,10 +229,9 @@ to an earlier scan of the same revision.
 <!-- oep-repowise-disposition:<head-sha>:<base-sha>:<check-run-id> -->
 ```
 
-Below it, record each finding, the correction and the verification. When a note
-still appears, provide concrete evidence that it is already fixed or that the
-report is incorrect. A green check, low severity or a passing function-budget
-check alone does not close a finding. If there are no findings, say so explicitly
+Below it, record each finding, the correction and the verification. A remaining
+`untested_complexity` note requires the evidence described above. A green check,
+low severity or a passing function-budget check alone does not close a finding. If there are no findings, say so explicitly
 after reviewing the report. Every new head, base, or replacement scan requires a
 matching disposition.
 
