@@ -15,6 +15,10 @@ from open_energy_planner.home_assistant.observations import (
     SourceSpec,
 )
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.installation.power_schedule import (
+    BATTERY_OVERRIDE_ENTITY,
+    battery_override_key,
+)
 
 MAX_IDENTIFIER_LENGTH = 128
 MAX_READING_AGE_SECONDS = 300
@@ -76,6 +80,7 @@ def parse_configuration(body, *, revision=None):
     specs = tuple(_parse_source_binding(raw) for raw in body["bindings"])
     _validate_source_roles(specs)
     _validate_distinct_grid_meters(specs)
+    _validate_distinct_binary_controls(specs)
     return SourceConfiguration(revision or str(uuid4()), specs)
 
 
@@ -84,7 +89,7 @@ def _parse_source_binding(raw):
     if not isinstance(raw, dict):
         raise TypeError("Invalid source binding")
     key, entity = identifier(raw.get("key")), identifier(raw.get("entity_id"))
-    quantity = _sensor_quantity(raw.get("quantity"), entity)
+    quantity = _sensor_quantity(raw.get("quantity"), entity, key)
     age = number(
         raw.get("maximum_age_s", MAX_READING_AGE_SECONDS),
         minimum=1,
@@ -93,13 +98,19 @@ def _parse_source_binding(raw):
     attribute = raw.get("timestamp_attribute")
     required, multiplier = _source_direction(raw, quantity)
     _validate_binary_role(key, quantity, required, attribute)
+    if battery_override_key(key) and multiplier != 1:
+        raise ValueError("Battery power override must use the entity's on state")
     if attribute is not None:
         identifier(attribute)
     return SourceSpec(key, entity, quantity, required, multiplier, age, attribute)
 
 
-def _sensor_quantity(quantity, entity):
+def _sensor_quantity(quantity, entity, key):
     """Match the quantity with its Home Assistant entity domain."""
+    if quantity == "binary" and battery_override_key(key):
+        if BATTERY_OVERRIDE_ENTITY.fullmatch(entity):
+            return quantity
+        raise ValueError("Select a supported battery override entity")
     domain = "binary_sensor" if quantity == "binary" else "sensor"
     if (
         not isinstance(quantity, str)
@@ -111,12 +122,20 @@ def _sensor_quantity(quantity, entity):
 
 
 def _validate_binary_role(key, quantity, required, attribute):
-    """Reserve unitless binary observations for the optional island-mode state."""
+    """Reserve unitless binary observations for the optional grid and battery states."""
     binary = quantity == "binary"
-    if (key == "grid.island_mode") != binary:
-        raise ValueError("Invalid island mode source binding")
-    if binary and (required or attribute is not None):
-        raise ValueError("Invalid island mode source binding")
+    override = battery_override_key(key)
+    if ((key == "grid.island_mode" or override) != binary) or (
+        binary and (required or attribute is not None)
+    ):
+        role = (
+            "battery power override"
+            if override
+            else "island mode"
+            if key == "grid.island_mode"
+            else "binary"
+        )
+        raise ValueError(f"Invalid {role} source binding")
 
 
 def _source_direction(raw, quantity):
@@ -151,6 +170,15 @@ def _validate_source_roles(specs):
         "energy",
         "Every additional export meter must be required energy",
     )
+
+
+def _validate_distinct_binary_controls(specs):
+    """Grid mode and battery limit overrides need separate on/off inputs."""
+    island = next((spec.entity_id for spec in specs if spec.key == "grid.island_mode"), None)
+    if any(battery_override_key(spec.key) and spec.entity_id == island for spec in specs):
+        raise ValueError(
+            "Choose different Home Assistant entities for island mode and the battery time limit override."
+        )
 
 
 def _require_source_keys(specs):
@@ -225,8 +253,13 @@ def parse_report(body, configuration, now):
         for raw in raw_issues
     )
     location = _parse_report_location(body.get("location"))
+    boundary = body.get("battery_override_boundary")
+    if boundary is not None:
+        if not any(battery_override_key(key) for key in specs):
+            raise ValueError("Battery power override boundary requires a configured source")
+        boundary = stamp(boundary, captured).isoformat()
     return ObservationReport(
-        str(uuid4()), configuration.revision, captured, readings, issues, location
+        str(uuid4()), configuration.revision, captured, readings, issues, location, boundary
     )
 
 
@@ -254,7 +287,7 @@ def _parse_reading(raw, spec, captured):
     if spec.quantity == "energy" and value < 0:
         raise ValueError("Invalid cumulative energy")
     if spec.quantity == "binary" and value not in (0, 1):
-        raise ValueError("Invalid island mode state")
+        raise ValueError("Invalid binary state")
     kind = raw.get("timestamp_kind")
     if kind not in (("device_sample",) if spec.timestamp_attribute else ("ha_report", "ha_state")):
         raise ValueError("Observation timestamp provenance mismatch")

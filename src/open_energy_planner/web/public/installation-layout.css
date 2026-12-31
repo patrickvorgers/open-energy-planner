@@ -288,3 +288,11 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
     .installation-soc-panel td:first-child input { display:block; width:100%; }
     .installation-soc-panel td button { min-height:44px; }
 }
+
+.installation-battery-section { grid-column:1/-1; min-width:0; border-top:1px solid var(--oep-line); padding-top:20px; }
+.installation-battery-section > h3 { margin:0 0 10px; }
+.installation-battery-section > .settings-summary { margin:12px 0 18px; }
+.battery-power-schedule { grid-column:1/-1; border:1px solid var(--oep-line); padding:14px; border-radius:8px; }
+.battery-power-schedule > h4 { margin:0 0 4px; }
+.installation-workspace #wizard .battery-power-schedule fieldset { margin:0; border:0; padding:0; }
+.battery-power-schedule fieldset > small { grid-column:1/-1; }

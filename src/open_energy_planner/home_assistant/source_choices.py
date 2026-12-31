@@ -10,6 +10,7 @@ CHOICE_SCOPES = {
     "ev": ("sensor", "binary_sensor", "device_tracker"),
     "thermal": ("sensor", "water_heater", "climate"),
     "island": ("binary_sensor",),
+    "battery_override": ("binary_sensor", "input_boolean", "switch"),
     "monthly_peak": ("sensor",),
 }
 CHOICE_REQUEST_SECONDS = 60

@@ -11,6 +11,7 @@ from open_energy_planner.contracts.model import ContractPeriod, ContractSchedule
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
+from open_energy_planner.installation.power_schedule import BatteryPowerSchedule
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -112,7 +113,27 @@ def _teaching_installation_problem(intervals, two_batteries, grid_follow, mixed_
     return problem
 
 
-@lru_cache(maxsize=5)
+def _with_battery_power_windows(problem, overrides):
+    """Solve the illustrative overnight caps, including a zero discharge cap."""
+    batteries = tuple(
+        replace(
+            unit,
+            schedule_timezone="UTC",
+            power_schedule_overridden=overridden,
+            power_schedule=BatteryPowerSchedule(
+                22 * 60,
+                7 * 60,
+                500 + 250 * index,
+                750 * index,
+                override_entity=f"input_boolean.skip_battery_limit_{index}",
+            ),
+        )
+        for index, (unit, overridden) in enumerate(zip(problem.batteries, overrides, strict=True))
+    )
+    return replace(problem, batteries=batteries)
+
+
+@lru_cache(maxsize=7)
 def _validated_example(
     two_batteries=False,
     *,
@@ -120,6 +141,7 @@ def _validated_example(
     calibration=False,
     connected_vehicle=False,
     mixed_solar=False,
+    battery_power_windows=(),
 ):
     """Solve and independently validate the fixed teaching example once per process.
 
@@ -143,6 +165,8 @@ def _validated_example(
     mixed_solar = mixed_solar or two_batteries
     intervals, tariffs = _teaching_household_timeline(schedule, two_batteries, mixed_solar)
     problem = _teaching_installation_problem(intervals, two_batteries, grid_follow, mixed_solar)
+    if battery_power_windows:
+        problem = _with_battery_power_windows(problem, battery_power_windows)
     if calibration:
         battery, *other_batteries = problem.batteries
         calibrated = replace(
@@ -196,6 +220,7 @@ def seed(
     calibration=False,
     connected_vehicle=False,
     mixed_solar=False,
+    battery_power_windows=(),
 ):
     """Copy the validated example into a fresh store, optionally with an inactive historical plan."""
     document, schedule = _validated_example(
@@ -203,6 +228,7 @@ def seed(
         calibration=calibration,
         connected_vehicle=connected_vehicle,
         mixed_solar=mixed_solar,
+        battery_power_windows=battery_power_windows,
     )
     repository = SqlPlanRepository(directory)
     try:

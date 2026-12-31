@@ -933,15 +933,16 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
     /** Display visible series and the independently rendered Grid mode key. */
     function appendLegendKeys(datasets) {
         const disclosure = legend.querySelector("details");
-        for (const dataset of datasets) {
+        datasets.forEach((dataset, index) => {
+            if (dataset.legendKey === false) return;
             const item = document.createElement("span");
             const swatch = overviewSeriesSwatch(dataset.swatchColor);
             item.className = "planning-series";
             swatch.classList.toggle("series-swatch-expected", dataset.deviceState === "expected");
             item.append(swatch, dataset.label);
             legend.insertBefore(item, disclosure);
-            chartKeys.push(item);
-        }
+            chartKeys[index] = item;
+        });
         if (gridSteps) {
             const item = document.createElement("span"), swatch = document.createElement("span");
             item.className = "grid-mode-legend";
@@ -1112,7 +1113,7 @@ function overviewDataset(entry, index, id, unit) {
     return {
         label: entry.name,
         data: overviewPoints(entry),
-        hidden: id === "price-chart" && hiddenPriceSeries.has(entry.name),
+        hidden: entry.defaultHidden || (id === "price-chart" && hiddenPriceSeries.has(entry.name)),
         type: entry.type || "line",
         stack: entry.stack,
         yAxisID: entry.axis || "y",
@@ -1120,6 +1121,7 @@ function overviewDataset(entry, index, id, unit) {
         tooltipGroup: entry.tooltipGroup,
         peakMonths: entry.peakMonths,
         calibration: entry.calibration,
+        legendKey: entry.legendKey,
         deviceState: entry.deviceState,
         ...style,
         borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),

@@ -209,6 +209,10 @@ def restore_problem(record):
     }
     for collection, defaults in (
         ("inverters", {"phase": ""}),
+        (
+            "batteries",
+            {"power_schedule": None, "schedule_timezone": None, "power_schedule_overridden": False},
+        ),
         ("ev_work", {"phase": "", "startup_delay_s": 0}),
     ):
         rows = record[collection]

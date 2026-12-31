@@ -132,6 +132,9 @@ class SetupWorkflow:
             "mode": "home_assistant" if self.live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             "island_mode_status": self.live.grid_mode_status() if self.live else None,
+            "battery_power_override_status": self.live.battery_power_override_status()
+            if self.live
+            else {},
             "phase_voltage_v": nominal_phase_voltage(country),
             **self.setup_definitions(),
             "catalogue": current,

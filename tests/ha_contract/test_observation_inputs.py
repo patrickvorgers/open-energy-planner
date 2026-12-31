@@ -106,6 +106,74 @@ def test_source_configuration_rejects_ambiguous_contracts(change):
         parse_configuration(raw)
 
 
+@pytest.mark.parametrize(
+    "role,label",
+    [
+        ("grid.island_mode", "island mode"),
+        ("battery.home.skip", "battery power override"),
+    ],
+)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"quantity": "power", "entity_id": "sensor.wrong"},
+        {"required": True},
+        {"timestamp_attribute": "sample_at"},
+    ],
+)
+def test_binary_binding_errors_name_the_actual_role(role, label, fault):
+    """Both the planner and HA reject the same invalid contract with the correct diagnosis."""
+    document = configuration_document(configuration(battery=False))
+    document["bindings"].append(
+        {
+            "key": role,
+            "entity_id": "binary_sensor.on_off",
+            "quantity": "binary",
+            "required": False,
+            "multiplier": 1,
+            "maximum_age_s": 300,
+            "timestamp_attribute": None,
+            **fault,
+        }
+    )
+    message = f"Invalid {label} source binding"
+    with pytest.raises(ValueError, match=message):
+        parse_configuration(document)
+    with pytest.raises(ValueError, match=message):
+        ObservationBridge({}, document)
+
+
+def test_island_sensor_cannot_also_override_battery_limits():
+    """Both components reject the shared island source and permit a shared battery override."""
+    document = configuration_document(configuration(battery=False))
+    island = {
+        "key": "grid.island_mode",
+        "entity_id": "binary_sensor.island",
+        "quantity": "binary",
+        "required": False,
+        "multiplier": 1,
+        "maximum_age_s": 300,
+        "timestamp_attribute": None,
+    }
+    override = {**island, "key": "battery.home.skip"}
+    document["bindings"].extend((island, override))
+    message = "Choose different Home Assistant entities"
+    with pytest.raises(ValueError, match=message):
+        parse_configuration(document)
+    with pytest.raises(ValueError, match=message):
+        ObservationBridge({}, document)
+
+    override["entity_id"] = "input_boolean.skip_battery_limits"
+    document["bindings"].append({**override, "key": "battery.garage.skip"})
+    assert len(parse_configuration(document).bindings) == 4
+    bridge = ObservationBridge({}, document)
+    assert bridge.island_entity == "binary_sensor.island"
+    assert bridge.battery_override_sources == {
+        "home": "input_boolean.skip_battery_limits",
+        "garage": "input_boolean.skip_battery_limits",
+    }
+
+
 @pytest.mark.parametrize("role", ["household.power", "pv.power"])
 @pytest.mark.parametrize("quantity", ["soc", "energy"])
 def test_named_power_roles_reject_other_quantities(role, quantity):

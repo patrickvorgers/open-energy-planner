@@ -25,6 +25,7 @@ function matchesMeasurementClass(entity, kind, assigned) {
 /** Match the metadata for the chosen role, including cumulative statistics for energy. */
 export function matchesSensor(entity, kind, assigned) {
     if (!(entity.entity_id.length <= 127)) return false;
+    if (kind === "battery_override") return /^(binary_sensor|input_boolean|switch)\./.test(entity.entity_id);
     if (kind === "island") return /^binary_sensor\./.test(entity.entity_id);
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
     if (!measurementUnits[kind].includes(entity.unit)) return false;

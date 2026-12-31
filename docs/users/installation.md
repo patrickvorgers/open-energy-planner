@@ -301,6 +301,42 @@ In edit mode, **Shared inverter settings** on the PV card shows the connected in
 
 The saved **Battery** tab shows the configured SoC ranges and their charge and discharge power limits. A narrow range whose endpoints round to the same value appears as **Near** that percentage. Previously saved boundaries and power limits keep their precision until you edit them. Choose **Edit SoC limits** on the selected battery to open **Power limits by state of charge**. The table covers 0–100% and displays separate charge and discharge columns. Enter new boundaries in whole percentages and power caps in kW with up to two decimal places. A blank power uses the configured terminal maximum for that direction. **Add SoC boundary** splits a band at the entered percentage and gives both new rows the old limits. For example, split at 98% and enter 1 kW in the charge column of the 98–100% band. Edit a boundary to move the end of one band and the start of the next. Removing a boundary retains the stricter cap in each direction across the combined band. Charge limits can tighten towards full and discharge limits can tighten towards empty. **Restore default** restores a single 0–100% band at the configured maxima. After saving and reopening, adjacent ranges with identical limits in both directions appear as one band. When a planning interval crosses a threshold, its whole-watt request respects the stricter band at the interval endpoint. A battery with configured SoC limits can follow the grid when **Can follow zero grid target** is enabled. Enable it when your Home Assistant automation or local controller can apply the [live charge and discharge limits](virtual-device-sensors.md#effective-charge-power-limit-and-effective-discharge-power-limit). Calibration still uses fixed power requests. Before publishing, the planner checks the remaining request against the latest battery reading. A fractional limit is rounded down to whole watts for dispatch. The estimated value of stored energy uses the tightest discharge limit above the reserve, because the closing state of charge can vary. Energy below a zero-watt discharge threshold carries no estimated discharge value. A shared inverter uses a conservative conversion rate for this estimate because another battery may finish with no usable charge.
 
+### Battery power limits by time
+
+Open **Settings > Installation > Batteries**, choose a battery and select
+**Edit installation**. Under **Charge and discharge power**, enable **Power
+limits by time** to lower the battery's normal charge and discharge limits
+during a daily window. Enter times on quarter-hour boundaries in the
+installation timezone. A window such as 22:00 to 07:00 spans midnight.
+The start is included and the end is excluded.
+
+The settings use kW at the battery's DC terminals, like the normal power
+limits above them. Check the power measurement boundary if the quiet mode
+on your equipment specifies AC watts. Leave a direction blank to use its
+normal limit or enter zero to disable that direction during the window.
+The planner still applies the equipment limits, reserve and SoC constraints.
+The time limit also applies to calibration, reserve recovery and dynamic
+battery commands. If it is disabled, planning uses the normal limits.
+
+Optionally choose a Home Assistant binary sensor, toggle helper or switch in
+**Skip time-based limits when active**. While the entity is on, the planner
+uses the battery's ordinary power limits. When it turns off or is unavailable,
+the daily window applies. A change in the effective override triggers a new
+plan. The saved battery page shows the selected entity and whether the
+schedule applies. Use a different entity from the island mode sensor. You can
+use one override entity for several batteries. The override changes Open
+Energy Planner's calculations.
+If the inverter has a separate firmware limit, use a Home Assistant
+automation or the inverter's own settings to change it as well.
+
+Under **Planning > Battery plan**, dashed lines show the configured charge
+and discharge ceilings per quarter in the color of the battery's SoC line.
+Charging is below zero and discharging is above zero. SoC, inverter and
+grid limits can still restrict the actual planned power further. While an
+override is active, the lines show the normal battery limits. With no time
+window configured, the lines are hidden by default. Use **Chart series** to
+show or hide the limits for each battery.
+
 ### Battery wear cost
 
 Set **Cost per kWh (optional)** to your estimated wear cost in the contract currency per internal kWh discharged. Leave it at **0** to exclude wear from the economic comparison. This is an optional valuation, not a measured aging cost or a manufacturer warranty calculation.

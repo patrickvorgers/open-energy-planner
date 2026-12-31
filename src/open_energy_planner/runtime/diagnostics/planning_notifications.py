@@ -405,6 +405,13 @@ _PLANNING_NOTICES = {
         "Check installation",
         "/setup",
     ),
+    "battery_power_override_changed": NoticeText(
+        "Battery time limit override changed",
+        "Previous commands were withdrawn. Planning is recalculating with the current battery power limits.",
+        "View planning",
+        "/overview",
+        "info",
+    ),
     "island_mode_changed": NoticeText(
         "Grid connection changed",
         "Previous commands were withdrawn. Planning is recalculating for the confirmed grid mode.",

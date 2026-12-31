@@ -1,3 +1,4 @@
+import {batteryTimeLimitSeries} from "./battery-power-schedule.js";
 // Presentation of immutable, independently validated physical flows. Never optimize or infer energy routes here.
 import {message as translate} from "./app-language.js";
 import {
@@ -145,7 +146,10 @@ export function batteryPlanSeries(plan, labels) {
                 ...legend, ...barStyle, stackOrder: routeIndex + 1
             }));
         });
-        return [...bars, {...state, ...legend}];
+        const limits = batteryTimeLimitSeries(unit, intervals, name, state.color);
+        const limitLegend = {legendId: `power-limits:${unit.device_id}:${unit.power_schedule ? "window" : "rating"}`,
+            legendName: translate("{0}: Power limits", name), legendColor: state.color};
+        return [...bars, {...state, ...legend}, ...limits.map(series => ({...series, ...limitLegend}))];
     });
 }
 

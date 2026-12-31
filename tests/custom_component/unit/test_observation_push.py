@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 from custom_components.open_energy_planner import observation_push
 from custom_components.open_energy_planner.observation_bridge import ObservationBridge
@@ -55,6 +57,61 @@ def bridge(revision, *entities, maximum_age_s=300):
             ],
         },
     )
+
+
+def test_local_override_loss_withdraws_commands_and_rejects_an_older_plan():
+    """One observation boundary preserves effective battery override transitions."""
+    entity = "input_boolean.skip_battery_limits"
+    key = "battery.my-battery.skip"
+    now = datetime.now(UTC)
+    states = {}
+    configuration = {
+        "revision": "install",
+        "bindings": [
+            {
+                "key": key,
+                "entity_id": entity,
+                "quantity": "binary",
+                "required": False,
+                "multiplier": 1,
+                "maximum_age_s": 300,
+                "timestamp_attribute": None,
+            }
+        ],
+    }
+    bridge = ObservationBridge(states, configuration)
+    _, captured = bridge.capture(now)
+    boundary = {"battery_override_boundary": captured["battery_override_boundary"]}
+    assert bridge.island_entity is None
+    assert bridge.admits_battery_overrides(boundary)
+    for seconds, value in ((1, "on"), (2, "off"), (3, "on")):
+        at = now + timedelta(seconds=seconds)
+        states[entity] = SimpleNamespace(state=value)
+        assert bridge.source_changed(entity, states[entity], at)
+        assert not bridge.source_changed(entity, states[entity], at)
+        if seconds == 1:
+            old_active = {
+                "battery_power_overrides": ["my-battery"],
+                "battery_override_boundary": at.isoformat(),
+            }
+            assert bridge.admits_battery_overrides(old_active)
+    assert not bridge.admits_battery_overrides(old_active)
+    current_active = {**old_active, "battery_override_boundary": at.isoformat()}
+    assert bridge.admits_battery_overrides(current_active)
+    assert not bridge.admits_battery_overrides({"battery_override_boundary": at.isoformat()})
+    states.pop(entity)
+    unavailable = now + timedelta(seconds=4)
+    assert bridge.source_changed(entity, None, unavailable)
+    assert not bridge.admits_battery_overrides(current_active)
+    _, captured = bridge.capture(unavailable)
+    assert captured["battery_override_boundary"] == unavailable.isoformat()
+    assert not bridge.admits_battery_overrides(
+        {**current_active, "battery_override_boundary": unavailable.isoformat()}
+    )
+    assert bridge.admits_battery_overrides(
+        {"battery_override_boundary": captured["battery_override_boundary"]}
+    )
+    assert not bridge.source_changed(entity, None, unavailable)
 
 
 def test_selected_events_are_coalesced_and_listener_is_replaced(monkeypatch):
