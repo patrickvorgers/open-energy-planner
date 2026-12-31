@@ -441,3 +441,17 @@ def test_work_rejects_invalid_efficiency_stages(stages):
     """Directly constructed or decoded work cannot model energy outside the validated curve."""
     with pytest.raises(ValueError):
         work(efficiency_stages=stages)
+
+
+def test_startup_reserves_full_grid_power_without_crediting_unconfirmed_energy():
+    """At 11 kW and 90%, a 15-minute command reserves 2.75 kWh and credits 14 minutes."""
+    current = work(
+        target_soc=80,
+        startup_delay_s=60,
+        deadline=START + timedelta(minutes=15),
+    )
+    inputs = problem((current,), prices=(0.2,), hours=0.25)
+    plan = solve(inputs)
+    assert plan.flows[0].ev[0].power_w == 11000
+    assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(2.75)
+    assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(2.31)

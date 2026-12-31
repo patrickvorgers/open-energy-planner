@@ -74,7 +74,7 @@ def _declare_windows(context, work, intervals):
 def _interval_ports(step, work, controls):
     """Project an already refined billing segment onto energy and command expressions."""
     end = step.start + timedelta(hours=step.duration_h)
-    ac, stored, command, active_controls = [], [], [], []
+    ac, stored, maximum_stored, command, active_controls = [], [], [], [], []
     for window, full_on, power, stored_power, tails in controls:
         hours = overlap_hours(step.start, end, window.start, window.end)
         if hours == 0:
@@ -82,7 +82,9 @@ def _interval_ports(step, work, controls):
         if abs(hours - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
             raise ValueError("EV active window is not exactly refined")
         ac.append(power * hours / WATTS_PER_KW)
-        stored.append(stored_power * hours / WATTS_PER_KW)
+        credited_hours = work.credited_hours(step.start, end) if work.startup_delay_s else hours
+        stored.append(stored_power * credited_hours / WATTS_PER_KW)
+        maximum_stored.append(stored_power * hours / WATTS_PER_KW)
         command.append(power)
         active_controls.append(full_on)
         for tail_power, seconds, choice in tails:
@@ -92,13 +94,14 @@ def _interval_ports(step, work, controls):
             if active and abs(active - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
                 raise ValueError("EV stop is not exactly refined")
             ac.append(tail_power * active / WATTS_PER_KW * choice)
-            stored.append(
-                delivered_power(tail_power, work.delivery_points) * active / WATTS_PER_KW * choice
-            )
+            rate = delivered_power(tail_power, work.delivery_points) / WATTS_PER_KW
+            credited = credited_hours if active and work.startup_delay_s else active
+            stored.append(rate * credited * choice)
+            maximum_stored.append(rate * active * choice)
             if active:
                 command.append(tail_power * choice)
                 active_controls.append(choice)
-    return sum(ac), sum(stored), sum(command), sum(active_controls)
+    return sum(ac), sum(stored), sum(maximum_stored), sum(command), sum(active_controls)
 
 
 def declare(context, problem):
@@ -116,18 +119,19 @@ def declare(context, problem):
             continue
         controls = _declare_windows(context, work, problem.intervals)
         binding.ports["controls"] = tuple(controls)
-        ac_rows, stored_rows, power_rows, on_rows = [], [], [], []
+        ac_rows, stored_rows, max_rows, power_rows, on_rows = [], [], [], [], []
         for step in problem.intervals:
-            ac, stored, power, on = _interval_ports(step, work, controls)
+            ac, stored, maximum_stored, power, on = _interval_ports(step, work, controls)
             ac_rows.append(ac)
             stored_rows.append(stored)
+            max_rows.append(maximum_stored)
             power_rows.append(power)
             on_rows.append(on)
         binding.ports.update(
             ac=tuple(ac_rows), stored=tuple(stored_rows), power=tuple(power_rows), on=tuple(on_rows)
         )
         if controls:
-            native.addConstr(sum(stored_rows) <= work.required_kwh)
+            native.addConstr(sum(max_rows) <= work.required_kwh)
 
 
 def energy(context, problem, interval_index):

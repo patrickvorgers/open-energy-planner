@@ -187,6 +187,7 @@ class PlanCoordinator:
         self.ev_writes_pending = 0
         self.ev_sessions = {}
         self.ev_continuation_blocks = {}
+        self.ev_startup = {}
         self.ev_watch = ()
         self.ev_cancel = None
         self.thermal = {}
@@ -290,6 +291,9 @@ class PlanCoordinator:
     @callback
     def _publish_projection(self, previous):
         """Update native entities and emit a command event when the projection changed."""
+        from .ev import record_requested_charging
+
+        record_requested_charging(self, dt_util.utcnow())
         # All entity properties read this one immutable projection before any write.
         for listener in tuple(self.listeners):
             listener()

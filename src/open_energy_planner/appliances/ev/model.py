@@ -142,11 +142,13 @@ class EVWork:
     control: str
     efficiency_stages: tuple[tuple[int, float], ...] = ()
     phase: str = ""
+    startup_delay_s: float = 0
 
     def __post_init__(self):
         """Require immutable identities, an aware time window and physically meaningful charge limits."""
         self._validate_identity_and_window()
         self._validate_charge_limits()
+        number(self.startup_delay_s, 0, SECONDS_PER_HOUR)
         object.__setattr__(self, "phase", normalize_phase(self.phase))
 
         # Archived JSON represents the stage pairs as lists.
@@ -177,6 +179,11 @@ class EVWork:
             raise ValueError("EV command limits require whole watts")
         if self.control not in ("on_off", "variable"):
             raise ValueError("Only controllable EV work enters the solver")
+
+    def credited_hours(self, start, end):
+        """Bound delivered energy while retaining full AC capacity during startup."""
+        first_delivery = self.ready_at + timedelta(seconds=self.startup_delay_s)
+        return max(0, (end - max(start, first_delivery)).total_seconds()) / SECONDS_PER_HOUR
 
     @property
     def delivery_points(self):

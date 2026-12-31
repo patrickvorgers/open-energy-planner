@@ -7,7 +7,7 @@ from math import exp, expm1, fsum
 from open_energy_planner.appliances.ev.model import EV_ENERGY_TOLERANCE_KWH, EVWork, delivered_power
 from open_energy_planner.appliances.thermal.model import ThermalWork, active_hours
 from open_energy_planner.core.electrical import PHASES, phase_share
-from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
+from open_energy_planner.core.units import WATTS_PER_KW
 
 from .context import physical_context
 from .model import ENERGY_TOLERANCE_KWH
@@ -118,10 +118,7 @@ def _charge(work, step, remaining, available_w):
     while connection admission uses the actual on-power. No prices are read.
     """
     end = step.start + timedelta(hours=step.duration_h)
-    hours = (
-        max(0, (min(end, work.deadline) - max(step.start, work.ready_at)).total_seconds())
-        / SECONDS_PER_HOUR
-    )
+    hours = work.credited_hours(step.start, min(end, work.deadline))
     power = min(work.maximum_w, max(0, int(available_w + REFERENCE_POWER_TOLERANCE_W)))
     minimum_w = work.maximum_w if work.control == "on_off" else work.minimum_w
     if power < minimum_w or remaining <= ENERGY_TOLERANCE_KWH:

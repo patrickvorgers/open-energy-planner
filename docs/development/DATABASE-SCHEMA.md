@@ -1465,6 +1465,10 @@ and technical logs are excluded. This unreleased request format has no converter
 Original plan JSON adds `input_snapshot.ev_revision`, `ev_evidence` and typed
 `problem.ev_work`. It freezes session/point/vehicle IDs, aware readiness/departure,
 usable capacity, measured/target SoC and physical power/control limits.
+Optional `startup_delay_s` is the remaining unconfirmed startup time in seconds
+from `ready_at`. An absent value means zero. The solver reserves full AC capacity
+and records useful energy only after this delay, while the independent target
+check still uses the maximum that the vehicle could receive.
 EV evidence also freezes the SoC source entity, optional device timestamp
 attribute, original sample/report timestamps and the versioned delivered-power
 loss curve. It also retains the labelled SoC estimate, recognition decision and
@@ -1520,9 +1524,10 @@ An identified fixed or variable charging session that was already running can ca
 optional aware `continuation_until` timestamp in its frozen `ev_evidence` row and
 corresponding `ev_context.work` row. It is the ordinary new-start boundary in that
 round. The integration uses it to withdraw continuation before that time after
-missing or mismatched measured power. The withdrawal latch is process-local,
-bound to the plan and session. The solver problem and existing archive schema are
-unchanged.
+missing or mismatched continuation evidence. The withdrawal latch and the
+original local request start are process-local. Neither restores authority after
+restart. The original solver inputs retain the startup delay without a new table
+or schema migration.
 
 Sustained execution-power deviation episodes and their acknowledged-replan state
 are process-local. They add no database fields and never restore physical

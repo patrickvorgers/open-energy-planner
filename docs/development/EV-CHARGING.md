@@ -453,25 +453,37 @@ inferred future arrival. Original component forecasts and actual meter histories
 remain immutable evidence. The existing separation proof is still required.
 
 A new charging start leaves time for calculation, worker overhead and Home
-Assistant handover. A replacement plan may continue an identified, connected
-session in its opening interval. For an on/off point, recent power must be
-positive and less than 500 W from the fixed charging power. For a variable point,
-the report must belong to the current connection and show measured power between
-the effective charging limits, with at least 500 W to exclude standby draw.
-Home Assistant sends the optional `power_reported_at` on qualifying variable
-power reports. The planner checks that report is less than 300 seconds old at
-planning time. Reports without that timestamp still support ordinary new starts.
+Assistant handover. After Home Assistant first publishes positive requested power,
+the physical start has a separate 60-second allowance. The integration records the
+original request time for the same car, charge point and physical session. Zero
+or different measured power during that allowance does not constitute a sustained
+deviation. A replacement can continue the same request during the remaining
+allowance. Adjacent plan versions and nonzero setpoint changes do not reset it.
 
-The optional `ev_context.work[].continuation_until` records the normal new-start
-boundary. Before that boundary the integration rechecks the point, car, session
-and current metered power. A variable point may receive a new valid setpoint
-while still drawing its earlier power. The current measurement proves the
-session is running and need not equal the new request. The integration
-refreshes when the evidence reaches 300 seconds of age. Missing, stale or
-mismatched evidence withdraws that plan's early grant, and later evidence
-cannot re-arm the same plan before the boundary. The original ready time,
+The planner can provisionally use the start of the still-valid published command
+when a planning boundary falls before that request reaches the next Home
+Assistant capture. The integration admits early startup continuation only while
+its own already-published request still qualifies. The optimizer reserves the
+full requested AC capacity and discounts unconfirmed useful energy during the
+remaining startup time. The independent validator checks both the credited
+energy and the target limit using the maximum possible actual energy.
+
+A continuing on/off point requires measured power within 500 W of its fixed
+rating. A variable point requires measured power within its configured range
+and at least 500 W. The original power report must belong to the current
+connection. An unchanged value from an available meter can still be valid.
+If the vehicle has a charging-status entity, it must also confirm charging
+after startup. A missing measurement or a configured status that cannot confirm
+charging cannot support the early grant. A withdrawn early grant cannot rearm
+before the ordinary start boundary of that plan.
+
+The optional `ev_context.work[].continuation_until` records the ordinary
+new-start boundary. Home Assistant rechecks the point, car, session and local
+evidence before that boundary. Remaining startup and the ordinary start
+boundary can both cause a local command refresh. Neither clock alone requests
+a new solve. Normal sustained-deviation detection resumes after startup. The
 departure, SoC target, phase, grid and equipment limits still apply. A
-replacement can ask for zero if stopping is necessary.
+replacement can request zero immediately when stopping is necessary.
 
 This rule governs the first interval of a replacement plan. Plan expiry
 governs how long an accepted plan can execute. Optional switching costs concern

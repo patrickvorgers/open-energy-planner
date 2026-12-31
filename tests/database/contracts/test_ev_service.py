@@ -636,7 +636,7 @@ def service(ev_service):
         ("on_off", 10400, None, 155),
         ("variable", 7200, 0, 0),
         ("variable", 7200, 299, 0),
-        ("variable", 7200, 300, 155),
+        ("variable", 7200, 300, 0),
         ("variable", 7200, None, 155),
         ("variable", 0, 0, 155),
         ("variable", 1399, 0, 155),
@@ -664,6 +664,63 @@ def test_dispatch_lead_distinguishes_continuing_charge_from_a_new_start(
         NOW + timedelta(seconds=155) if lead_seconds == 0 else None
     )
     assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
+
+
+def test_startup_does_not_trigger_a_power_deviation_until_its_original_deadline(service):
+    """Two low readings inside startup do not leave a pending early calculation."""
+    body = observations(service)
+    body["points"][0].update(power_w=0, startup={"vehicle_id": CAR, "started_at": NOW.isoformat()})
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    plan = {
+        "valid_until": (NOW + timedelta(minutes=5)).isoformat(),
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}},
+            }
+        ],
+    }
+    assert not service.execution_deviated(plan, NOW)
+    for seconds, deviated in ((44, False), (60, False), (120, True)):
+        now = NOW + timedelta(seconds=seconds)
+        body["at"] = now.isoformat()
+        if seconds == 60:
+            body["points"][0].pop("startup")
+        service.receive(body, now)
+        assert service.execution_deviated(plan, now) is deviated
+
+
+@pytest.mark.parametrize("control", ["on_off", "variable"])
+def test_scheduled_start_can_overlap_replanning_before_the_first_power_report(service, control):
+    """The already authorized start can continue with 59 seconds still unconfirmed."""
+    configuration = settings()
+    configuration["points"][0]["control"] = control
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = 0
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    (initial,) = service.work(NOW, "Europe/Amsterdam")
+    assert initial.ready_at == NOW + timedelta(seconds=155)
+    plan = {
+        "valid_until": (NOW + timedelta(minutes=5)).isoformat(),
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=5)).isoformat(),
+                "devices": {POINT: {"power_w": 11000, "session_id": SESSION, "vehicle_id": CAR}},
+            }
+        ],
+    }
+    now = NOW + timedelta(seconds=1)
+    (replacement,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert replacement.ready_at == now
+    assert replacement.startup_delay_s == 59
+    now = NOW + timedelta(seconds=60)
+    (expired,) = service.work(now, "Europe/Amsterdam", current_plan=plan)
+    assert expired.ready_at == now + timedelta(seconds=155)
 
 
 @pytest.mark.parametrize(
