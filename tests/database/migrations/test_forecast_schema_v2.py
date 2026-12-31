@@ -206,9 +206,8 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
         "mariadb",
         "mysql",
     }
-    assert steps == (
-        {(1, 3), (2, 3), (3, 3)} if already_switched else {(1, 4), (2, 4), (3, 4), (4, 4)}
-    )
+    total = 4 if already_switched else 5
+    assert steps == {(index, total) for index in range(1, total + 1)}
     for _ in range(2):
         with closing(SqlPlanRepository(root, engine=engine)) as repository:
             assert repository.get_plan(PLAN["plan_id"]) == PLAN

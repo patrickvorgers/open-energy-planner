@@ -37,6 +37,7 @@ const dutch = {
     "Check installation compatibility": "Installatiecompatibiliteit controleren",
     "Update archive references": "Archiefverwijzingen bijwerken",
     "Split appliance snapshots": "Apparaatsnapshots splitsen",
+    "Share forecast block sets": "Prognoseblokken groeperen",
     "Checking converted data": "Geconverteerde gegevens controleren",
     "Saving the database update": "Databasewijzigingen opslaan",
     "Releasing storage": "Schijfruimte vrijgeven",

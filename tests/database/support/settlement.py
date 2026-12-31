@@ -16,6 +16,7 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_arch
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
+    FORECAST_BLOCK_LINKS,
     SCHEMA,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
@@ -38,6 +39,7 @@ def settlement(request, tmp_path):
     _name, url = request.param
     engine = create_engine(url) if url else archive_engine(tmp_path)
     try:
+        FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
         SCHEMA.drop_all(engine)
         plans = SqlPlanRepository(tmp_path, engine=engine)
         store = SettlementStore(engine)
@@ -98,6 +100,7 @@ def settlement(request, tmp_path):
         yield runtime, store, docs, engine, plans
     finally:
         try:
+            FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
             SCHEMA.drop_all(engine)
         finally:
             engine.dispose()

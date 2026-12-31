@@ -1537,19 +1537,19 @@ def test_retry_of_compatible_archive_upgrades_the_verified_copy(tmp_path, monkey
     """Retry an unreleased schema 2 migration through the real authenticated gateway."""
     from open_energy_planner.runtime import maintenance
     from open_energy_planner.storage.adapters.lifecycle import maintenance as lifecycle
-    from open_energy_planner.storage.adapters.lifecycle.schema import META
     from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
         SCHEMA_VERSION,
         read_schema_version,
     )
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+    from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 
     root, destination = tmp_path / "source", tmp_path / "destination"
     journal(root)
     source = archive_engine(root)
     try:
         with source.begin() as writer:
-            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+            use_legacy_forecast_ownership(writer, 2)
     finally:
         source.dispose()
 

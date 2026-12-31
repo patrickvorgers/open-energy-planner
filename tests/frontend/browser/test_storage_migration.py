@@ -289,7 +289,7 @@ UPGRADE_LABELS = {
         "title": "Updating the database",
         "first_step": "Step 1 of 2: Update archive references",
         "second_step": "Step 2 of 2: Split appliance snapshots",
-        "only_step": "Step 1 of 1: Split appliance snapshots",
+        "only_step": "Step 1 of 1: Share forecast block sets",
         "conversion": "Converting stored data",
         "converted": "42 of 94 records processed",
         "verification": "Checking converted data",
@@ -308,7 +308,7 @@ UPGRADE_LABELS = {
         "title": "Database wordt bijgewerkt",
         "first_step": "Stap 1 van 2: Archiefverwijzingen bijwerken",
         "second_step": "Stap 2 van 2: Apparaatsnapshots splitsen",
-        "only_step": "Stap 1 van 1: Apparaatsnapshots splitsen",
+        "only_step": "Stap 1 van 1: Prognoseblokken groeperen",
         "conversion": "Opgeslagen gegevens converteren",
         "converted": "42 van 94 records verwerkt",
         "verification": "Geconverteerde gegevens controleren",
@@ -376,9 +376,10 @@ def test_startup_conversion_phase_count_and_recovery(app_page, requested_languag
     state.update(step=2, conversion="Split appliance snapshots")
     expect(step).to_have_text(labels["second_step"])
     capture(page, "schema-conversion" + suffix)
-    state.update(step=1, steps=1)
+    state.update(step=1, steps=1, conversion="Share forecast block sets")
     page.reload()
     expect(step).to_have_text(labels["only_step"])
+    capture(page, "schema-forecast-block-sets" + suffix)
 
     state.update(phase="verifying", done=74)
     expect(phase).to_have_text(labels["verification"])

@@ -13,10 +13,7 @@ from sqlalchemy import select
 
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import archive_family
-from open_energy_planner.storage.adapters.lifecycle.schema import (
-    FORECAST_BLOCK_LINKS,
-    FORECAST_BLOCKS,
-)
+from open_energy_planner.storage.adapters.lifecycle.schema import FORECAST_BLOCKS
 from open_energy_planner.storage.adapters.payloads import (
     pack_binary_payload,
     unpack_binary_payload,
@@ -407,58 +404,3 @@ def unpack_documents(connection, payloads):
 def unpack_document(connection, payload):
     """Restore one archive document with the same decoding rules as a page."""
     return unpack_documents(connection, ((None, payload),))[None]
-
-
-def collect_unused_forecast_blocks(connection, block_ids):
-    """Reclaim only blocks whose last owner no longer exists."""
-    for batch in batched(sorted(block_ids), BATCH_IDS):
-        connection.execute(
-            FORECAST_BLOCKS.delete().where(
-                FORECAST_BLOCKS.c.id.in_(batch),
-                ~select(FORECAST_BLOCK_LINKS.c.block_id)
-                .where(FORECAST_BLOCK_LINKS.c.block_id == FORECAST_BLOCKS.c.id)
-                .exists(),
-            )
-        )
-
-
-def _owner_links(connection, owner_id):
-    """Return one immutable manifest's existing block IDs."""
-    return set(
-        connection.scalars(
-            select(FORECAST_BLOCK_LINKS.c.block_id).where(
-                FORECAST_BLOCK_LINKS.c.document_id == owner_id
-            )
-        )
-    )
-
-
-def replace_forecast_links(connection, document_id, block_ids):
-    """Keep ownership synchronized with the document and reclaim replaced blocks."""
-    previous = _owner_links(connection, document_id)
-    removed = previous - block_ids
-    added = block_ids - previous
-    if added:
-        connection.execute(
-            FORECAST_BLOCK_LINKS.insert(),
-            [{"document_id": document_id, "block_id": block_id} for block_id in sorted(added)],
-        )
-    links = FORECAST_BLOCK_LINKS
-    key = links.c.document_id == document_id
-    if not block_ids and removed:
-        connection.execute(links.delete().where(key))
-    elif removed:
-        for batch in batched(sorted(removed), BATCH_IDS):
-            connection.execute(links.delete().where(key, links.c.block_id.in_(batch)))
-    collect_unused_forecast_blocks(connection, removed)
-
-
-def forecast_block_ids(connection, document_ids):
-    """Capture affected block IDs before deleting a bounded family of documents."""
-    return set(
-        connection.scalars(
-            select(FORECAST_BLOCK_LINKS.c.block_id).where(
-                FORECAST_BLOCK_LINKS.c.document_id.in_(document_ids)
-            )
-        )
-    )

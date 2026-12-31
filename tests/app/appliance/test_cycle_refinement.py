@@ -7,7 +7,6 @@ import pytest
 
 from open_energy_planner.appliances.cycles import history
 from open_energy_planner.appliances.cycles.service import ApplianceService, separate_progress
-from open_energy_planner.storage.adapters.lifecycle.schema import META
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.appliance.support import (
     ENTITY,
@@ -21,6 +20,7 @@ from tests.app.appliance.support import (
     upload,
     upload_sampled_window,
 )
+from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 
 
 def test_first_complete_fine_cycle_is_usable_and_survives_restart(service):
@@ -45,7 +45,7 @@ def test_migrated_cycle_and_task_keep_the_same_planning_inputs(service, tmp_path
     archived, _ = separate_progress(service.state)
     service.documents.write("appliance-state.json", archived)
     with service.documents.engine.begin() as writer:
-        writer.execute(META.update().where(META.c.id == 1).values(version=4))
+        use_legacy_forecast_ownership(writer, 4)
 
     SqlPlanRepository(tmp_path, engine=service.documents.engine)
     restored = ApplianceService(service.documents, service.consumers)

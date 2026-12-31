@@ -4,9 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from open_energy_planner.storage.adapters.forecast_blocks import (
-    collect_unused_forecast_blocks,
-    forecast_block_ids,
+from open_energy_planner.storage.adapters.forecast_ownership import (
+    collect_unused_forecast_sets,
+    forecast_set_ids,
 )
 
 from .document_expiry import DocumentExpiryPage, expired_document_page
@@ -94,10 +94,10 @@ def _delete_families(connection, members):
     """Remove admitted bodies, then reclaim orphaned blocks and index edges atomically."""
     if not members:
         return
-    affected_blocks = forecast_block_ids(connection, members)
+    affected_sets = forecast_set_ids(connection, members)
     forget_documents(connection, members)
     connection.execute(DOCUMENTS.delete().where(DOCUMENTS.c.id.in_(members)))
-    collect_unused_forecast_blocks(connection, affected_blocks)
+    collect_unused_forecast_sets(connection, affected_sets)
 
 
 def _expire(connection, progress, now):
