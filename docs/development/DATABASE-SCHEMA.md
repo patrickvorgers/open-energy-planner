@@ -244,8 +244,10 @@ erDiagram
     oep_document_link_owners |o--o| oep_archive_values : value_id
     oep_document_links }o--|| oep_document_link_owners : owner_id
     oep_document_links }o--|| oep_document_link_targets : target_id
-    oep_forecast_block_links }o--|| oep_documents : document_id
-    oep_forecast_block_links }o--|| oep_forecast_blocks : block_id
+    oep_document_forecast_block_sets |o--|| oep_documents : document_id
+    oep_document_forecast_block_sets }o--|| oep_forecast_block_sets : set_id
+    oep_forecast_block_set_members }o--|| oep_forecast_block_sets : set_id
+    oep_forecast_block_set_members }o--|| oep_forecast_blocks : block_id
 ```
 
 Parts have exactly one child reference: either a value or another record. Plans,
@@ -737,19 +739,44 @@ and batches its numeric link and metadata cleanup before committing.
 | `encoding` | SmallInteger, default 0 | Retained forecast block encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller zlib member. |
 
-### `oep_forecast_block_links`
+### `oep_forecast_block_sets`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Document deletion cascades to its block links. |
-| `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
+| `id` | Signed BigInteger, PK | Private identity allocated under the archive writer guard. |
+| `digest` | Binary SHA-256, unique | Hash of the canonical sorted array of member block IDs. Documents owning the same blocks share one set. |
 
-The link table records ownership once per document and block. The document
-payload retains the ordering and slice bounds. When rechecking unchanged archive
-documents, the writer shares block lookups across each bounded verification page.
-It restores one document at a time before comparing its exact content and repairs
-only mismatching content or reference evidence in the same transaction. Retention
-and explicit deletion reclaim a block only after its last owner is removed.
+### `oep_forecast_block_set_members`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `set_id` | Signed BigInteger, composite PK, FK → oep_forecast_block_sets.id | Removing an unowned set cascades to its memberships. |
+| `block_id` | Signed BigInteger, composite PK, FK → oep_forecast_blocks.id, indexed | The reverse index protects blocks used by other sets. |
+
+### `oep_document_forecast_block_sets`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Deleting the document cascades to this entry. |
+| `set_id` | Signed BigInteger, FK → oep_forecast_block_sets.id, indexed | The reverse index protects sets still needed by another document. |
+
+Manifests retain the order, slice bounds and payload format. A writer replaces
+the document and its ownership in one transaction. Explicit deletion and
+retention remove sets without owners and collect blocks without memberships
+in that same transaction.
+
+Schema 6 groups the schema 5 ownership rows in bounded batches and verifies
+each expanded document and block pair before saving the version. SQLite and
+PostgreSQL remove the old table in the conversion transaction. MariaDB and
+MySQL remove it after the version commits because their table changes commit
+implicitly. A restart can finish this step before normal archive writes.
+SQLite reuses the pending storage release to run VACUUM after the commit.
+Archive transfer from an older supported version first verifies the original
+inventory, then converts the destination. A resumed SQLite transfer also
+compares its expanded forecast ownership to the source. If storage release
+was interrupted by an earlier schema 5 build, startup completes the schema 6
+conversion and verifies the retained source in the same transaction before
+resuming storage release.
 
 ### `oep_documents`
 
@@ -878,7 +905,7 @@ before the worker exits and the database engine is disposed.
 | `solar` | `SolarStore`: per-source configuration, forecasts, models and solar meter history. | Content-addressed kind/version documents. Unchanged daily `block-<hash>.json` reused by manifests. `current.json` selects configuration. |
 | `prices` | `PriceStore`: normalized source series with original receipt/issue/expiry times, published/forecast flags and resolution. `DailyPrices`: calendar quarter prices and extreme selections. | Immutable `<version>.json`. `current.json` is the list of current series references. `daily-<identity>.json` retains daily spot-price evidence. No raw provider payloads or API secrets. |
 | `planning` | `StrategyStore` in `optimization/storage/__init__.py`: requested optimization strategy. `SelectionStore`: immutable forecast-decision captures/evaluations and current model preference evidence. `CalculationHistory` in `optimization/performance.py`: original calculation summaries and bounded progress observations. | `current.json` remains the strategy scalar. `financial-tolerance.json` stores `absolute` in plan currency and `relative_percent` as a percentage. Explicit tolerance changes commit with the goal in one transaction. Goal-only saves preserve the tolerance document. A missing tolerance document uses 0.25 and 0.5%. An unreadable document leaves a configuration fault until it can be read or is explicitly replaced. `solver-budget.json` stores the primary budget as an integer from 120 to 240 seconds. It defaults to 120 when absent and commits atomically with edited planning preferences. An unreadable budget uses 120 and remains a configuration fault until explicitly replaced. `model-selection-financial-shadow-v2.json` indexes current families. `model-selection.json` retains the v1 index for rollback. `model-capture-<hash>.json` and `model-evaluation-<hash>.json` preserve content-addressed decision evidence. `calculations-YYYY-MM-DD.json` indexes summaries by UTC start date. `calculation-<id>.json` retains each full observation. |
-| `savings` | `SavingsRuntime` and `PlanValuations`: capture and recovery cursors, evaluation metadata, repricing queue, retained valuation results and pointers. | `capture.json`, `recovery.json`, `physical-reference.json`, `head.json`, `working.json`, `evaluation-<revision>.json`, `repricing.json`, `valuation-<identity>.json`, `planvalue-<hash>.json`, `valueissue-<hash>.json`. Current pointers/queue can change. Retained evaluations/valuations preserve original evidence. |
+| `savings` | `SavingsRuntime` and `PlanValuations`: capture and recovery cursors, battery timing evidence, evaluation metadata, repricing queue, retained valuation results and pointers. | `capture.json`, `recovery.json`, `meter-timing.json`, `physical-reference.json`, `head.json`, `working.json`, `evaluation-<revision>.json`, `repricing.json`, `valuation-<identity>.json`, `planvalue-<hash>.json`, `valueissue-<hash>.json`. Current pointers/queue can change. Retained evaluations/valuations preserve original evidence. |
 
 `installation/inverter-display-names.json` is an optional mutable JSON object
 owned by the Installation Setup API. It maps up to 150 configured inverter IDs
@@ -1679,6 +1706,23 @@ It never rewinds `capture.json`. Frames and both cursors commit atomically in th
 app-owned transaction. Restart and cross-backend transfer retain its position.
 A read-only in-memory continuation bounds selection across gap-free day reports
 without acknowledging an unprocessed request or creating another durable store.
+
+`SavingsRuntime` owns the optional `savings/meter-timing.json` document. Each
+key is an aware UTC ISO instant for the shared boundary between two retained
+quarters. Its value maps each Home Assistant charge counter ID to
+`[[power_entity_id, power_inverted], counter_at_boundary_kwh, step_kwh, shifted_kwh]`.
+The inversion flag is the original battery power sign setting. `step_kwh` is the
+observed cumulative counter increment and `shifted_kwh` is its independently
+supported share before the boundary. All three energy fields are in kWh. Intake
+checks the witness against the archived start meter reading and delta. Later
+receipts can add missing meters without replacing an accepted witness. Writes
+advance `recovery.json` in the same transaction and prune boundaries earlier
+than the oldest provisional day. At the limit of 576 boundaries, existing
+provisional witnesses can be completed while new boundaries wait for capacity.
+Only provisional daily comparisons use
+this evidence. It leaves original `oep_settlement_frames`, `capture.json` and
+the measured grid cost untouched. The document uses the existing JSON store
+and transfers with the archive.
 
 Immutable measured/estimated evidence at up-to-quarter-hour intervals, including
 fragments at configuration boundaries. Ingestion looks up retained start keys

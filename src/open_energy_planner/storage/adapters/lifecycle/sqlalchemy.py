@@ -43,6 +43,7 @@ from open_energy_planner.storage.document_reference import plan_value_references
 
 from .archive_ids import intern_archive_ids, next_archive_id
 from .schema_storage import finish_storage_release
+from .schema_v6 import finish_forecast_set_upgrade
 from .schema_versions import prepare_archive_schema
 from .transactions import archive_snapshot, lifecycle_transaction
 
@@ -238,6 +239,7 @@ class SqlPlanRepository:
                 publish_binding = partial(
                     atomic_json, binding_path, active, mode=PRIVATE_DATABASE_MODE
                 )
+            finish_forecast_set_upgrade(self.engine)
             finish_storage_release(self.engine, publish_binding=publish_binding)
         except Exception as error:
             self.close()

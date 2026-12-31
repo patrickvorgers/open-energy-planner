@@ -15,6 +15,7 @@ from open_energy_planner.storage.adapters.lifecycle.migration import migrate_arc
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, META, SAVINGS_CASH_DAYS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.database.contracts.test_plan_archive_backends import archive_location
+from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 
 __all__ = ["archive_location"]
 BASELINE = schema_versions.SCHEMA_VERSION
@@ -200,7 +201,7 @@ def test_phase_configuration_upgrade_preserves_prior_evidence(archive_location, 
     InstallationStore(documents).save(legacy)
     old_body = documents.read(f"{legacy.version}.json")
     with engine.begin() as connection:
-        connection.execute(META.update().where(META.c.id == 1).values(version=2))
+        use_legacy_forecast_ownership(connection, 2)
 
     SqlPlanRepository(root, engine=engine)
     store = InstallationStore(documents)
@@ -236,7 +237,7 @@ def test_interrupted_schema_two_transfer_upgrades_only_the_consented_copy(archiv
         migrate_archive(engine, target.engine, overwrite_target=True)
         for archive in (engine, target.engine):
             with archive.begin() as writer:
-                writer.execute(META.update().where(META.c.id == 1).values(version=2))
+                use_legacy_forecast_ownership(writer, 2)
         with pytest.raises(ValueError, match="explicit target-overwrite permission"):
             migrate_archive(engine, target.engine)
         for archive in (engine, target.engine):
@@ -265,7 +266,7 @@ def test_transfer_refuses_a_destination_with_unfinished_schema_cleanup(archive_l
     original = SqlPlanRepository(root / "source")
     try:
         with original.engine.begin() as writer:
-            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+            use_legacy_forecast_ownership(writer, 2)
         with pytest.raises(OSError, match="Complete the destination archive update"):
             migrate_archive(original.engine, target, overwrite_target=True)
         with target.connect() as reader:
@@ -286,7 +287,7 @@ def test_failed_transfer_upgrade_does_not_commit_the_candidate(archive_location,
     settings = Installation("sensor.grid", 9300, 4000)
     InstallationStore(documents).save(settings)
     with engine.begin() as writer:
-        writer.execute(META.update().where(META.c.id == 1).values(version=2))
+        use_legacy_forecast_ownership(writer, 2)
 
     def fail_upgrade(connection):
         """Interrupt promotion after the completely copied version becomes visible."""

@@ -34,6 +34,7 @@ from open_energy_planner.storage.adapters.lifecycle.document_references import (
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
+    FORECAST_BLOCK_LINKS,
     SCHEMA,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
@@ -759,12 +760,14 @@ def archive(request, tmp_path):
     """Own one disposable four-backend archive with every table initialized and no archive file writes."""
     backend, url = request.param
     engine = archive_engine(tmp_path) if backend == "sqlite" else create_engine(url)
+    FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
     SCHEMA.drop_all(engine)
     repository = SqlPlanRepository(tmp_path, engine=engine)
     try:
         yield engine, tmp_path
     finally:
         repository.close()
+        FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
         SCHEMA.drop_all(engine)
         engine.dispose()
 
