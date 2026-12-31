@@ -473,7 +473,8 @@ class PlanValuations:
             if self._reuse_latest(plan_id, contract.version, counters):
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
-            result = self._new_valuation(name, plan, contract, book, now, prepared)
+            calculate = partial(reprice, plan, contract, book, now, prepared=prepared)
+            result = self._new_valuation(name, (plan_id, contract.version, counters), calculate)
         except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
             self._save_failure(plan_id, contract.version, now, error)
             self._report_failed_valuation(plan or row)
@@ -481,17 +482,13 @@ class PlanValuations:
         self._publish_valuation(plan_id, contract.version, name, result)
         return "valued" if result is not None else "reused"
 
-    def _new_valuation(self, name, plan, contract, book, now, prepared):
+    def _new_valuation(self, name, identity, calculate):
         """Calculate only when the exact immutable valuation is absent."""
-        _, counters = prepared
-        plan_id = plan["plan_id"]
-        result = None
-        if not self._has_matching_valuation(name, plan_id, contract.version, counters):
-            result = reprice(plan, contract, book, now, prepared=prepared)
-            result = json.loads(
-                json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
-            )
-        return result
+        if self._has_matching_valuation(name, *identity):
+            return None
+        return json.loads(
+            json.dumps(calculate(), default=lambda value: value.isoformat(), allow_nan=False)
+        )
 
     def _report_failed_valuation(self, plan):
         """Record a failed repricing attempt in the plan activity thread."""
