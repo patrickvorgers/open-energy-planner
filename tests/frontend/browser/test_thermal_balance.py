@@ -77,6 +77,7 @@ def balance_page(browser):
                 "/dutch.js",
                 "/balance.js",
                 "/balance-demand.js",
+                "/battery-power-schedule.js",
                 "/inverter-conversion.js",
             ):
                 route.fulfill(path=WEB / path.removeprefix("/"), content_type="text/javascript")

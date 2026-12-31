@@ -640,8 +640,9 @@ class PlanCoordinator:
         return True
 
     def _accepts_command_boundary(self, candidate, plan):
-        """Check the local grid transition and explicit resume boundary before acknowledgement."""
-        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
+        """Check local grid mode, battery overrides and resume authority before acknowledgement."""
+        bridge = self.observation_bridge
+        if bridge and not (bridge.admits_grid_mode(plan) and bridge.admits_battery_overrides(plan)):
             return False
         return not self.schedule.resume_after or candidate.generated_at > self.schedule.resume_after
 

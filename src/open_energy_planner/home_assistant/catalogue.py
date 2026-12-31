@@ -123,11 +123,17 @@ def _validate_entities(entities):
             raise ValueError("Invalid setup entity metadata")
         _validate_entity_registration(entity)
         if not entity["entity_id"].startswith(
-            ("sensor.", "binary_sensor.", "water_heater.", "device_tracker.", "climate.")
-        ):
-            raise ValueError(
-                "Only sensor, binary sensor, device tracker, water heater and climate metadata is supported"
+            (
+                "sensor.",
+                "binary_sensor.",
+                "water_heater.",
+                "device_tracker.",
+                "climate.",
+                "input_boolean.",
+                "switch.",
             )
+        ):
+            raise ValueError("Unsupported setup entity domain")
 
 
 def _validate_entity_registration(entity):

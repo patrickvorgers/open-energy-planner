@@ -2659,12 +2659,29 @@ does not require another transfer of unchanged complete data. Incomplete sources
 remain unavailable and a failed publication does not replace accepted evidence.
 The normalized annual chunk cache is process-local, binds the original immutable
 reference and does not add persisted fields or migration dependencies.
+
+### Battery power windows
+
+An installation document's battery may have an optional `power_schedule`
+object. It stores `start_minute` and `end_minute` as distinct local
+quarter-hour boundaries in the range 0–1439 and `charge_limit_w` and
+`discharge_limit_w` as nullable DC terminal watt ceilings. The planning
+snapshot retains the resolved `schedule_timezone` alongside the schedule.
+An optional `override_entity` binds a Home Assistant on/off source. The snapshot
+records `power_schedule_overridden` when the resolved override was on, so audit
+and replay use the original effective limits. `battery_override_boundary`
+records the last effective transition, including transitions coalesced into a
+single Home Assistant report.
+A missing schedule keeps the existing serialized installation shape and
+uses the battery's ordinary ratings. The time windows require no database
+schema change.
+
 ## Effective tariffs from Home Assistant scripts
 
 A contract revision can optionally contain `tariff_script`, a Home Assistant
 `script.*` entity identifier. The field is absent from built-in market contracts
 and their immutable hash inputs. The paired integration executes direct script
-actions with response data, in bounded batches of UTC quarter intervals. The
+actions with response data, using a bounded start and end in UTC. The
 app validates both final rates against the original request before admitting
 them. The short-lived response cache and test evidence are runtime-only.
 

@@ -480,7 +480,15 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         for entity_id in (preferred_entities(suggestions) if selected is None else selected)
         - present
         if entity_id.startswith(
-            ("sensor.", "binary_sensor.", "water_heater.", "device_tracker.", "climate.")
+            (
+                "sensor.",
+                "binary_sensor.",
+                "water_heater.",
+                "device_tracker.",
+                "climate.",
+                "input_boolean.",
+                "switch.",
+            )
         )
     )
     entities = [

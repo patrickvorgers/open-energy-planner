@@ -583,7 +583,7 @@ def test_invalid_configured_sources_leave_acknowledged_catalogue_authoritative()
                 discovery.acknowledge(discovered)
                 generation = discovery.generation
                 with pytest.raises(ValueError, match="Invalid active catalogue sources"):
-                    discovery.configure(["sensor.replacement", "switch.unsupported"])
+                    discovery.configure(["sensor.replacement", "light.unsupported"])
                 assert discovery.healthy
                 assert discovery.generation == generation
 

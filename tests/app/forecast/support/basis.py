@@ -39,7 +39,7 @@ def forecast_basis(
                 binding.key,
                 binding.entity_id,
                 50 if binding.quantity == "soc" else 0,
-                {"soc": "%", "energy": "kWh", "power": "W"}[binding.quantity],
+                {"soc": "%", "energy": "kWh", "power": "W", "binary": "binary"}[binding.quantity],
                 now,
                 now,
                 "ha_state_change",

@@ -32,8 +32,8 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
     panel, summary, canvas = _open_battery_plan(page, images)
     expect(canvas).to_be_visible()
     legend = open_chart_series(page, "battery-plan-chart")
-    garage = legend.get_by_role("checkbox", name="Example garage battery")
-    home = legend.get_by_role("checkbox", name="Example home battery")
+    garage = legend.get_by_role("checkbox", name="Example garage battery", exact=True)
+    home = legend.get_by_role("checkbox", name="Example home battery", exact=True)
     expect(garage).to_be_checked()
     expect(home).to_be_checked()
     legend.get_by_text("Chart series", exact=True).press("Escape")
@@ -155,6 +155,64 @@ def _assert_hold_chart(page, chart_id, hold):
     assert not garage["colored"] and not garage["edge"]
 
 
+@pytest.mark.parametrize(
+    "app_site,expected,default_visible",
+    [
+        ("battery_time_limits", [-0.75, -0.5, 0, 0.75], True),
+        ("battery_time_limits_override", [-1.5, -0.5, 0, 1.5], True),
+        ("battery_planning", [-1.5, -1.5, 1.5, 1.5], False),
+    ],
+    indirect=["app_site"],
+)
+def test_battery_power_limits_follow_the_schedule_and_use_the_soc_color(
+    app_page, expected, default_visible
+):
+    """Render the configured limits and allow ordinary ratings to be shown on demand."""
+    page, url = app_page
+
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    series = open_chart_series(page, "battery-plan-chart")
+    for name in ("Example home battery", "Example garage battery"):
+        checkbox = series.get_by_role("checkbox", name=f"{name}: Power limits", exact=True)
+        if default_visible:
+            expect(checkbox).to_be_checked()
+        else:
+            expect(checkbox).not_to_be_checked()
+            checkbox.check()
+    series.get_by_text("Chart series", exact=True).press("Escape")
+    lines = page.evaluate("""() => {
+        const chart = Chart.getChart('battery-plan-chart');
+        return Object.fromEntries(chart.data.datasets.flatMap((row, index) => {
+            if (row.type !== 'line') return [];
+            const meta = chart.getDatasetMeta(index);
+            return [[row.label, {color: row.borderColor, dash: row.borderDash,
+                first: row.data[0].y, distinct: new Set(row.data.map(point => point.y)).size,
+                rendered: meta.yScale.getValueForPixel(meta.data[0].y),
+                axis: row.yAxisID}]];
+        }));
+    }""")
+    limits = {name: line for name, line in lines.items() if name.endswith(" limit")}
+    assert len(limits) == 4
+    for name, line in limits.items():
+        battery, _ = name.rsplit(": ", 1)
+        assert line["color"] == lines[battery + ": SoC"]["color"]
+        assert line["dash"] == [4, 4]
+        assert line["axis"] != "soc"
+        assert line["rendered"] == pytest.approx(line["first"], abs=0.01)
+    assert sorted(line["first"] for line in limits.values()) == expected
+    assert sum(line["distinct"] == 1 for line in limits.values()) == expected.count(-1.5) * 2
+    if expected == [-0.75, -0.5, 0, 0.75]:
+        images = Path("results/ci/battery-time-limits")
+        images.mkdir(parents=True, exist_ok=True)
+        viewport = page.viewport_size
+        page.set_viewport_size({**viewport, "height": 1700})
+        panel = page.locator("#battery-plan-panel")
+        panel.evaluate("(node) => node.scrollIntoView({block: 'center', behavior: 'instant'})")
+        panel.screenshot(path=str(images / f"planning-{viewport['width']}.png"))
+
+
 def _open_battery_plan(page, images):
     """Keep the chart lazy until a keyboard or touch action opens the Battery plan."""
     panel = page.locator(".optimizer-scenario #battery-plan-panel")
@@ -198,7 +256,7 @@ def _battery_chart_state(page):
             householdBaseColor: optimizerColor("Household demand: AC"),
             chargeError: powerError("Battery charge: DC", -1),
             dischargeError: powerError("Battery discharge: DC", 1),
-            series: chart.data.datasets.map(dataset => ({
+            series: chart.data.datasets.filter(dataset => dataset.legendKey !== false).map(dataset => ({
                 name: dataset.label,
                 edge: dataset.borderColor, color: dataset.backgroundColor, stack: dataset.stack,
                 min: Math.min(...dataset.data.map(point => point.y)),
@@ -317,7 +375,8 @@ def _assert_battery_series_controls(page, canvas, summary, garage):
     assert (
         page.evaluate("""() => {
         const chart = Chart.getChart('battery-plan-chart');
-        return chart.data.datasets.map((dataset, index) => chart.isDatasetVisible(index));
+        return chart.data.datasets.flatMap((dataset, index) =>
+            dataset.legendKey === false ? [] : [chart.isDatasetVisible(index)]);
     }""")
         == [True] * 8 + [False] * 8
     )
