@@ -239,10 +239,54 @@ def test_lifecycle_hint_expires_when_no_startup_is_reported():
         lifecycle.register(app, lambda _request: None)
         async with TestClient(TestServer(app)) as client:
             assert lifecycle.notice() is None
+            assert not lifecycle.sensor_grace_active()
             response = await client.post("/v1/ha/lifecycle", json={"state": "stopping"})
             assert response.status == 200
             assert lifecycle.notice().text.title == "Home Assistant is stopping"
             clock[0] += timedelta(minutes=5)
             assert lifecycle.notice() is None
+
+    asyncio.run(scenario())
+
+
+def test_sensor_startup_grace_requires_core_lifecycle_evidence():
+    """Check the exact grace boundary, duplicate hints and integration reload."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from open_energy_planner.home_assistant.lifecycle import HomeAssistantLifecycle
+
+    async def scenario():
+        """Advance the clock without waiting for the real startup grace."""
+        clock = [NOW]
+        lifecycle = HomeAssistantLifecycle(clock=lambda: clock[0])
+        app = web.Application()
+        lifecycle.register(app, lambda _request: None)
+        async with TestClient(TestServer(app)) as client:
+
+            async def hint(state, **flags):
+                """Send an accepted lifecycle hint through the real HTTP route."""
+                response = await client.post("/v1/ha/lifecycle", json={"state": state, **flags})
+                assert response.ok
+
+            await hint("started")
+            assert not lifecycle.sensor_grace_active()
+
+            await hint("started", core_started=True)
+            assert lifecycle.sensor_grace_active()
+
+            clock[0] += timedelta(seconds=299)
+            await hint("started")
+            await hint("started", core_started=True)
+            assert lifecycle.sensor_grace_active()
+
+            clock[0] += timedelta(seconds=1)
+            assert not lifecycle.sensor_grace_active()
+
+            await hint("restarting")
+            assert not lifecycle.sensor_grace_active()
+            await hint("started")
+            assert lifecycle.notice() is None
+            assert lifecycle.sensor_grace_active()
 
     asyncio.run(scenario())

@@ -11,7 +11,7 @@ Open Energy Planner is a local home energy management system for Home Assistant.
 **To install Open Energy Planner in Home Assistant, you need two components.**
 
 1. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. [Add the OEP app repository](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#1-add-the-app-repository-and-install-and-start-the-planner-app), then install and start the app through **Settings > Apps**. Install the app first.
-2. **Open Energy Planner Integration** connects OEP to your energy data and provides virtual devices that your automations can use to control your equipment. Install it through **Marketplace**, then restart Home Assistant.
+2. **Open Energy Planner Integration** connects OEP to your energy data and provides virtual devices that your automations can use to control your equipment. Install it through **Marketplace**. If OEP is missing from the list, [add it as a custom Marketplace repository](docs/users/install.md#2-install-the-oep-integration-through-marketplace). Restart Home Assistant after installation.
 
 Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64 or ARM64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS. If the **Advanced manual connection** form appears, select **Cancel** and do not enter an address or token. That form is only for Home Assistant Container (Docker) and other standalone installations.
 
@@ -56,7 +56,7 @@ The planner combines household and device demand, available solar and electricit
 | Use your home battery | Schedule charge and discharge around solar, demand and tariffs. The model accounts for separate or shared hybrid inverters, AC/DC routes, reserves, conversion losses and battery wear. Compare the optimizer with ordinary battery self-consumption and a without-battery baseline using the same inputs. |
 | Run a dishwasher or another supported cycle appliance | Confirm it is ready, set a deadline and let the planner place the complete cycle using its learned or configured energy profile. [Schedule a cycle](docs/users/appliances.md#schedule-a-complete-appliance-cycle) |
 | Charge an electric car | Configure the car, charge point, charging limits and efficiencies. Set a departure time and charge target, then follow the session in EV charging. For eligible Dutch installations, include your estimated net ERE credit. [Set up EV charging](docs/users/appliances.md#prepare-ev-charging) |
-| Heat a Home Assistant area | Link the area to its heat source, such as a heat pump. The planner forecasts electricity use from the meter history and outdoor temperature. With one separately metered heat source, a reference thermostat and scheduling enabled, it can plan room heating and preheating within your configured limit. [Configure space heating](docs/users/appliances.md#configure-thermal-applications) |
+| Heat a Home Assistant area | Link the area to its heat source, such as a heat pump. The planner forecasts electricity use from the meter history and outdoor temperature. With one separately metered heat source, a reference thermostat and scheduling enabled, it can plan room heating and preheating within your configured limit. With an optional heating buffer, it can also plan when to store heat and when to use it. [Configure space heating](docs/users/appliances.md#configure-thermal-applications) · [Add a heating buffer](docs/users/appliances.md#add-a-space-heating-buffer) |
 | Heat domestic hot water | Set up a named hot-water application. For a supported electric boiler, the planner can schedule tank heating within its configured temperature, power and readiness limits. [Configure thermal storage](docs/users/appliances.md#prepare-thermal-storage) |
 
 [![Appliance planning shows a learned dishwasher energy estimate, a finish-by time and the Appliance is ready action.](docs/assets/appliance-request.png)](docs/assets/appliance-request.png)
@@ -73,7 +73,7 @@ The saved Zonneplan example shows the rule starting on 1 January 2027. It keeps 
 
 ## Read the plan and verify the response
 
-In **Planning**, select a quarter under **Understand this plan** to inspect the rates, energy flows and device commands used in the original plan. In **Installation**, the Home Assistant connection check shows whether Home Assistant received the plan and whether a fresh battery reading matches the target. [Read your plan](docs/users/read-your-plan.md#inspect-an-individual-decision) · [Check the Home Assistant connection](docs/users/installation.md#check-the-home-assistant-connection)
+In **Planning**, select a quarter under **Understand this plan** to inspect the rates, energy flows and device commands used in the original plan. The Optimizer chart and tooltip show when the selected plan schedules **Zero on the meter**. Your meter shows the actual result. In **Installation**, the Home Assistant connection check shows whether Home Assistant received the plan and whether a fresh battery reading matches the target. [Read your plan](docs/users/read-your-plan.md#inspect-an-individual-decision) · [Check the Home Assistant connection](docs/users/installation.md#check-the-home-assistant-connection)
 
 ## Use the integration’s virtual devices
 
@@ -88,6 +88,8 @@ For example, a battery automation can read **Control mode**, then use **Power ta
 - **Planning performance**, **Activity** and **Data storage** help you see when plans are produced, inspect events and check the size and health of retained data. [Planning performance](docs/users/planning-performance.md) · [Activity](docs/users/activity.md) · [Data storage](docs/users/data-storage.md)
 
 [![Forecast quality compares the original household demand forecast with measured consumption and states how many hours were covered.](docs/assets/forecast-quality.png)](docs/assets/forecast-quality.png)
+
+Optional [AI access](docs/users/access.md) lets a compatible assistant query live and historical energy data with read-only access.
 
 ## Get your first plan
 
