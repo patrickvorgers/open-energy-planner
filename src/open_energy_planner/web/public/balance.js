@@ -65,7 +65,9 @@ function projectedQuarter(source, start, first, last) {
     }
     if (Math.abs(cursor - coveredEnd) > TIMESTAMP_ROUNDOFF_MILLISECONDS) valid = false;
     const duration = coveredEnd - coveredStart;
-    return {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null, reserveRecovery};
+    const quarter = {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null};
+    if (valid && reserveRecovery) quarter.reserveRecovery = true;
+    return quarter;
 }
 
 /** Project balance bars onto UTC quarters without changing archived flows or SoC points.
