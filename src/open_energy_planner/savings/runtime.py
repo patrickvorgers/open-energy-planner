@@ -507,9 +507,10 @@ class SavingsRuntime:
             location: Optional installation coordinates/timezone for later billing.
 
         Returns:
-            None after immutable frames and capture.json have committed in one
-            transaction. Capture acceptance does not resolve an outstanding
-            financial or prerequisite issue. Its owner confirms recovery.
+            None after committing the receipt. Ordinary receipts archive frames
+            and update capture.json. Timing receipts retain matching witnesses and
+            update recovery.json, preserving both the original frames and
+            capture.json. The accounting worker confirms financial recovery.
 
         Raises:
             ValueError: Request identity, interval coverage, contiguity, quarter
