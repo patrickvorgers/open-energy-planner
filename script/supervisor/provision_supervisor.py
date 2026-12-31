@@ -62,10 +62,10 @@ class IsolationError(RuntimeError):
     """Reject a permanent environment ownership failure before provisioning can mutate anything."""
 
 
-def run(*arguments):
+def run(*arguments, timeout=PROCESS_TIMEOUT_SECONDS):
     """Capture subprocess output privately. Administration credentials must never reach logs."""
     return subprocess.check_output(
-        list(arguments), text=True, stderr=subprocess.PIPE, timeout=PROCESS_TIMEOUT_SECONDS
+        list(arguments), text=True, stderr=subprocess.PIPE, timeout=timeout
     ).strip()
 
 
@@ -127,17 +127,24 @@ def wait_for(
     raise RuntimeError(f"Timed out waiting for {description}") from last_error
 
 
-def _wait_for_store_version(expected_version, timeout):
+def _wait_for_store_version(expected_version, deadline):
     """Verify the exact app version through a read-only CLI call after a slow store refresh."""
 
     def store_has_version():
         """Ignore unrelated apps and versions still present in the store cache."""
-        return any(
-            app["slug"] == APP_SLUG and app["version_latest"] == expected_version
-            for app in ha("store", "apps")["addons"]
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        apps = ha("store", "apps", timeout=remaining)["addons"]
+        return monotonic() < deadline and any(
+            app["slug"] == APP_SLUG and app["version_latest"] == expected_version for app in apps
         )
 
-    wait_for(store_has_version, "the expected local app version in the store", timeout=timeout)
+    wait_for(
+        store_has_version,
+        "the expected local app version in the store",
+        timeout=deadline - monotonic(),
+    )
 
 
 def _recover_store_reload(arguments, expected_version, diagnostic, started):
@@ -145,24 +152,25 @@ def _recover_store_reload(arguments, expected_version, diagnostic, started):
     if arguments != ("store", "reload") or expected_version is None:
         return False
     if not re.search(
-        r'Post "[^"\r\n]+/store/reload": read (?:tcp\S*|unix) [^\r\n]+: i/o timeout',
+        r'Post "[^"\r\n]+/store/reload": (?:'
+        r"read (?:tcp\S*|unix) [^\r\n]+: i/o timeout"
+        r"|context deadline exceeded \(Client\.Timeout exceeded while awaiting headers\))",
         diagnostic,
     ):
         return False
-    _wait_for_store_version(
-        expected_version, STORE_RELOAD_TIMEOUT_SECONDS - (monotonic() - started)
-    )
+    _wait_for_store_version(expected_version, started + STORE_RELOAD_TIMEOUT_SECONDS)
     return True
 
 
-def ha(*arguments, expected_store_version=None):
+def ha(*arguments, expected_store_version=None, timeout=None):
     """Require a successful actual Supervisor response, without printing potentially private fields."""
     from script.supervisor.diagnostics import redact_diagnostics
 
     operation = " ".join(arguments[:2])
     started = monotonic()
     try:
-        result = json.loads(run("ha", *arguments, "--raw-json"))
+        options = {} if timeout is None else {"timeout": timeout}
+        result = json.loads(run("ha", *arguments, "--raw-json", **options))
     except subprocess.CalledProcessError as error:
         diagnostic = (error.output or "") + "\n" + (error.stderr or "")
         if _recover_store_reload(arguments, expected_store_version, diagnostic, started):
