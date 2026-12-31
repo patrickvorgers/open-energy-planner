@@ -44,9 +44,9 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.appliance.support import ENTITY, POWER, readings
 from tests.app.appliance.support import NOW as LEARNING_NOW
+from tests.app.contract.support.pricing import NOW, contract, price_series
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_bonuses import measured_inputs
-from tests.app.contract.test_contract_prices import NOW, contract, price_series
 from tests.app.demand.test_demand import config
 from tests.app.solar.support import plant
 from tests.database.support.backends import BACKENDS

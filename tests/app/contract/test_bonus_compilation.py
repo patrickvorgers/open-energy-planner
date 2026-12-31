@@ -10,7 +10,7 @@ from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.contracts.model import TariffCalculator
 from open_energy_planner.prices.model import combine
-from tests.app.contract.test_contract_prices import NOW, contract, price_series
+from tests.app.contract.support.pricing import NOW, contract, price_series
 
 
 def test_price_preview_retains_base_prices_when_only_the_bonus_rate_fails():

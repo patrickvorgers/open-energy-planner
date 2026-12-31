@@ -1,9 +1,13 @@
 """Validated normalized-price versions and current pointers in the active database."""
 
-from dataclasses import asdict
-
 from open_energy_planner.prices.adapters._parsing import price_rows, stamp
-from open_energy_planner.prices.model import MAX_PRICE_SERIES, PriceKind, PricePoint, PriceSeries
+from open_energy_planner.prices.model import (
+    MAX_PRICE_SERIES,
+    PriceBasis,
+    PriceKind,
+    PricePoint,
+    PriceSeries,
+)
 
 ARCHIVE_HASH_LENGTH = 64
 
@@ -63,11 +67,13 @@ class PriceStore:
                 price_row["value"],
                 PriceKind(price_row["kind"]),
                 price_row["native_resolution_minutes"],
+                price_row.get("export_value"),
             )
             for price_row in price_rows(data.pop("points"))
         )
         for key in ("received_at", "issued_at", "expires_at"):
             data[key] = stamp(data[key]) if data[key] else None
+        data["basis"] = PriceBasis(data.get("basis", PriceBasis.MARKET))
         value = PriceSeries(**data, points=points)
         if value.version != name:
             raise ValueError("Price archive hash mismatch")
@@ -98,7 +104,7 @@ class PriceStore:
             raise OSError("Existing price archive is unusable") from error
         for name, source in by_name.items():
             if name not in existing:
-                self._replace(name, asdict(source))
+                self._replace(name, source.document())
 
     def _replace(self, path, data):
         """Write through the configured archive, with SQL transactions owned by the store operation."""

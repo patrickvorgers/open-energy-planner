@@ -277,8 +277,11 @@ def create_snapshot_handler(
                 },
                 "instance_id": repository.state["instance_id"],
                 "source": source,
+                "tariff_script_request": contract_api.tariff_script_request(now)
+                if ha_requests and authorized_recorder_peer(request)
+                else None,
                 "market_price_request": price_request(current_prices(), now)
-                if source == "home_assistant"
+                if source == "home_assistant" and not contract_api.external_tariff_script
                 else None,
                 "forecast_quality_request": quality_request,
                 "forecast_quality_history_pending": quality_pending,

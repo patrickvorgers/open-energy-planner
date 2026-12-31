@@ -8,6 +8,7 @@ from functools import cached_property
 from unicodedata import category
 
 from open_energy_planner.contracts.calculation.formula import Formula
+from open_energy_planner.prices.model import PriceBasis
 
 from ..prices.model import PriceTimeline, aware
 from .bonus import BonusRule
@@ -99,6 +100,12 @@ class ContractSchedule:
     recorded_at: datetime
     periods: tuple[ContractPeriod, ...]
     bonuses: tuple[BonusRule, ...] = ()
+    tariff_script: str | None = None
+
+    @property
+    def price_basis(self):
+        """Identify the requested price basis independently of its source identifier."""
+        return PriceBasis.EFFECTIVE if self.tariff_script else PriceBasis.MARKET
 
     def __post_init__(self):
         """Require bounded, ordered continuous price rules with no independently configured expiry."""
@@ -165,6 +172,8 @@ class ContractSchedule:
                 period.pop("contract_start")
         for bonus in body["bonuses"]:
             _omit_default_bonus_version_fields(bonus)
+        if self.tariff_script is None:
+            body.pop("tariff_script")
         if not self.bonuses:
             body.pop("bonuses")  # Existing immutable no-bonus archives retain their identity.
         return hashlib.sha256(json.dumps(body, default=str, sort_keys=True).encode()).hexdigest()
@@ -195,7 +204,7 @@ class TariffEvidence:
 
     start: datetime
     end: datetime
-    market_price: float
+    market_price: float | None
     buy_price: float
     sell_price: float
     price_kind: str
@@ -206,8 +215,16 @@ class TariffEvidence:
     period_index: int
 
 
+def _effective_rates(price, period):
+    """Apply contract formulas to wholesale prices or preserve supplied final rates."""
+    if price.export_value is not None:
+        return None, price.value, price.export_value
+    spot = price.value
+    return spot, period.import_formula.evaluate(spot), period.export_formula.evaluate(spot)
+
+
 class TariffCalculator:
-    """Translate a wholesale timeline through dated formulas without solver dependencies."""
+    """Translate market and effective price series into billing segments."""
 
     def calculate(
         self, timeline: PriceTimeline, contract: ContractSchedule
@@ -221,13 +238,14 @@ class TariffCalculator:
             for index, period in enumerate(contract.periods):
                 until = min(price.end, period.effective_until or price.end)
                 if period.effective_from <= cursor < until:
+                    market, buy, sell = _effective_rates(price, period)
                     result.append(
                         TariffEvidence(
                             cursor,
                             until,
-                            price.value,
-                            period.import_formula.evaluate(price.value),
-                            period.export_formula.evaluate(price.value),
+                            market,
+                            buy,
+                            sell,
                             price.kind.value,
                             price.native_resolution_minutes,
                             price.source_id,
