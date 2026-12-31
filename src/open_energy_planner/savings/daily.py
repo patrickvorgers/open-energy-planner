@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceBasis
 
 from .accounting import bill, measured_cash_flows
 from .meter_timing import read_timing, timed_rows
@@ -287,7 +288,11 @@ def _finalize_report(report, upgrade, previous, now):
         else None
     )
     report["evidence_version"] = version(
-        {key: value for key, value in report.items() if key not in ("evaluated_at", "finalized_at")}
+        {
+            key: value
+            for key, value in report.items()
+            if key not in ("evaluated_at", "finalized_at", "evidence_version")
+        }
     )
 
 
@@ -338,10 +343,24 @@ class DailySavings:
         previous = self.store.day(before=start, latest=True)
         if previous and previous["end"] != start.isoformat():
             raise ValueError("Daily savings calendar continuity is unavailable")
-        report = self.calculate(DailyCalculation(day.isoformat(), timezone, contract, now, initial))
+        calculation = DailyCalculation(day.isoformat(), timezone, contract, now, initial)
+        report = self._report_for_day(calculation, start, _end)
         _finalize_report(report, upgrade, previous, now)
         self._publish_day(day, _end, report)
         return report
+
+    def _report_for_day(self, calculation, start, end):
+        """Refresh measured energy while preserving cash already priced under a market source."""
+        current = self.calculate(calculation)
+        if calculation.contract.price_basis is PriceBasis.EFFECTIVE:
+            retained = self.store.day(after=start, before=end, finalized=False)
+            if retained and (retained.get("cash") or {}).get("coverage_seconds"):
+                return {
+                    **retained,
+                    "energy": current["energy"],
+                    "evaluated_at": current["evaluated_at"],
+                }
+        return current
 
     def _daily_progress(self, timezone, today):
         """Prepare the chronological cursor and freeze the original local calendar."""
@@ -437,7 +456,11 @@ class DailySavings:
         )
         self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
-        market_rows = self.store.published(start, end, contract.market_area, contract.currency)
+        market_rows = (
+            self.store.published(start, end, contract.market_area, contract.currency)
+            if contract.price_basis is PriceBasis.MARKET
+            else ()
+        )
         totals = _MeasuredTotals()
         cursor = max(start, initial)
         if cursor > start:
@@ -515,6 +538,8 @@ class DailySavings:
         try:
             bindings = context["bindings"]
             add_energy(totals.energy, frame, bindings)
+            if contract.price_basis is PriceBasis.EFFECTIVE:
+                raise PendingSettlement("Historical effective tariffs are unavailable")
             check_market(context, frame.start, contract)
             self._bill_frame(frames, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:

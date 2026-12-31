@@ -26,6 +26,7 @@ SOURCE_PATTERNS = (
     "docs/assets/*.css",
     "docs/assets/*.js",
     "docs/assets/*.png",
+    "docs/assets/oep-night-and-day-tariffs.yaml",
     "docs/assets/diagrams/*.svg",
     "docs/assets/SITE-LICENSES.txt",
     "design/*.md",

@@ -1,0 +1,35 @@
+# OEP request: start (inclusive) and end (exclusive), with UTC offsets.
+# The step is always 15 minutes.
+
+# OEP response:
+# prices:
+#   - start: "2027-01-08T05:30:00+00:00"
+#     end: "2027-01-08T05:45:00+00:00"
+#     import: 0.18
+#     export: 0.08
+# Return each quarter inside the request. Rates are final amounts per kWh.
+# OEP reads the currency from Home Assistant.
+
+alias: OEP night and day tariffs
+description: Return effective grid rates for the quarters requested by Open Energy Planner.
+variables:
+  night_import: 0.18
+  day_import: 0.27
+  export_rate: 0.08
+sequence:
+  - variables:
+      tariff_response: >-
+        {% set result = namespace(prices=[]) %}
+        {% for second in range(as_timestamp(start) | int, as_timestamp(end) | int, 900) %}
+          {% set quarter = as_datetime(second) %}
+          {% set local_start = as_local(quarter) %}
+          {% set result.prices = result.prices + [{
+            'start': quarter.isoformat(),
+            'end': as_datetime(second + 900).isoformat(),
+            'import': night_import if local_start.hour < 6 else day_import,
+            'export': export_rate
+          }] %}
+        {% endfor %}
+        {{ {'prices': result.prices} }}
+  - stop: Tariff rates ready
+    response_variable: tariff_response

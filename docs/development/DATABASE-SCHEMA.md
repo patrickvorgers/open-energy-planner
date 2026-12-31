@@ -2675,3 +2675,19 @@ single Home Assistant report.
 A missing schedule keeps the existing serialized installation shape and
 uses the battery's ordinary ratings. The time windows require no database
 schema change.
+
+## Effective tariffs from Home Assistant scripts
+
+A contract revision can optionally contain `tariff_script`, a Home Assistant
+`script.*` entity identifier. The field is absent from built-in market contracts
+and their immutable hash inputs. The paired integration executes direct script
+actions with response data, using a bounded start and end in UTC. The
+app validates both final rates against the original request before admitting
+them. The short-lived response cache and test evidence are runtime-only.
+
+Archived tariff segments from this source record effective `buy_price` and
+`sell_price` in contract currency per kWh, `market_price: null`, and the
+`home_assistant_script` source. The chosen script is preserved in the immutable
+contract revision. No tables, columns or indexes are added. Script prices
+already include the entire per-unit export remuneration, so OEP does not
+compile separate export bonus rules for those plans.
