@@ -147,7 +147,9 @@ export function batteryPlanSeries(plan, labels) {
             }));
         });
         const limits = batteryTimeLimitSeries(unit, intervals, name, state.color);
-        return [...bars, {...state, ...legend}, ...limits.map(series => ({...series, ...legend}))];
+        const limitLegend = {legendId: `power-limits:${unit.device_id}:${unit.power_schedule ? "window" : "rating"}`,
+            legendName: translate("{0}: Power limits", name), legendColor: state.color};
+        return [...bars, {...state, ...legend}, ...limits.map(series => ({...series, ...limitLegend}))];
     });
 }
 

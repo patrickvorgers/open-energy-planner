@@ -4,6 +4,7 @@ export const dutch = {
     "Charge and discharge power": "Laad- en ontlaadvermogen",
     "Wear and calibration": "Slijtage en kalibratie",
     "Power limits by time": "Vermogenslimieten op tijd",
+    "{0}: Power limits": "{0}: Vermogenslimieten",
     "Skip time-based limits when active (optional)": "Tijdlimiet overslaan wanneer actief (optioneel)",
     "When this Home Assistant entity is on, the normal power limits apply. When it is off or unavailable, the time window applies.": "Als deze Home Assistant-entiteit aan staat, gelden de normale vermogenslimieten. Staat die uit of is die niet beschikbaar, dan geldt het tijdvenster.",
     "Battery time limit override changed": "Instelling voor tijdelijk overslaan van batterijlimiet gewijzigd",

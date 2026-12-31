@@ -330,8 +330,10 @@ automation or the inverter's own settings to change it as well.
 Under **Planning > Battery plan**, dashed lines show the configured charge
 and discharge ceilings per quarter in the color of the battery's SoC line.
 Charging is below zero and discharging is above zero. SoC, inverter and
-grid limits can still restrict the actual planned power further. A plan with
-an active override omits the time-limit lines for that battery.
+grid limits can still restrict the actual planned power further. While an
+override is active, the lines show the normal battery limits. With no time
+window configured, the lines are hidden by default. Use **Chart series** to
+show or hide the limits for each battery.
 
 ### Battery wear cost
 

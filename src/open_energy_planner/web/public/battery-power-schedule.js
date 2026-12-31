@@ -97,27 +97,32 @@ export function batteryPowerScheduleText(schedule) {
         power(schedule.charge_limit_w), power(schedule.discharge_limit_w));
 }
 
+/** Treat the closing boundary as outside the window, including a midnight wrap. */
+function isScheduledMinute(schedule, minute) {
+    const {start_minute: start, end_minute: end} = schedule;
+    return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+}
+
 /** Read the immutable schedule and timezone from the archived battery plan. */
 export function batteryTimeLimitSeries(unit, intervals, name, color) {
     const schedule = unit.power_schedule;
-    if (!schedule || !unit.schedule_timezone || unit.power_schedule_overridden) return [];
-    const clock = new Intl.DateTimeFormat("en-GB", {timeZone: unit.schedule_timezone,
-        hour: "2-digit", minute: "2-digit", hourCycle: "h23"});
+    const clock = schedule && unit.schedule_timezone && !unit.power_schedule_overridden
+        ? new Intl.DateTimeFormat("en-GB", {timeZone: unit.schedule_timezone,
+            hour: "2-digit", minute: "2-digit", hourCycle: "h23"}) : null;
     return [
         ["charge_limit_w", "Charge limit", -1],
         ["discharge_limit_w", "Discharge limit", 1],
-    ].map(([key, title, direction]) => {
+    ].flatMap(([key, title, direction]) => {
+        const rating = unit.battery?.[key];
+        if (!Number.isFinite(rating)) return [];
         const points = intervals.flatMap(interval => {
             const start = Date.parse(interval.start);
             const end = start + interval.duration_h * 3600000;
-            const minute = minuteOfDay(clock.format(start));
-            const inside = schedule.start_minute < schedule.end_minute
-                ? minute >= schedule.start_minute && minute < schedule.end_minute
-                : minute >= schedule.start_minute || minute < schedule.end_minute;
-            const watts = inside && schedule[key] != null ? Math.floor(schedule[key]) : unit.battery[key];
+            const inside = clock && isScheduledMinute(schedule, minuteOfDay(clock.format(start)));
+            const watts = inside && schedule[key] != null ? Math.floor(schedule[key]) : rating;
             return [[start, direction * watts / 1000], [end, direction * watts / 1000]];
         });
-        return {name: name + ": " + message(title), color, points,
-            borderDash: [4, 4], stack: `${unit.device_id}:limit:${key}`, legendKey: false, type: "line", unit: "kW"};
+        return [{name: name + ": " + message(title), color, points, defaultHidden: !schedule,
+            borderDash: [4, 4], stack: `${unit.device_id}:limit:${key}`, legendKey: false, type: "line", unit: "kW"}];
     });
 }

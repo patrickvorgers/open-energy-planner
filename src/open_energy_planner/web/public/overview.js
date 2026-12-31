@@ -1113,7 +1113,7 @@ function overviewDataset(entry, index, id, unit) {
     return {
         label: entry.name,
         data: overviewPoints(entry),
-        hidden: id === "price-chart" && hiddenPriceSeries.has(entry.name),
+        hidden: entry.defaultHidden || (id === "price-chart" && hiddenPriceSeries.has(entry.name)),
         type: entry.type || "line",
         stack: entry.stack,
         yAxisID: entry.axis || "y",
