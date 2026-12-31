@@ -18,6 +18,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINK_TARGETS,
     DOCUMENT_LINKS,
     DOCUMENTS,
+    FORECAST_BLOCK_LINKS,
     PART_FIELDS,
     PARTS,
     SCHEMA,
@@ -332,5 +333,6 @@ def test_startup_transfer_resumes_only_verified_sqlite_release(tmp_path, monkeyp
         finally:
             updated.close()
     finally:
+        FORECAST_BLOCK_LINKS.drop(original.engine, checkfirst=True)
         SCHEMA.drop_all(original.engine)
         original.close()

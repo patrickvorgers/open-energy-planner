@@ -49,7 +49,8 @@ def verify_forecast_sets(source, destination, *, write=False):
     total = source.scalar(select(func.count()).select_from(LEGACY_LINKS))
     verified = 0
     expansion = block_ownership().subquery()
-    report_schema_progress(SchemaPhase.INDEXING, done=0, total=total)
+    if total:
+        report_schema_progress(SchemaPhase.INDEXING, done=0, total=total)
     for page in _legacy_ownership_pages(source):
         if write:
             ids = intern_block_sets(destination, set(page.values()))
@@ -70,7 +71,8 @@ def verify_forecast_sets(source, destination, *, write=False):
             raise ValueError("Shared forecast block ownership verification failed")
         verified += sum(map(len, page.values()))
         report_schema_progress(SchemaPhase.INDEXING, done=verified, total=total)
-    report_schema_progress(SchemaPhase.VERIFYING)
+    if total:
+        report_schema_progress(SchemaPhase.VERIFYING)
     if (
         verified != total
         or destination.scalar(select(func.count()).select_from(expansion)) != total
