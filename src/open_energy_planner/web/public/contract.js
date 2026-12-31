@@ -22,9 +22,15 @@ let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
 let savedTariffScript = null, testedTariffScript = null, tariffScripts = [], scriptTest = null;
+let haCurrency = null, marketCurrency = "EUR", savedCurrency = null;
+const marketMode = () => find("tariff-source").value === "market";
+const draftCurrency = () => marketMode() ? marketCurrency : haCurrency;
 const selectedTariffScript = () => find("tariff-source").value === "script" ? find("tariff-script").value : null;
 const scriptSelectionReady = () => selectedTariffScript() === null
-    || Boolean(selectedTariffScript() && (selectedTariffScript() === savedTariffScript || selectedTariffScript() === testedTariffScript));
+    || Boolean(haCurrency && selectedTariffScript() && (
+        selectedTariffScript() === savedTariffScript && savedCurrency === haCurrency
+        || selectedTariffScript() === testedTariffScript
+    ));
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
 const monthlyEditors = new WeakMap();
@@ -447,7 +453,8 @@ function payload() {
     validatePriceRuleDates();
     const bonuses = bonusDrafts();
     return {
-        contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
+        contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase() || (!marketMode() ? installationPlace.country : ""),
+        currency: draftCurrency(), expected_version: version,
         periods: periods.map((inputs, index) => ({name: inputs.name.value.trim(), contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
         bonuses,
         tariff_script: selectedTariffScript(),
@@ -801,14 +808,19 @@ function prepareContractEditor(result, setup) {
     useHomeAssistantTimezone(timezone);
     if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
     const options = setup.market_area_options || [], automatic = setup.market_area_hint;
-    validateMarketArea(result.market_area, options);
+    if (!installationPlace.country && !options.length) validateMarketArea(result.market_area, options);
+    if (!result.tariff_script && options.length) validateMarketArea(result.market_area, options);
+    haCurrency = result.home_assistant_currency || null;
+    marketCurrency = result.market_currency || "EUR";
     contractId = result.contract_id;
     version = result.version;
     find("contract-periods").before(find("tariff-source-settings"));
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = result.market_area || automatic || message("Choose market area");
+    find("contract-market-area").textContent = options.length
+        ? result.market_area || automatic || message("Choose market area")
+        : message("Unavailable");
     find("contract-timezone").textContent = timezone;
 }
 
@@ -827,6 +839,13 @@ function validateMarketArea(saved, options) {
 /** Expose a selector only when the installation has more than one eligible area. */
 function renderMarketArea(saved, options, automatic) {
     const target = find("contract-identity");
+    if (!options.length && installationPlace.country) {
+        const area = document.createElement("input");
+        area.type = "hidden";
+        area.id = "market-area";
+        target.append(area);
+        return;
+    }
     if (automatic) {
         const area = document.createElement("input");
         area.type = "hidden";
@@ -1041,7 +1060,7 @@ function syncEditor() {
     syncTariffSource(locked);
     find("contract-editor").classList.toggle("settings-readonly", !editing);
     find("contract-periods").hidden = !editing;
-    find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
+
     find("contract-summary").hidden = editing;
     find("contract-example-links").hidden = editing || Boolean(savedTariffScript);
     find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
@@ -1129,6 +1148,7 @@ function renderContractSummary() {
 /** Restore the persisted source before the SaveBar snapshots its baseline. */
 function loadTariffSource(result) {
     savedTariffScript = result.tariff_script || null;
+    savedCurrency = result.currency || null;
     tariffScripts = result.tariff_scripts || [];
     find("tariff-source").value = savedTariffScript ? "script" : "market";
     const choices = tariffScripts.map(({name, entity_id: entityId}) => new Option(name, entityId));
@@ -1142,13 +1162,22 @@ function loadTariffSource(result) {
 
 /** Keep source editing and preview aligned with the existing contract edit session. */
 function syncTariffSource(locked = busy || saveState.busy) {
-    const scriptMode = find("tariff-source").value === "script";
+    const scriptMode = !marketMode();
+    const currency = editing ? draftCurrency() : savedCurrency;
+    find("tariff-currency").textContent = currency || message("Currency unavailable");
+    find("tariff-currency-unavailable").hidden = Boolean(haCurrency);
+    find("tariff-currency-preference").hidden = scriptMode || !haCurrency || currency === haCurrency;
+    find("tariff-currency-preference").textContent = haCurrency && currency
+        ? message("Home Assistant uses {0}. The OEP price source uses {1}.", haCurrency, currency) : "";
+    const marketArea = find("market-area");
+    find("contract-identity").hidden = !editing || scriptMode || marketArea.type === "hidden";
+    marketArea.required = !scriptMode && marketArea.type !== "hidden";
     find("contract-editor").classList.toggle("uses-script-tariffs", scriptMode);
     find("tariff-source-settings").hidden = !editing;
     find("tariff-source").disabled = locked || !editing;
     find("tariff-script").disabled = locked || !editing || !scriptMode;
     find("tariff-script-settings").hidden = !scriptMode;
-    find("test-tariff-script").disabled = locked || !selectedTariffScript() || Boolean(scriptTest);
+    find("test-tariff-script").disabled = locked || !haCurrency || !selectedTariffScript() || Boolean(scriptTest);
     find("script-rate-preview").hidden = !scriptMode;
     find("market-rate-preview").hidden = scriptMode;
 }
@@ -1175,7 +1204,7 @@ function scriptSlotLabel(row, firstDay) {
 /** Follow a single peer test. A later selection never receives this test's prices. */
 async function testTariffScript() {
     const entityId = selectedTariffScript();
-    if (!editing || !entityId || scriptTest) return;
+    if (!editing || !haCurrency || !entityId || scriptTest) return;
     clearScriptTest();
     const controller = new AbortController();
     scriptTest = controller;
@@ -1185,7 +1214,7 @@ async function testTariffScript() {
     syncTariffSource();
     try {
         const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
-            entity_id: entityId, currency: "EUR", expected_version: version,
+            entity_id: entityId, currency: haCurrency, expected_version: version,
         }, signal);
         let result;
         do {
@@ -1198,7 +1227,7 @@ async function testTariffScript() {
         status.textContent = message("All requested rates received.");
         const firstDay = dateLabel(result.prices[0].start);
         find("script-rate-table").replaceChildren(table(
-            message("{0} (EUR/kWh)", firstDay),
+            message("{0} ({1}/kWh)", firstDay, haCurrency),
             ["Time slot", "Import", "Export"],
             result.prices.map(row => [scriptSlotLabel(row, firstDay), money(row.import), money(row.export)]),
         ));

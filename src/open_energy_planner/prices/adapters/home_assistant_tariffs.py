@@ -63,9 +63,9 @@ class ScriptRate:
 
 def script_rates(response, slots, currency):
     """Require exactly one finite signed price pair for each requested interval."""
-    if not isinstance(response, dict) or set(response) != {"currency", "prices"}:
-        raise ValueError("Expected currency and prices from the Home Assistant script")
-    if response["currency"] != currency:
+    if not isinstance(response, dict) or set(response) - {"currency"} != {"prices"}:
+        raise ValueError("Expected prices from the Home Assistant script")
+    if response.get("currency", currency) != currency:
         raise ValueError(f"Expected script prices in {currency}")
     rows = response["prices"]
     if not isinstance(rows, list) or len(rows) > len(slots):
@@ -127,6 +127,7 @@ class TariffScripts:
         """Start without cached rates or a discovered HA script catalogue."""
         self.catalogue = None
         self.catalogue_at = None
+        self.currency = None
         self.test = None
         self.test_version = None
         self.runtime = None
@@ -184,6 +185,8 @@ class TariffScripts:
 
     def prices(self, contract, now, end):
         """Publish the latest eligible HA response as an ordinary typed price series."""
+        if contract.currency != self.currency:
+            return None
         rates, expires = self.coverage(contract.tariff_script, contract.currency, now, end)
         if not rates:
             return None

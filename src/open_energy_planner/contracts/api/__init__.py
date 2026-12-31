@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
+from re import fullmatch
 
 from aiohttp import web
 
@@ -309,8 +310,8 @@ class ContractAPI:
                 "expected_version",
             }:
                 raise ValueError("Invalid script test request")
-            if body["currency"] != "EUR":
-                raise ValueError("Expected EUR script prices")
+            if body["currency"] is None or body["currency"] != self.tariff_scripts.currency:
+                raise ValueError("Use the currency received from Home Assistant")
             version = self.contracts.current.version if self.contracts.current else None
             if body["expected_version"] != version:
                 raise ValueError("Contract changed. Reload before testing")
@@ -318,7 +319,21 @@ class ContractAPI:
                 body["entity_id"], body["currency"], datetime.now(UTC), version
             )
         except (ValueError, KeyError) as error:
-            raise web.HTTPBadRequest(text=str(error)) from None
+            raise web.HTTPBadRequest(
+                text=request_error_message(
+                    error,
+                    logger=_LOGGER,
+                    operation="Tariff script test",
+                    safe_messages=(
+                        "Invalid script test request",
+                        "Use the currency received from Home Assistant",
+                        "Contract changed. Reload before testing",
+                        "The selected script is unavailable in Home Assistant",
+                        "A script test is already running",
+                    ),
+                    fallback="The Home Assistant script test could not be started.",
+                )
+            ) from None
         return web.json_response({"request_id": request_id})
 
     async def read_script_test(self, request):
@@ -341,8 +356,13 @@ class ContractAPI:
         try:
             body = await request.json()
             now = datetime.now(UTC)
-            if set(body) == {"scripts"}:
-                self.tariff_scripts.catalogue = catalogue_document(body["scripts"])
+            if set(body) == {"scripts", "currency"}:
+                currency = body["currency"]
+                if not isinstance(currency, str) or not fullmatch(r"[A-Z]{3}", currency):
+                    raise ValueError("Invalid Home Assistant currency")
+                scripts = catalogue_document(body["scripts"])
+                self.tariff_scripts.currency = currency
+                self.tariff_scripts.catalogue = scripts
                 self.tariff_scripts.catalogue_at = now
             elif set(body) == {"request_id", "response"}:
                 previous = self.tariff_scripts.accepted
@@ -435,6 +455,8 @@ class ContractAPI:
                     "issue": self.contracts.issue,
                     **(
                         {
+                            "home_assistant_currency": self.tariff_scripts.currency,
+                            "market_currency": self.market_currency(),
                             "tariff_scripts": [
                                 {"entity_id": entity_id, "name": name}
                                 for entity_id, name in sorted(
@@ -484,10 +506,27 @@ class ContractAPI:
             result["bonus_history_pending"] = self.preview_history_request(now) is not None
         return web.json_response(result)
 
+    def market_currency(self):
+        """Use the Home Assistant preference only if the built-in source supports it."""
+        prices = self.prices()
+        preferred = self.tariff_scripts.currency if self.tariff_scripts else None
+        if prices and preferred and prices.supports_identity(prices.market_area, preferred):
+            return preferred
+        return "EUR"
+
     def validate_contract_identity(self, candidate):
         """Reject a contract outside the configured normalized market identity before preview or persistence."""
-        options = COUNTRY_MARKET_AREA_OPTIONS.get((self.setup_catalogue.value or {}).get("country"))
-        if options and candidate.market_area not in options:
+        country = (self.setup_catalogue.value or {}).get("country")
+        options = COUNTRY_MARKET_AREA_OPTIONS.get(country)
+        if candidate.tariff_script:
+            if self.tariff_scripts is None or candidate.currency != self.tariff_scripts.currency:
+                raise web.HTTPBadRequest(text="Use the currency received from Home Assistant")
+            if country and candidate.market_area not in (country, *(options or ())):
+                raise web.HTTPBadRequest(
+                    text="The script contract must match the Home Assistant country"
+                )
+            return
+        if country and candidate.market_area not in (options or ()):
             raise web.HTTPBadRequest(
                 text="Choose a market area belonging to the Home Assistant country"
             )
@@ -516,7 +555,10 @@ class ContractAPI:
             current_version = self.contracts.current.version if self.contracts.current else None
             if body.get("expected_version") != current_version:
                 raise web.HTTPConflict(text="Contract changed. Reload before saving")
-            if candidate.tariff_script != self.external_tariff_script:
+            current = self.contracts.current
+            if candidate.tariff_script != self.external_tariff_script or (
+                candidate.tariff_script and current and candidate.currency != current.currency
+            ):
                 if not _can_manage_tariff_script(request):
                     raise web.HTTPForbidden(
                         text="Changing the tariff script requires an administrator"

@@ -56,6 +56,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
         assert response.ok
         data = response.json()
         data["tariff_scripts"] = examples
+        data["home_assistant_currency"] = "EUR"
         if state["saved"]:
             data["tariff_script"] = state["saved"]
         route.fulfill(response=response, json=data)
@@ -89,7 +90,14 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
             }
         )
 
+    def preview_contract(route):
+        """Use real price-rule validation with a synthetic peer in the browser fixture."""
+        body = dict(route.request.post_data_json)
+        body.pop("tariff_script", None)
+        route.fulfill(response=route.fetch(post_data=body))
+
     page.route("**/v1/contracts", contract)
+    page.route("**/v1/contracts/preview", preview_contract)
     page.route("**/v1/contracts/script-test", start)
     page.route("**/v1/contracts/script-test/fixture", review)
     page.goto(url + "/contract")
@@ -119,6 +127,7 @@ def test_script_tariff_editor_keeps_saved_source_until_validated(app_page):
     source.select_option("script")
     script.select_option("script.night_tariff")
     test.click()
+    expect(page.locator("#tariff-currency")).to_have_text("EUR")
     expect(page.locator("#script-rate-table")).to_contain_text("0.27")
     expect(page.locator("#script-rate-table")).to_contain_text("0.08")
     preview = page.locator("#script-rate-table .table-scroll")

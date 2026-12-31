@@ -27,6 +27,8 @@ class DocumentationSiteTests(unittest.TestCase):
         self.assertIn("docs/development/CI-STAGES.md", paths)
         self.assertIn("assets/fonts/outfit-OFL.txt", paths)
         self.assertIn("assets/app.svg", paths)
+        self.assertIn("docs/assets/oep-night-and-day-tariffs.yaml", paths)
+        self.assertIn("docs/assets/oep-octopus-uk-tariffs.yaml", paths)
         self.assertIn("provisioning/index.html", paths)
         self.assertIn("provisioning/start.mjs", paths)
         self.assertIn("provisioning/style.css", paths)

@@ -111,8 +111,17 @@ Return to **Planning**. **Price inputs** shows the original prices of the select
 **Next:** [Understand forecasts](forecasts.md), then [read your plan](read-your-plan.md).
 ## Use a Home Assistant script for tariff rates
 
+A script can supply local supplier rates outside the built-in market coverage,
+including Octopus Energy in the UK. Use the country and currency under
+**Settings > System > General** in Home Assistant. OEP uses that currency for
+script rates and shows it under **Your contract**. Built-in sources use the
+Home Assistant currency when supported, otherwise they use EUR.
+
 Open **Settings > Contract > Edit price rule** and set **Tariff source** to
 **Home Assistant script**. Choose a script from the connected installation.
+Download a starting point for [fixed night and day tariffs](../assets/oep-night-and-day-tariffs.yaml){:download}
+or [Octopus Energy UK](../assets/oep-octopus-uk-tariffs.yaml){:download}.
+
 **Rule name** stays at the top. When editing a saved rule, OEP hides the
 effective dates, market formulas, export-bonus controls and current bonus
 budget for this source. **Add price rule** still asks for the new rule's dates.
@@ -122,10 +131,11 @@ applies across the dated price rules in that contract.
 
 The script receives an ordered list named `slots` with an ISO 8601 `start` and
 `end` for each requested quarter. Each timestamp includes its UTC offset. Return
-a mapping with `currency: EUR` and a list named `prices`. Every requested
-interval must occur exactly once with both `import` and `export` values.
+a mapping with a list named `prices`. Every requested interval must occur
+exactly once with both `import` and `export` values. If the script also returns a
+`currency` code, it must match Home Assistant.
 
-Return the final marginal amounts in EUR/kWh, including applicable taxes, VAT
+Return final marginal amounts per kWh in the Home Assistant currency, including applicable taxes, VAT
 and per-kWh surcharges. A negative import rate pays for using electricity. A
 negative export rate charges for returning it. Include any per-kWh export
 premium that the script can model in the export rate. OEP suspends its separate
@@ -142,34 +152,11 @@ this forward-looking script connection does not collect.
 
 ### Example: fixed night and day tariffs
 
-In Home Assistant, open **Settings > Automations & scenes > Scripts**, create a
-script and choose **Edit in YAML**. Paste this example. The three prices are
-illustrative. Replace them with your final contract rates.
+[Download the night and day tariff script](../assets/oep-night-and-day-tariffs.yaml){:download}.
 
-```yaml
-alias: OEP night and day tariffs
-description: Return effective grid rates for the quarters requested by Open Energy Planner.
-variables:
-  night_import: 0.18
-  day_import: 0.27
-  export_rate: 0.08
-sequence:
-  - variables:
-      tariff_response: >-
-        {% set result = namespace(prices=[]) %}
-        {% for slot in slots %}
-          {% set local_start = as_local(as_datetime(slot.start)) %}
-          {% set result.prices = result.prices + [{
-            'start': slot.start,
-            'end': slot.end,
-            'import': night_import if local_start.hour < 6 else day_import,
-            'export': export_rate
-          }] %}
-        {% endfor %}
-        {{ {'currency': 'EUR', 'prices': result.prices} }}
-  - stop: Tariff rates ready
-    response_variable: tariff_response
-```
+In Home Assistant, open **Settings > Automations & scenes > Scripts**, create a
+script and choose **Edit in YAML**. Paste the contents of the downloaded file.
+The three rates are at the top. Replace them with your final contract rates.
 
 To test the script in Home Assistant, call its named action under **Tools >
 Actions** with sample slots as action data. For an installation in
@@ -196,3 +183,21 @@ divide by 1,000 before adding charges expressed in EUR/kWh. Preserve the
 requested timestamps in the response. Leave an unavailable slot missing so
 OEP can report it. Keep the script dedicated to reading and computing prices,
 since OEP calls it during normal planning.
+### Example: Octopus Energy UK
+
+[Download the Octopus UK tariff script](../assets/oep-octopus-uk-tariffs.yaml){:download}.
+
+This example reads the current-day and next-day electricity rate events from
+the [Home Assistant Octopus Energy integration](https://bottlecapdave.github.io/HomeAssistant-OctopusEnergy/community/).
+Enable the rate entities for import and export and replace the example entity
+IDs at the top of the file. If your export tariff is fixed, set
+`fixed_export_gbp_per_kwh` to its actual rate instead. Set it to `0` only if you
+receive no payment for export.
+
+The script uses the integration's VAT-inclusive values in GBP/kWh. A half-hour
+rate covers both quarters within it. The script omits any quarter it cannot
+match in full for both import and export. Octopus only publishes rates for a
+limited period. If the requested planning horizon extends beyond it, planning
+waits for complete script rates. The short script test may succeed even when
+planning needs more coverage. To cover the longer horizon, the script needs
+an additional source for those future rates.

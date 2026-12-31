@@ -54,7 +54,11 @@ class TariffScriptBridge:
                     for state in self.hass.states.async_all("script")[:1024]
                     if state.state not in {"unknown", "unavailable"}
                 ]
-                await client.request("POST", "/v1/ha/tariff-scripts", {"scripts": rows})
+                await client.request(
+                    "POST",
+                    "/v1/ha/tariff-scripts",
+                    {"scripts": rows, "currency": self.hass.config.currency},
+                )
             for job in jobs:
                 request_id = job.get("request_id")
                 if not isinstance(request_id, str) or not fullmatch(r"[a-f0-9]{32}", request_id):
@@ -71,6 +75,8 @@ class TariffScriptBridge:
         """Call only a registered script action and request its response data."""
         entity = job.get("entity_id")
         slots = job.get("slots")
+        if job.get("currency") != self.hass.config.currency:
+            return None
         if (
             not isinstance(entity, str)
             or not fullmatch(r"script\.[a-z0-9_]{1,120}", entity)

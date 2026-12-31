@@ -1,0 +1,22 @@
+alias: OEP night and day tariffs
+description: Return effective grid rates for the quarters requested by Open Energy Planner.
+variables:
+  night_import: 0.18
+  day_import: 0.27
+  export_rate: 0.08
+sequence:
+  - variables:
+      tariff_response: >-
+        {% set result = namespace(prices=[]) %}
+        {% for slot in slots %}
+          {% set local_start = as_local(as_datetime(slot.start)) %}
+          {% set result.prices = result.prices + [{
+            'start': slot.start,
+            'end': slot.end,
+            'import': night_import if local_start.hour < 6 else day_import,
+            'export': export_rate
+          }] %}
+        {% endfor %}
+        {{ {'prices': result.prices} }}
+  - stop: Tariff rates ready
+    response_variable: tariff_response

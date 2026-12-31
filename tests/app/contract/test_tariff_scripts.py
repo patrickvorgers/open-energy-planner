@@ -74,6 +74,7 @@ def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evid
     """Feed effective rates into the actual planning basis without wholesale prices."""
     rules = replace(contract(), tariff_script="script.oep_night_tariffs")
     scripts = TariffScripts()
+    scripts.currency = "EUR"
     future = Future(
         (Interval(NOW, 0.25, 99, 99), Interval(NOW + timedelta(minutes=15), 0.25, 99, 99))
     )
@@ -96,6 +97,7 @@ def test_script_replaces_wholesale_formulas_and_produces_independent_tariff_evid
 def test_late_test_response_does_not_authorize_saving():
     """Bind test evidence to the exact script, currency, revision and expiry."""
     scripts = TariffScripts()
+    scripts.currency = "EUR"
     scripts.catalogue = {"script.oep_rates": "OEP rates"}
     request_id = scripts.start_test("script.oep_rates", "EUR", NOW, "base")
     (job,) = scripts.request(NOW, None)["jobs"]
@@ -135,6 +137,7 @@ def test_effective_script_rates_change_the_battery_plan(rates, charges_early):
     """Use identical forecasts to show that only the effective rates move charging."""
     rules = replace(contract(), tariff_script="script.oep_night_tariffs")
     scripts = TariffScripts()
+    scripts.currency = "EUR"
     future = Future(
         (
             Interval(NOW, 0.25, 99, 99),
@@ -187,7 +190,12 @@ def test_generic_price_series_distinguishes_market_from_effective_prices():
         combine((market, effective), NOW, market_area="NL", hours=0.25)
 
 
-def test_http_script_source_requires_a_current_paired_preview(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("currency", "market_area"), [("EUR", "NL"), ("DKK", "DK1"), ("GBP", "GB")]
+)
+def test_http_script_source_requires_a_current_paired_preview(
+    tmp_path, monkeypatch, currency, market_area
+):
     """Admit only the paired reply after matching a test to an unsaved script choice."""
     from open_energy_planner import app as app_module
 
@@ -209,10 +217,15 @@ def test_http_script_source_requires_a_current_paired_preview(tmp_path, monkeypa
                 "contract_id": current["contract_id"],
                 "expected_version": current["version"],
                 "tariff_script": entity,
+                "currency": currency,
+                "market_area": market_area,
             }
             async with session.put(url + "/v1/contracts", json=draft) as response:
                 assert response.status == 400
-            catalogue = {"scripts": [{"entity_id": entity, "name": "Night tariff"}]}
+            catalogue = {
+                "scripts": [{"entity_id": entity, "name": "Night tariff"}],
+                "currency": currency,
+            }
             async with session.post(url + "/v1/ha/tariff-scripts", json=catalogue) as response:
                 assert response.status == 403
             async with session.post(
@@ -223,7 +236,7 @@ def test_http_script_source_requires_a_current_paired_preview(tmp_path, monkeypa
                 url + "/v1/contracts/script-test",
                 json={
                     "entity_id": entity,
-                    "currency": "EUR",
+                    "currency": currency,
                     "expected_version": current["version"],
                 },
             ) as response:
@@ -237,13 +250,16 @@ def test_http_script_source_requires_a_current_paired_preview(tmp_path, monkeypa
             async with session.post(
                 url + "/v1/ha/tariff-scripts",
                 headers=peer,
-                json={"request_id": test_id, "response": reply(job["slots"])},
+                json={"request_id": test_id, "response": {"prices": reply(job["slots"])["prices"]}},
             ) as response:
                 assert response.status == 200
             async with session.get(url + "/v1/contracts/script-test/" + test_id) as response:
                 assert (await response.json())["prices"][0]["import"] == -0.02
             async with session.put(url + "/v1/contracts", json=draft) as response:
                 assert response.status == 200, await response.text()
-                assert (await response.json())["tariff_script"] == entity
+                saved = await response.json()
+                assert saved["tariff_script"] == entity
+                assert saved["currency"] == saved["home_assistant_currency"] == currency
+                assert saved["market_currency"] == "EUR"
 
     asyncio.run(scenario())
