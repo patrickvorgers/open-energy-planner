@@ -773,7 +773,10 @@ implicitly. A restart can finish this step before normal archive writes.
 SQLite reuses the pending storage release to run VACUUM after the commit.
 Archive transfer from an older supported version first verifies the original
 inventory, then converts the destination. A resumed SQLite transfer also
-compares its expanded forecast ownership to the source.
+compares its expanded forecast ownership to the source. If storage release
+was interrupted by an earlier schema 5 build, startup completes the schema 6
+conversion and verifies the retained source in the same transaction before
+resuming storage release.
 
 ### `oep_documents`
 

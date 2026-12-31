@@ -282,13 +282,19 @@ def resume_pending_transfer(source, target):
     """Prove a pending SQLite destination still matches the retained transfer source."""
     if target.dialect.name != "sqlite":
         return False
-    with target.connect() as destination:
+    with target.begin() as destination:
         if not inspect(destination).has_table(PENDING_STORAGE_RELEASE):
             return False
         with source.connect() as original:
             version = _validate_transfer_source(original, set(inspect(original).get_table_names()))
-            if version == SCHEMA_VERSION or read_schema_version(destination) != SCHEMA_VERSION:
+            destination_version = read_schema_version(destination)
+            if version > APPLIANCE_SNAPSHOT_SCHEMA_VERSION or destination_version not in {
+                APPLIANCE_SNAPSHOT_SCHEMA_VERSION,
+                SCHEMA_VERSION,
+            }:
                 raise OSError("Complete the destination archive update before replacing it")
+            if destination_version == APPLIANCE_SNAPSHOT_SCHEMA_VERSION:
+                prepare_archive_schema(destination, required=True)
             report_schema_progress(SchemaPhase.VERIFYING)
             converted = {META, *FORECAST_BLOCK_SET_TABLES}
             if version < APPLIANCE_SNAPSHOT_SCHEMA_VERSION:

@@ -128,8 +128,11 @@ def test_forecast_block_set_storage_release_resumes(tmp_path):
             assert reader.exec_driver_sql("PRAGMA foreign_key_check").first() is None
 
 
-def test_resume_schema_five_transfer_verifies_snapshots_and_block_sets(tmp_path):
-    """Resume compaction from the unchanged, already versioned schema 5 source."""
+@pytest.mark.parametrize("destination_version", [5, 6])
+def test_resume_schema_five_transfer_verifies_snapshots_and_block_sets(
+    tmp_path, destination_version
+):
+    """Resume a pending destination from this build or the preceding schema 5 build."""
     before = tmp_path / "before"
     after = tmp_path / "after"
     original = forecast(0, 48)
@@ -144,8 +147,26 @@ def test_resume_schema_five_transfer_verifies_snapshots_and_block_sets(tmp_path)
         target = archive_engine(after)
         try:
             migrate_archive(source.engine, target, overwrite_target=True)
+            if destination_version == 5:
+                with target.begin() as writer:
+                    use_legacy_forecast_ownership(writer, 5)
+                    lost = dict(
+                        writer.execute(select(FORECAST_BLOCK_LINKS).limit(1)).mappings().one()
+                    )
+                    writer.execute(
+                        FORECAST_BLOCK_LINKS.delete().where(
+                            FORECAST_BLOCK_LINKS.c.document_id == lost["document_id"],
+                            FORECAST_BLOCK_LINKS.c.block_id == lost["block_id"],
+                        )
+                    )
+                with pytest.raises(ValueError, match="forecast block ownership verification"):
+                    resume_pending_transfer(source.engine, target)
+                with target.begin() as writer:
+                    assert writer.scalar(select(META.c.version).where(META.c.id == 1)) == 5
+                    writer.execute(FORECAST_BLOCK_LINKS.insert(), lost)
             assert resume_pending_transfer(source.engine, target)
             with target.begin() as writer:
+                assert writer.scalar(select(META.c.version).where(META.c.id == 1)) == 6
                 writer.execute(DOCUMENT_FORECAST_BLOCK_SETS.delete())
             with pytest.raises(ValueError, match="forecast block ownership verification"):
                 resume_pending_transfer(source.engine, target)
