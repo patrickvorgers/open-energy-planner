@@ -54,6 +54,7 @@ from .runtime.diagnostics.planning_notifications import (
 
 _LOGGER = logging.getLogger(__name__)
 ROUND_TIMING_MAX_AGE = timedelta(minutes=30)
+ISLAND_PUBLICATION_MARGIN_SECONDS = 1
 
 # Fixed reasons from independent installation/EV/thermal validation and command mapping.
 VALIDATION_MESSAGES = (
@@ -587,7 +588,7 @@ class PlanningService:
             budget = snapshot.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
             fresh_seconds = snapshot.admission_time_left_s(self.clock())
             # Leave time for the coordinator's publication checks on the latest inputs.
-            budget = min(budget, fresh_seconds - 1)
+            budget = min(budget, fresh_seconds - ISLAND_PUBLICATION_MARGIN_SECONDS)
             short = await shorter_island_plan(snapshot, budget, self._try_island_prefix)
             if short is not None:
                 return short
