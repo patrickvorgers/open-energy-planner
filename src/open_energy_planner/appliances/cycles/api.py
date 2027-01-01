@@ -609,12 +609,20 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
+    learning_round_lock = asyncio.Lock()
+
     async def learning_round(request):
         """Publish one result from the sequential Home Assistant learning round."""
         from .learning_round import record
 
         try:
-            await record(app, service, await request.json())
+            report = await request.json()
+            async with learning_round_lock:
+                await record(app, service, report)
+        except OSError:
+            raise web.HTTPServiceUnavailable(
+                text="Appliance learning result could not be saved"
+            ) from None
         except (ValueError, KeyError, TypeError) as error:
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
         return web.json_response({"accepted": True})

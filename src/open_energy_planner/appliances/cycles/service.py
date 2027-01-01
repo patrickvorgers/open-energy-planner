@@ -501,6 +501,8 @@ class ApplianceService:
             "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
         ] = summary
         self._commit_sampled_history(data, (entity, power_entity), records, extra)
+        if reading.daily_until is not None:
+            return summary["usable_intervals"] > 0
 
     @staticmethod
     def _validate_daily_boundary(reading, now):

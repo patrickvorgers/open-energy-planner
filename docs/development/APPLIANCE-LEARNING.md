@@ -24,11 +24,15 @@ days. Subsequent reads use the durable per-resolution query end, overlap by 26
 hours and run once a day after a successful read. This allows complete cycles
 and late statistics to appear on both sides of the boundary. An older gap is
 still admitted through the app-owned resumable hourly and fine scan checkpoints.
-One run advances at most one bounded historical range per device and resolution.
+One run advances at most one bounded hourly range and two bounded five-minute
+ranges per device. The second five-minute range lets older backfill advance
+after a forward catch-up. A transport retry resends the same Activity result
+until its stored record is acknowledged, without rerunning successful reads.
 Fine failures preserve hourly progress and a device failure leaves other
 devices eligible. A source that fails may retry after six hours while the
 integration stays connected. Its completed recent reads retain their own daily
-boundaries, so a failed backfill can resume without rereading them.
+boundaries, so a failed backfill can resume without rereading them. A round
+without usable paired measurements leaves earlier learning failures open.
 
 The integration separately subscribes to state changes on current energy and
 power pairs. It coalesces them into a bounded original-time frame at most once

@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
+from uuid import uuid4
 
 from aiohttp import ClientError
 from homeassistant.components.recorder import get_instance
@@ -60,6 +61,7 @@ HISTORY_SCAN_PASSES = (
     ScanPass("hour", "history_request", "hourly_history"),
     ScanPass("5minute", "fine_history_request", "fine_history"),
 )
+SCAN_PROGRESS = {"hour": "history_import", "5minute": "fine_import"}
 
 
 async def capture(hass, entity, power_entity, now):
@@ -170,6 +172,8 @@ async def process(coordinator):
     if coordinator.closed:
         return
     now = dt_util.utcnow()
+    if not await _send_learning_summary(coordinator):
+        return
     consumers = await coordinator.client.request("GET", "/v1/consumers?view=settings")
     state = await coordinator.client.request("GET", "/v1/appliances")
     if state.get("background_paused"):
@@ -177,7 +181,23 @@ async def process(coordinator):
     due = _due_sources(coordinator, consumers, state, now)
     results = await _learn_due_sources(coordinator, due, now)
     if results and not coordinator.closed:
-        await coordinator.client.request("POST", "/v1/appliances/learning_round", results)
+        coordinator.pending_appliance_learning = {"id": uuid4().hex, "results": results}
+        await _send_learning_summary(coordinator)
+
+
+async def _send_learning_summary(coordinator):
+    """Keep the original report until the app acknowledges its stable activity identity."""
+    pending = getattr(coordinator, "pending_appliance_learning", None)
+    if pending is None:
+        return True
+    try:
+        await coordinator.client.request("POST", "/v1/appliances/learning_round", pending)
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, OSError, ValueError, RuntimeError):
+        return False
+    coordinator.pending_appliance_learning = None
+    return True
 
 
 async def _learn_due_sources(coordinator, due, now):
@@ -237,7 +257,7 @@ async def _refresh_source(coordinator, key, device, now):
         )
     source = HistorySource(key, synthetic, _hourly_end(now))
     results.append(await _learning_step(historical(coordinator, device, source, daily=True)))
-    completed = all(results)
+    completed = None not in results
     coordinator.appliance_history_attempts[key] = now + (
         DAILY_INTERVAL if completed else FAILED_LEARNING_RETRY
     )
@@ -245,7 +265,8 @@ async def _refresh_source(coordinator, key, device, now):
         _LOGGER.warning(
             "Appliance history import failed for %s. Retained profiles remain available.", entity
         )
-    return "completed" if completed else "failed"
+        return "failed"
+    return "completed" if any(results) else "skipped"
 
 
 def _historical_failed(device):
@@ -259,12 +280,11 @@ def _historical_failed(device):
 async def _learning_step(operation):
     """Continue other reads after one transient Recorder or app write failure."""
     try:
-        await operation
+        return bool(await operation)
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
     except (ClientError, OSError, ValueError, RuntimeError):
-        return False
-    return True
+        return None
 
 
 def _daily_windows(device, now):
@@ -286,7 +306,7 @@ def _daily_windows(device, now):
 async def _refresh_statistics(coordinator, key, synthetic, window):
     """Store the completed query and its cycle evidence under the selected sensor pair."""
     rows = await capture_range(coordinator.hass, key, window)
-    await coordinator.client.request(
+    response = await coordinator.client.request(
         "POST",
         "/v1/appliances/history",
         {
@@ -298,6 +318,7 @@ async def _refresh_statistics(coordinator, key, synthetic, window):
             "daily_until": window.end.isoformat(),
         },
     )
+    return bool(response.get("result"))
 
 
 def _hourly_end(now):
@@ -321,7 +342,7 @@ async def historical(coordinator, device, source, *, daily=False):
         if first is None:
             await _report_history_scan(coordinator.client, source.pair, "unavailable")
             return False
-    pending_work = False
+    pending_work, usable = False, False
     for scan in HISTORY_SCAN_PASSES:
         if coordinator.closed:
             break
@@ -333,8 +354,10 @@ async def historical(coordinator, device, source, *, daily=False):
             end=target.isoformat(),
             resolution=scan.resolution,
         )
-        pending_work |= await _scan_pending_range(coordinator, source, scan, response, daily=daily)
-    return pending_work
+        pending, evidence = await _scan_batches(coordinator, source, scan, response, daily=daily)
+        pending_work |= pending
+        usable |= evidence
+    return usable if daily else pending_work
 
 
 async def _report_history_scan(client, pair, phase, **progress):
@@ -355,17 +378,31 @@ async def _report_history_scan(client, pair, phase, **progress):
     )
 
 
-async def _scan_pending_range(coordinator, source, scan, response, *, daily=False):
+async def _scan_batches(coordinator, source, scan, response, *, daily):
+    """Reserve a second fine batch so forward catch-up cannot starve the older cursor."""
+    usable = False
+    pending = _device_pending_request(response, source.pair[0], scan)
+    for _ in range(2 if daily and scan.resolution == "5minute" else 1):
+        if not pending or coordinator.closed:
+            break
+        response = await _scan_pending_range(coordinator, source, scan, pending, daily=daily)
+        if response is None:
+            break
+        device = _response_device(response, source.pair[0])
+        batch = device.get(SCAN_PROGRESS[scan.resolution], {}).get("last_batch", {})
+        usable |= batch.get("usable_intervals", 0) > 0
+        pending = device.get(scan.request_field)
+    return bool(pending), usable
+
+
+async def _scan_pending_range(coordinator, source, scan, pending, *, daily):
     """Submit one valid pending range and mark a transient Recorder or upload failure."""
     entity, power = source.pair
-    pending = _device_pending_request(response, entity, scan)
-    if not pending:
-        return False
     start, end = (datetime.fromisoformat(pending[name]) for name in ("read_start", "read_end"))
     window = RecorderWindow(start, min(end, source.available_end), scan.resolution)
     try:
         rows = await capture_range(coordinator.hass, source.pair, window)
-        updated = await coordinator.client.request(
+        return await coordinator.client.request(
             "POST",
             "/v1/appliances/" + scan.operation,
             {
@@ -377,24 +414,27 @@ async def _scan_pending_range(coordinator, source, scan, response, *, daily=Fals
                 **pending,
             },
         )
-        return bool(_device_pending_request(updated, entity, scan))
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
-    except (ClientError, OSError, ValueError, RuntimeError, TimeoutError):
+    except (ClientError, OSError, ValueError, RuntimeError):
         await _report_history_scan(
             coordinator.client, source.pair, "failed", resolution=scan.resolution
         )
         if daily:
             raise
-        return True
+        return None
 
 
 def _device_pending_request(response, entity, scan):
     """Use only the current Energy source's server-owned scan request."""
-    device = next(
+    return _response_device(response, entity).get(scan.request_field)
+
+
+def _response_device(response, entity):
+    """Look up the source's newly committed scan checkpoint in the app response."""
+    return next(
         (row for row in response["appliances"]["devices"] if row["entity_id"] == entity), {}
     )
-    return device.get(scan.request_field)
 
 
 async def _first_paired_hour(hass, entity, power, target):

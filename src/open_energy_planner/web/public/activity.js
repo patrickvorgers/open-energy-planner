@@ -115,7 +115,7 @@ function activityRow(row) {
 function activityDetail(row) {
     const devices = row.context?.appliance_results;
     if (!devices?.length) return message(row.detail);
-    return devices.map(device => message("{0}: {1}", device.label, message(label(device.outcome)).toLocaleLowerCase())).join(" • ");
+    return devices.map(device => message("{0}: {1}", device.label, message(label(device.outcome)))).join(", ");
 }
 
 /** Keep each source's own state and safe explanation available inside its group. */

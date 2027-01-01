@@ -263,18 +263,25 @@ def test_daily_round_groups_imports_and_failure_into_one_activity(service):
             assert not [
                 event for event in events.changes(cursor)["events"] if event["topic"] == "activity"
             ]
-            result = await _submit_history(
-                client,
-                "learning_round",
-                {"sensor.removed_energy": "completed", ENTITY: "failed"},
-                events,
-            )
+            report = {
+                "id": "0" * 32,
+                "results": {"sensor.removed_energy": "completed", ENTITY: "failed"},
+            }
+            result = await _submit_history(client, "learning_round", report, events)
             assert result["title"] == "Learn appliance profiles"
             assert result["state"] == "failed"
-            assert result["detail"] == "Washer: failed"
+            assert result["detail"] == "Washer: Failed"
             assert result["context"]["appliance_results"] == [
                 {"label": "Washer", "outcome": "failed"}
             ]
+            cursor = events.cursor
+            async with client.post("/v1/appliances/learning_round", json=report) as response:
+                assert response.status == 200
+            assert events.cursor == cursor
+            empty_round = {"id": "1" * 32, "results": {ENTITY: "skipped"}}
+            skipped = await _submit_history(client, "learning_round", empty_round, events)
+            assert skipped["state"] == "skipped"
+            assert ("appliances", "history") in events.failed
         await events.close()
 
     asyncio.run(scenario())

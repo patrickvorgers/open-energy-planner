@@ -98,7 +98,7 @@ def _appliance_results(value):
     return [
         {"label": _context_label(device.get("label")), "outcome": device["outcome"]}
         for device in value
-        if isinstance(device, dict) and device.get("outcome") in ("completed", "failed")
+        if isinstance(device, dict) and device.get("outcome") in ("completed", "failed", "skipped")
     ]
 
 
@@ -300,12 +300,12 @@ class Events:
             with suppress(asyncio.CancelledError):
                 await self.writer
 
-    async def start(self, owner, kind, title, *, detail="", context=None):
+    async def start(self, owner, kind, title, *, detail="", context=None, identity=None):
         """Allocate one ID for an actual attempt, before the underlying work starts."""
         if owner not in self.health:
             self.availability(owner, Health.UNKNOWN, "Waiting for current module evidence.")
         row = {
-            "id": uuid4().hex,
+            "id": identity if identity is not None else uuid4().hex,
             "owner": owner,
             "kind": kind,
             "title": title,

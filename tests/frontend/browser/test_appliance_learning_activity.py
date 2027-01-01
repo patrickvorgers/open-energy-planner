@@ -64,7 +64,9 @@ def _report(page, url, headers, sources):
                 ).ok
         results[entity] = "failed" if index == 1 else "completed"
     assert page.request.post(
-        url + "/v1/appliances/learning_round", headers=headers, data=results
+        url + "/v1/appliances/learning_round",
+        headers=headers,
+        data={"id": "2" * 32, "results": results},
     ).ok
 
 
@@ -79,14 +81,14 @@ def test_activity_shows_one_daily_learning_row_and_per_device_outcomes(app_page)
     expect(rows).to_have_count(1)
     rows.first.locator("summary").click()
     expect(rows.first).to_contain_text("Learn appliance profiles")
-    expect(rows.first).to_contain_text("Washer: completed")
-    expect(rows.first).to_contain_text("Dryer: failed")
-    expect(rows.first).to_contain_text("Dishwasher: completed")
+    expect(rows.first).to_contain_text("Washer: Completed")
+    expect(rows.first).to_contain_text("Dryer: Failed")
+    expect(rows.first).to_contain_text("Dishwasher: Completed")
     capture(page, "daily-appliance-learning", 'section[aria-labelledby="history-heading"]')
     page.evaluate("localStorage.setItem('oep.app-language.standalone', 'nl')")
     page.reload()
     expect(rows.filter(has_text="Apparaatprofielen leren")).to_have_count(1)
     learning = rows.filter(has_text="Apparaatprofielen leren")
     learning.locator("summary").click()
-    expect(learning).to_contain_text("Washer: voltooid")
-    expect(learning).to_contain_text("Dryer: mislukt")
+    expect(learning).to_contain_text("Washer: Voltooid")
+    expect(learning).to_contain_text("Dryer: Mislukt")

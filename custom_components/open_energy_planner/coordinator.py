@@ -25,6 +25,8 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .appliance_history import RETRY_SECONDS, synchronize
+from .appliance_live import ApplianceLiveReports
 from .catalogue_discovery import CatalogueDiscovery
 from .client import (
     AuthenticationError,
@@ -1456,7 +1458,6 @@ class PlanCoordinator:
             self.hass.async_create_background_task(
                 self._report_lifecycle("started"), "OEP Home Assistant ready hint"
             )
-        from .appliance_history import RETRY_SECONDS, synchronize
 
         async def refresh_history(now):
             """Refresh learning independently from forecast and physical command exchanges."""
@@ -1466,8 +1467,6 @@ class PlanCoordinator:
             self.hass, refresh_history, timedelta(seconds=RETRY_SECONDS)
         )
         self.hass.async_create_background_task(synchronize(self), "OEP appliance history startup")
-        from .appliance_live import ApplianceLiveReports
-
         self.appliance_live = ApplianceLiveReports(self)
         self.appliance_live.start()
         self.plan_watch_task = self.hass.async_create_background_task(

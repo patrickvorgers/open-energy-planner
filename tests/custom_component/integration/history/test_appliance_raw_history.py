@@ -900,6 +900,8 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
                     reported.append(body)
                 if path == "/v1/appliances/learning_round":
                     summaries.append(body)
+                    if len(summaries) == 1:
+                        raise OSError("Synthetic lost learning receipt")
                 return {}
 
             native_capture = appliance_history.capture_range
@@ -978,9 +980,14 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
                 await reports.close()
             assert len(reads) == 6
             assert all(window.end - window.start < timedelta(days=3) for _, window in reads)
-            assert summaries == [
-                {pairs[0][0]: "completed", pairs[1][0]: "failed", pairs[2][0]: "completed"}
-            ]
+            assert summaries[0]["results"] == {
+                pairs[0][0]: "skipped",
+                pairs[1][0]: "failed",
+                pairs[2][0]: "skipped",
+            }
+            await appliance_history.process(coordinator)
+            assert summaries == [summaries[0], summaries[0]]
+            assert len(reads) == 6
 
     asyncio.run(scenario())
 
@@ -1001,3 +1008,51 @@ def test_failed_backfill_is_eligible_without_rereading_daily_windows():
     assert list(
         appliance_history._due_sources(coordinator, consumers, {"devices": [device]}, now)
     ) == [((ENTITY, POWER), device)]
+
+
+def test_daily_fine_scan_advances_older_cursor_after_forward_catchup(monkeypatch):
+    """Run one round through the native adapter and the app's two real scan cursors."""
+    from tests.custom_component.integration.history import recorder_appliance_evidence as fixtures
+
+    async def scenario():
+        async with running_chain(live=True, recorder=True, fixture_devices=False) as (
+            hass,
+            entry,
+            _url,
+            _root,
+        ):
+            entity, power = "sensor.backfill_energy", "sensor.backfill_power"
+            pair = (entity, power)
+            coordinator = entry.runtime_data
+            await fixtures.configure_hourly_washer(hass, entry, entity, power)
+            await fixtures.select_hourly_washer(hass, coordinator, entity, power)
+            now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+            previous_end = now - timedelta(days=1, hours=1)
+            start = previous_end - timedelta(days=14)
+            for resolution in ("hour", "5minute"):
+                await appliance_history._report_history_scan(
+                    coordinator.client,
+                    pair,
+                    "processing",
+                    start=start.isoformat(),
+                    end=previous_end.isoformat(),
+                    resolution=resolution,
+                )
+            reads = []
+
+            async def read(_hass, _pair, window):
+                reads.append(window.period)
+                return []
+
+            monkeypatch.setattr(appliance_history, "capture_range", read)
+            [device] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
+            await appliance_history.historical(
+                coordinator, device, appliance_history.HistorySource(pair, False, now), daily=True
+            )
+            [updated] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
+            fine = updated["fine_import"]
+            assert reads == ["hour", "5minute", "5minute"]
+            assert instant(fine["forward_cursor"]) == now - timedelta(hours=1)
+            assert instant(fine["cursor"]) == previous_end - timedelta(days=7)
+
+    asyncio.run(scenario())
