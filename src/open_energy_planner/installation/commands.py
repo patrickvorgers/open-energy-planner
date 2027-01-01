@@ -229,10 +229,9 @@ def _same_controls(previous, step, require_adjacency):
     return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
-def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
+def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
-    grid_connected = grid_connected and not problem.islanded
     units = {unit.device_id: unit for unit in problem.batteries}
     groups = _battery_groups(
         problem,
@@ -244,7 +243,8 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
     ):
-        group = groups[interval.control_group or interval_index]
+        group_key = interval.control_group or interval_index
+        group = groups[group_key]
         commands = _battery_commands(
             units,
             flow.batteries,
@@ -261,11 +261,11 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
             "grid_control_mode": "zero_grid" if group.followers else "inactive",
             "devices": commands,
         }
-        if interval.control_group is not None and interval.control_group == previous_group:
+        if group_key == previous_group:
             _append_step(steps, step, require_adjacency=True)
         else:
             steps.append(step)
-        previous_group = interval.control_group
+        previous_group = group_key
     if problem.ev_work:
         compact = []
         for step in steps:
@@ -486,7 +486,7 @@ def plan_document(snapshot, result, costs, now):
         plan.flows,
         hold_ends,
         routes or [{}] * len(expected_flows),
-        grid_connected=not snapshot.island_mode,
+        grid_connected=not snapshot.island_mode and not problem.islanded,
     )
     calibration = _calibration_forecast(problem, hold_ends)
     calibration_cutoff = _calibration_command_cutoff(steps, calibration)
@@ -549,7 +549,13 @@ def simulation_document(original, problem, plan, costs, *, status):
     expected_flows = [asdict(flow) for flow in plan.flows]
     routes = battery_flow_attribution(asdict(problem), expected_flows)
     hold_ends = calibration_hold_ends(problem, plan)
-    steps = _plan_steps(problem, plan.flows, hold_ends, routes or [{}] * len(expected_flows))
+    steps = _plan_steps(
+        problem,
+        plan.flows,
+        hold_ends,
+        routes or [{}] * len(expected_flows),
+        grid_connected=not problem.islanded,
+    )
     for step in steps:
         for device in step["devices"].values():
             device.pop("dispatch", None)

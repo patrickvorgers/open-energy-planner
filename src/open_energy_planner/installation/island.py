@@ -35,16 +35,20 @@ def _prefix(problem, count):
     )
 
 
-async def shorter_island_plan(snapshot, budget, attempt):
-    """Keep the longest validated prefix found within a fresh calculation budget."""
-    deadline = monotonic() + budget
-    intervals = snapshot.problem.intervals
-    ends = [
+def _control_prefix_ends(intervals):
+    """Keep billing subdivisions of the same control interval together."""
+    return [
         index
         for index in range(1, len(intervals))
         if not intervals[index].control_group
         or intervals[index].control_group != intervals[index - 1].control_group
     ]
+
+
+async def shorter_island_plan(snapshot, budget, attempt):
+    """Keep the longest validated prefix found within a fresh calculation budget."""
+    deadline = monotonic() + budget
+    ends = _control_prefix_ends(snapshot.problem.intervals)
     low, high, best = 0, len(ends) - 1, None
     while low <= high and (remaining := deadline - monotonic()) > 0:
         probe = 0 if best is None else (low + high) // 2

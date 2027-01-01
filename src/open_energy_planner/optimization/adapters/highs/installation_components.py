@@ -506,16 +506,22 @@ class BusBattery:
         else:
             add_constraint(power == average)
         if command.prior_group is not None:
-            first, first_power = command.prior_group
-            if self.unit.calibration_charge:
-                add_constraint(power == first_power)
-            else:
-                for name in ("charge", "discharge"):
-                    add_constraint(
-                        variables[name][interval_index] * context.intervals[first].duration_h
-                        == variables[name][first] * duration_hours
-                    )
+            self._bind_group_power(command, power, duration_hours)
         return power
+
+    def _bind_group_power(self, command, power, duration_hours):
+        """Keep calibration requests or terminal energy rates constant across billing splits."""
+        first, first_power = command.prior_group
+        context = command.context
+        if self.unit.calibration_charge:
+            context.native.addConstr(power == first_power)
+        else:
+            for name in ("charge", "discharge"):
+                energy = command.variables[name]
+                context.native.addConstr(
+                    energy[command.interval_index] * context.intervals[first].duration_h
+                    == energy[first] * duration_hours
+                )
 
 
 def _nonredundant_conversion_points(points):

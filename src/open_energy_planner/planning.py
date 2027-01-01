@@ -549,8 +549,9 @@ class PlanningService:
         result = None
         fallback = attempt = None
         try:
-            result, fallback, attempt, checked = await self._solve(snapshot, now)
-            return await self._admit_result(snapshot, result, fallback, attempt, checked)
+            solved = await self._solve(snapshot, now)
+            result, fallback, attempt, _ = solved
+            return await self._admit_result(snapshot, solved)
         except ValueError as error:
             _LOGGER.warning(
                 "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
@@ -573,8 +574,9 @@ class PlanningService:
             ev_fallback_attempt=attempt,
         )
 
-    async def _admit_result(self, snapshot, result, fallback, attempt, checked):
+    async def _admit_result(self, snapshot, solved):
         """Start a fresh bounded prefix search only after proved full-horizon infeasibility."""
+        result, fallback, attempt, checked = solved
         if snapshot.island_mode and result.status == Status.INFEASIBLE:
             budget = snapshot.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
             short = await shorter_island_plan(snapshot, budget, self._try_island_prefix)

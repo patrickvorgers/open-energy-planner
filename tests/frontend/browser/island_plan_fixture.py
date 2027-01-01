@@ -24,8 +24,8 @@ class _FixtureSolver:
         )
 
 
-def seed(directory):
-    """Populate the production plan repository using the same abbreviated-plan admission."""
+def _overnight_problem():
+    """Size the reserve and usable charge to stop before the next forecast quarter."""
     intervals = tuple(
         Interval(
             START + timedelta(minutes=15 * index),
@@ -50,7 +50,7 @@ def seed(directory):
         battery_efficiency,
         battery_efficiency,
     )
-    inputs = island_problem(
+    return island_problem(
         InstallationProblem(
             intervals,
             (SolarInverter("hybrid", 4500, converter_efficiency, True),),
@@ -71,6 +71,10 @@ def seed(directory):
             ),
         )
     )
+
+
+def seed(directory):
+    """Populate the production plan repository using the same abbreviated-plan admission."""
     snapshot = InputSnapshot(
         "island-teaching-example",
         "island-installation",
@@ -78,7 +82,7 @@ def seed(directory):
         "island-measurements",
         "island-forecasts",
         "island-prices",
-        inputs,
+        _overnight_problem(),
         island_mode=True,
         grid_mode_boundary=START.isoformat(),
     )
