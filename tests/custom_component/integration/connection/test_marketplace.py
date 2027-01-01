@@ -671,13 +671,15 @@ def test_app_first_keeps_manual_recovery_without_an_exact_official_upgrade(
                 for check in flow.checks:
                     await check()
                 assert not requests
+                notices = _async_get_or_create_notifications(flow.hass)
+                notice_id = f"open_energy_planner.{flow.entry.entry_id}"
                 if app_version == "0.3.0" and source == APP_STORE and not local:
                     assert refreshes == [(True, True)]
+                    assert f"{notice_id}.marketplace" in notices
+                    assert notice_id not in notices
                 else:
                     assert not refreshes
-                assert f"open_energy_planner.{flow.entry.entry_id}" in (
-                    _async_get_or_create_notifications(flow.hass)
-                )
+                    assert notice_id in notices
 
     asyncio.run(scenario())
 
@@ -718,7 +720,7 @@ def test_app_first_refreshes_marketplace_only_once_and_rechecks_the_offer(
     async def scenario():
         """Read the real entity's changed state and keep the refresh record across reload."""
         async with running_marketplace(installed="0.3.0") as flow:
-            requests, refreshes, _ = await marketplace_install_fixture(
+            requests, refreshes, update = await marketplace_install_fixture(
                 flow, monkeypatch, offered="v0.2.0", refreshed=refreshed
             )
             async with app_first_probe(flow, "0.3.0"):
@@ -730,6 +732,17 @@ def test_app_first_refreshes_marketplace_only_once_and_rechecks_the_offer(
                 await flow.checks[-1]()
                 assert refreshes == [(True, True)]
                 assert requests == expected
+                if not expected:
+                    notification = _async_get_or_create_notifications(flow.hass)[
+                        f"open_energy_planner.{flow.entry.entry_id}.marketplace"
+                    ]
+                    assert "does not yet offer integration 0.3.0" in notification["message"]
+                    assert "after the automatic refresh attempt" in notification["message"]
+                    update.repository.display_available_version = "v0.3.0"
+                    update.async_write_ha_state()
+                    await flow.settle()
+                    assert requests == ["v0.3.0"]
+                    assert refreshes == [(True, True)]
                 assert not any(
                     path in flow.requests for path in ("/store/reload", flow.update_path)
                 )

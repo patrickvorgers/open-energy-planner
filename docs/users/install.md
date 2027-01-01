@@ -331,7 +331,7 @@ separately.
 | What you update first | What happens next |
 | --- | --- |
 | **Open Energy Planner Integration** in Marketplace | After Marketplace installs the integration files, OEP looks for the same app version in Supervisor and requests it when offered. If the app store is behind or offers a different version, OEP refreshes it once for this release. Supervisor can only install its current offer. |
-| **Open Energy Planner App** in Settings > Apps | The integration waits for the updated app to respond after startup. If the official Marketplace entry offers the exact newer release, OEP requests that version of the integration. If the offer is absent or different, OEP refreshes its Marketplace information once for this release. If the exact release is still missing, the repair notice explains how to check for it manually. |
+| **Open Energy Planner App** in Settings > Apps | The integration waits for the updated app to respond after startup. If the official Marketplace entry offers the exact newer release, OEP requests that version of the integration. If the offer is absent or different, OEP refreshes its Marketplace information once for this release. If the exact release is still missing, the update notification names it and OEP continues checking for it. |
 | An older integration without coordinated updates, a standalone Docker app or an administrator-managed installation | Update both components to the same release and build through their original channels. No automatic follow-up is started. |
 
 Watch the Home Assistant notification for installation status. After the new

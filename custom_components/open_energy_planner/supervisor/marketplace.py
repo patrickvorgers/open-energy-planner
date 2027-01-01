@@ -379,8 +379,17 @@ def start(hass, entry):
         if not offer:
             progress = await refresh_integration_offer(version, progress, current)
             offer = integration_offer(version)
-        if offer and current():
+        if not current():
+            return
+        if offer:
             await install_integration(version, offer, progress, current)
+        else:
+            notice(
+                f"Marketplace does not yet offer integration {version} after the automatic refresh attempt. "
+                "Open Open Energy Planner in Settings > Marketplace to check the release. "
+                "OEP will check again for the matching version.",
+                app_version=version,
+            )
 
     async def follow_app_first(client, progress, current):
         """Stage a newer integration only after its official app is ready."""
