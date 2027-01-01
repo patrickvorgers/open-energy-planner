@@ -226,26 +226,13 @@ def test_battery_power_limits_follow_the_schedule_and_use_the_soc_color(
     page.locator("#battery-plan-panel > summary").click()
     page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
     series = open_chart_series(page, "battery-plan-chart")
-    batteries = ("Example home battery", "Example garage battery")
-    for name in batteries:
+    for name in ("Example home battery", "Example garage battery"):
         checkbox = series.get_by_role("checkbox", name=f"{name}: Power limits", exact=True)
         if default_visible:
             expect(checkbox).to_be_checked()
         else:
             expect(checkbox).not_to_be_checked()
             checkbox.check()
-    if not default_visible:
-        for name in batteries:
-            series.get_by_role("checkbox", name=name, exact=True).uncheck()
-        bounds = page.evaluate("""() => {
-            const {min, max} = Chart.getChart('battery-plan-chart').scales.y;
-            return [min, max];
-        }""")
-        # Each 1.5 kW rating has two points at each shared quarter boundary.
-        # The axis leaves 10% of its height at either end of the actual range.
-        assert bounds == pytest.approx([-1.875, 1.875])
-        for name in batteries:
-            series.get_by_role("checkbox", name=name, exact=True).check()
     series.get_by_text("Chart series", exact=True).press("Escape")
     lines = page.evaluate("""() => {
         const chart = Chart.getChart('battery-plan-chart');
@@ -276,6 +263,26 @@ def test_battery_power_limits_follow_the_schedule_and_use_the_soc_color(
         panel = page.locator("#battery-plan-panel")
         panel.evaluate("(node) => node.scrollIntoView({block: 'center', behavior: 'instant'})")
         panel.screenshot(path=str(images / f"planning-{viewport['width']}.png"))
+
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_battery_power_limit_scale_uses_each_rating_once(app_page):
+    """The two sides of a quarter boundary represent one limit each."""
+    page, url = app_page
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    series = open_chart_series(page, "battery-plan-chart")
+    for name in ("Example home battery", "Example garage battery"):
+        series.get_by_role("checkbox", name=f"{name}: Power limits", exact=True).check()
+        series.get_by_role("checkbox", name=name, exact=True).uncheck()
+
+    bounds = page.evaluate("""() => {
+        const {min, max} = Chart.getChart('battery-plan-chart').scales.y;
+        return [min, max];
+    }""")
+    # Ratings are 1.5 kW; the left axis reserves 10% at each end.
+    assert bounds == pytest.approx([-1.875, 1.875])
 
 
 def _open_battery_plan(page, images):
