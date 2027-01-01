@@ -406,6 +406,10 @@ plan and reference indexes. The first open of an empty database builds the
 current schema directly. Startup checks the version before creating tables
 or reading active state. A populated archive with missing metadata, an
 unregistered older version or a newer version is rejected with its data intact.
+An unsupported version logs one error that names the found version, the app
+version and build, the supported schema version and the recovery step. This is
+expected configuration evidence, so the log has no exception traceback and the
+maintenance status reports the failed startup.
 
 For a new supported version, increment `SCHEMA_VERSION` and register its
 named `SchemaConversion` keyed by the immediately preceding version. The function

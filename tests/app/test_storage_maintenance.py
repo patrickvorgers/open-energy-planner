@@ -1587,3 +1587,42 @@ def test_retry_of_compatible_archive_upgrades_the_verified_copy(tmp_path, monkey
             assert read_schema_version(reader) == 2
     finally:
         source.dispose()
+
+
+def test_unsupported_schema_version_logs_owned_message_without_traceback(
+    tmp_path, monkeypatch, caplog
+):
+    """A newer or older database fails startup with one clear message and no exception trace."""
+    from open_energy_planner.runtime import maintenance
+    from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+        SCHEMA_VERSION,
+        UnsupportedSchemaVersion,
+    )
+
+    def fail_open(*_args, **_kwargs):
+        """Represent a database whose schema version this build cannot read."""
+        raise UnsupportedSchemaVersion(999)
+
+    monkeypatch.setattr(maintenance, "open_runtime_engine", fail_open)
+
+    async def scenario():
+        """Exercise real managed startup and inspect the public maintenance status."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            host = app[MAINTENANCE]
+            status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+            assert status["phase"] == "failed" and not status["running"]
+            assert "Database schema version 999 is not supported." in status["error"]
+            assert f"supports schema version {SCHEMA_VERSION}" in status["error"]
+            assert host.runner is None and host.engine is None
+
+    with caplog.at_level(logging.ERROR, logger=maintenance.__name__):
+        asyncio.run(scenario())
+    records = [record for record in caplog.records if record.name == maintenance.__name__]
+    assert any(
+        "Database schema version 999 is not supported." in record.message
+        and f"supports schema version {SCHEMA_VERSION}" in record.message
+        for record in records
+    )
+    assert all(record.exc_info is None for record in records)
+    assert "Traceback" not in caplog.text

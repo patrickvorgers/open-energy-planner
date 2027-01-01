@@ -209,12 +209,12 @@ def register_lifecycle(app, release, source):
         logger.info("Open Energy Planner starting (release=%s, source=%s)", release, source)
         from open_energy_planner.build_info import BUILD_INFO
 
-        if BUILD_INFO.get("build"):
-            logger.info(
-                "Application build: %s. Source revision: %s.",
-                BUILD_INFO["build"],
-                BUILD_INFO.get("revision") or "unversioned",
-            )
+        logger.info(
+            "Application version: %s. Build number: %s. Source revision: %s.",
+            release,
+            BUILD_INFO.get("build") or "unversioned",
+            BUILD_INFO.get("revision") or "unversioned",
+        )
         try:
             yield
         finally:

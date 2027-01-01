@@ -13,7 +13,7 @@ defaults to INFO. Routine HTTP access logs remain disabled.
 | DEBUG | Routine polls/refreshes, technical identifiers and unchanged repeated failures. |
 | INFO | Startup/shutdown, first usable results, meaningful state changes, planning requests, acknowledged publication and recovery. Expected waiting for unpublished future prices also belongs here. |
 | WARNING | Recoverable degradation that affects available data or an operation, such as an unavailable weather provider. |
-| ERROR | Unexpected defects or a failed critical operation. Preserve the traceback for diagnosis. |
+| ERROR | Unexpected defects or a failed critical operation. Preserve the traceback for diagnosis, except for an expected configuration refusal such as an unsupported database schema version. Such a refusal is logged once as an owned message without a traceback. |
 
 Report a background failure once at its appropriate level. Repeats of the same
 failure move to DEBUG until the cause changes or the operation recovers. Use one
@@ -59,7 +59,9 @@ precise coordinates. Known provider error codes map to owned descriptions.
 Unknown codes remain generic. Unexpected defects retain their traceback, so
 errors raised by owned code must also avoid embedding secrets or raw payloads.
 Numbered startup identity comes from the packaged build metadata. Do not invent
-a build number for a source checkout.
+a build number for a source checkout. Every startup logs the application
+version, build number and source revision at INFO, using `unversioned` when a
+value is absent.
 
 At HTTP error boundaries, return only explicitly admitted fixed domain-validation
 messages or the route's own recovery explanation. Broad catches may include

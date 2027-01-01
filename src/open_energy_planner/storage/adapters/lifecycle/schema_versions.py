@@ -28,6 +28,20 @@ SCHEMA_VERSION = 6
 SCHEMA_META_ID = 1
 
 
+class UnsupportedSchemaVersion(ValueError):
+    """The archive uses a schema version that this build cannot convert."""
+
+    def __init__(self, version, supported=None):
+        """Retain the found version and the schema version this build supports."""
+        self.version = version
+        self.supported = SCHEMA_VERSION if supported is None else supported
+        super().__init__(
+            f"Unsupported archive schema version {version}. "
+            f"This build supports schema version {self.supported}. "
+            "Prepare the archive before starting this build"
+        )
+
+
 def _retain_phase_compatible_archive(connection):
     """Keep immutable settings bytes. Missing wiring is interpreted by the installation reader."""
     validate_archive_columns(connection, set(inspect(connection).get_table_names()))
@@ -88,9 +102,7 @@ def _conversion_path(version):
         or not 0 < version < SCHEMA_VERSION
         or any(source not in SCHEMA_CONVERSIONS for source in range(version, SCHEMA_VERSION))
     ):
-        raise ValueError(
-            "Unsupported archive schema version. Prepare the archive before starting this build"
-        )
+        raise UnsupportedSchemaVersion(version)
     return range(version, SCHEMA_VERSION)
 
 

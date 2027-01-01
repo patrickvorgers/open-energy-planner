@@ -12,6 +12,7 @@ from uuid import uuid4
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from open_energy_planner.app import DEFAULT_REQUEST_LIMIT_KIB, MIN_API_TOKEN_LENGTH
+from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
@@ -56,6 +57,9 @@ from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
     SCHEMA_PROGRESS,
     SchemaPhase,
 )
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+    UnsupportedSchemaVersion,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
 from open_energy_planner.storage.writes import complete_write
 
@@ -84,6 +88,17 @@ ACTIVE_PHASES = frozenset(
         MigrationPhase.RESTARTING,
     }
 )
+
+
+def _unsupported_schema_message(error):
+    """Explain an unsupported database schema version without exception detail."""
+    build = BUILD_INFO.get("build") or "unversioned"
+    return (
+        f"Database schema version {error.version} is not supported. "
+        f"Open Energy Planner {BUILD_INFO['version']} (build {build}) "
+        f"supports schema version {error.supported}. "
+        "Restore a matching backup or install the matching app version."
+    )
 
 
 def _load_session_revocations(root):
@@ -142,6 +157,7 @@ class MaintenanceHost:
         self.configured_url = os.environ.get("OEP_DATABASE_URL")
         self.bootstrap_error = False
         self.durability_error = False
+        self.startup_error = None
         try:
             self.journal = read_private(root, JOURNAL_FILE)
             self.active_url = selected_url(root, self.configured_url)
@@ -346,10 +362,10 @@ class MaintenanceHost:
         journal = self.journal or {}
         return {
             "phase": MigrationPhase.FAILED
-            if self.bootstrap_error
+            if self.bootstrap_error or self.startup_error
             else journal.get("phase", "idle"),
             "released": journal.get("released", False),
-            "error": self._status_error(journal),
+            "error": self.startup_error or self._status_error(journal),
             "running": self.accepting,
             **self._connection_status(journal),
             **({"schema_update": self.schema_progress["state"]} if self.schema_progress else {}),
@@ -524,11 +540,21 @@ class MaintenanceHost:
     def _admit_runtime(self):
         """Reopen admission and complete any upgrade page following the runtime."""
         self.accepting = True
+        self.startup_error = None
         if self.schema_progress is not None:
             self.schema_progress = {"state": "ready"}
 
     async def _record_boot_failure(self, error):
         """Keep failed schema updates on their recovery page and other failures on their existing route."""
+        if isinstance(error, UnsupportedSchemaVersion):
+            message = _unsupported_schema_message(error)
+            logging.getLogger(__name__).error("%s", message)
+            self.startup_error = message
+            if self.schema_progress is not None:
+                self.schema_progress = {"state": "failed"}
+            if self.journal is not None:
+                await self._record_migration_failure(message)
+            return True
         if self.schema_progress is not None:
             phase = self.schema_progress.get("phase")
             self.schema_progress = {"state": "failed"}
@@ -615,6 +641,13 @@ class MaintenanceHost:
                 "Restore the previous database so OEP can upgrade it, then start a new migration.",
                 source_upgrade_required=True,
             )
+        except UnsupportedSchemaVersion as error:
+            await self.stop_runtime()
+            self.progress = None
+            message = _unsupported_schema_message(error)
+            logging.getLogger(__name__).error("%s", message)
+            self.startup_error = message
+            await self._record_migration_failure(message)
         except Exception as error:
             failed_phase = self.journal["phase"]
             await self.stop_runtime()
@@ -672,6 +705,14 @@ class MaintenanceHost:
             self._admit_runtime()
             if cancellation:
                 raise cancellation
+        except UnsupportedSchemaVersion as error:
+            await self.stop_runtime()
+            if self.schema_progress is not None:
+                self.schema_progress = {"state": "failed"}
+            message = _unsupported_schema_message(error)
+            logging.getLogger(__name__).error("%s", message)
+            self.startup_error = message
+            await self._record_migration_failure(message)
         except Exception as error:
             await self.stop_runtime()
             if self.schema_progress is not None:
