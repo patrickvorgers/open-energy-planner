@@ -587,6 +587,7 @@ def test_managed_gateway_shutdown_releases_active_subscription(tmp_path, monkeyp
         record.message.split(" (release=", 1)[0]
         for record in caplog.records
         if record.name == "open_energy_planner.runtime.diagnostics.logging"
+        and not record.message.startswith("Application version:")
     ] == [
         "Open Energy Planner starting",
         "Open Energy Planner started",
