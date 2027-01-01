@@ -971,8 +971,9 @@ class EVService:
             "schedule": schedule,
         }
 
-    def _vehicle_documents(self, vehicle_names, readings, now, timezone, request_states):
+    def _vehicle_documents(self, vehicle_names, now, timezone, request_states):
         """Expose current requests and defaults alongside accepted vehicle measurements."""
+        readings = self.vehicle_readings(now)
         vehicles = []
         for car in self.state["vehicles"]:
             vehicle_id = car["id"]
@@ -997,7 +998,6 @@ class EVService:
         names = source_names(catalogue)
         vehicle_names = vehicle_source_names(catalogue)
         live = {row["id"]: row for row in self.live(now)}
-        readings = self.vehicle_readings(now)
         works = {work.point_id: work for work in self.work(now, timezone)}
         confirmed = self.confirmed_power_deviations(now)
         current_revision = self.hard_revision(now, timezone)
@@ -1025,8 +1025,6 @@ class EVService:
                 for phases, stages in AC_EFFICIENCY_DEFAULTS.items()
             },
             "max_efficiency_stages": MAX_EFFICIENCY_STAGES,
-            "vehicles": self._vehicle_documents(
-                vehicle_names, readings, now, timezone, request_states
-            ),
+            "vehicles": self._vehicle_documents(vehicle_names, now, timezone, request_states),
             "points": points,
         }
