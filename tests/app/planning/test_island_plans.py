@@ -145,12 +145,12 @@ def test_prefix_starts_a_fresh_budget_and_preserves_a_split_control_boundary(mon
             if len(self.lengths) == 1:
                 clock[0] += 120
             else:
-                assert 0 < options["worker_budget_s"] <= 120
+                assert 0 < options["worker_budget_s"] <= 14.5
             return result
 
     clock = [0]
     monkeypatch.setattr(island, "monotonic", lambda: clock[0])
-    snapshot = _snapshot((0.08, 0.08, 0.15, 0.15))
+    snapshot = replace(_snapshot((0.08, 0.08, 0.15, 0.15)), maximum_input_age_s=30)
     intervals = tuple(
         replace(step, control_group="split-command") if index in (2, 3) else step
         for index, step in enumerate(snapshot.problem.intervals)
@@ -183,3 +183,12 @@ def test_heating_priority_proves_island_shortage_and_keeps_a_feasible_prefix():
     assert len(outcome.document["expected_flows"]) == 3
     assert outcome.fallback_snapshot.problem.thermal_work == (replace(heater, demand_kwh=(0,) * 3),)
     assert all("boiler" in step["devices"] for step in outcome.document["steps"])
+
+
+def test_prefix_search_keeps_a_longer_candidate_after_an_unresolved_probe():
+    """A two-quarter timeout cannot exclude independently validated three-quarter coverage."""
+    solver = _Solver(timeout_at=2)
+    snapshot = _snapshot((0.15, 0.15, 0.14, 0.15))
+    outcome = asyncio.run(PlanningService(solver, clock=lambda: START).calculate(snapshot))
+    assert solver.lengths[:2] == [4, 2]
+    assert len(outcome.document["expected_flows"]) == 3

@@ -16,8 +16,8 @@ def test_island_plan_marks_end_and_unplanned_period(app_page):
     expect(page.locator("#overview-status")).to_contain_text("Connected")
     page.get_by_role("button", name="Next 24 hours").click()
     notice = page.locator("#island-plan-window")
-    expect(notice).to_contain_text("Island plan until tomorrow at 8:15 AM")
-    expect(notice).to_contain_text("No plan after tomorrow at 8:15 AM")
+    expect(notice).to_contain_text("Island plan until 11/5/2026, 8:15 AM")
+    expect(notice).to_contain_text("No plan after 11/5/2026, 8:15 AM")
     expected = int(CUTOFF.timestamp() * 1000)
     assert page.locator("#plan-chart").evaluate(
         """(canvas, end) => {
@@ -30,3 +30,5 @@ def test_island_plan_marks_end_and_unplanned_period(app_page):
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, "island-plan", ".optimizer-scenario")
+    page.clock.set_fixed_time(CUTOFF.replace(hour=0, minute=0))
+    expect(notice).to_contain_text("Island plan until 11/5/2026, 8:15 AM")

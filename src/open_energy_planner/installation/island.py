@@ -50,17 +50,20 @@ async def shorter_island_plan(snapshot, budget, attempt):
     """Keep the longest validated prefix found within a fresh calculation budget."""
     deadline = monotonic() + budget
     ends = _control_prefix_ends(snapshot.problem.intervals)
-    low, high, best = 0, len(ends) - 1, None
-    while low <= high and (remaining := deadline - monotonic()) > 0:
-        probe = 0 if best is None else (low + high) // 2
+    ranges = [(0, len(ends) - 1)]
+    best_index, best = -1, None
+    while ranges and (remaining := deadline - monotonic()) > 0:
+        low, high = ranges.pop()
+        low = max(low, best_index + 1)
+        if low > high:
+            continue
+        probe = (low + high) // 2
         candidate = replace(snapshot, problem=_prefix(snapshot.problem, ends[probe]))
-        checked = await attempt(candidate, remaining / 2 if low < high else remaining)
+        checked = await attempt(candidate, remaining / 2)
         if monotonic() >= deadline:
             break
-        if checked is None:
-            # shortcut: unresolved probes narrow the search, report only the checked horizon.
-            high = probe - 1
-        else:
-            best = checked
-            low = probe + 1
+        if checked is not None:
+            best_index, best = probe, checked
+        # A rejected horizon cannot rule out a longer one with different device options.
+        ranges.extend(((probe + 1, high), (low, probe - 1)))
     return best

@@ -1,17 +1,9 @@
 import {message} from "./app-language.js";
-import {localDate, nextDate, when} from "./display.js";
+import {when} from "./display.js";
 
 /** Read the planned end from the admitted commands independently of their expiry. */
 export function islandPlanEnd(plan) {
     return plan?.island_mode ? Date.parse(plan.steps?.at(-1)?.end) : null;
-}
-
-function localEnd(end) {
-    const day = localDate(end), today = localDate();
-    const clock = when(end, {hour: "numeric", minute: "2-digit"});
-    if (day === today) return message("today at {0}", clock);
-    if (day === nextDate(today)) return message("tomorrow at {0}", clock);
-    return when(end);
 }
 
 /** Explain the planned horizon in the Optimizer caption. */
@@ -20,7 +12,7 @@ export function renderIslandPlanWindow(node, plan) {
     node.hidden = !Number.isFinite(end);
     node.textContent = "";
     if (node.hidden) return;
-    const label = localEnd(end);
+    const label = when(end);
     const heading = document.createElement("strong");
     heading.textContent = message("Island plan until {0}", label);
     node.append(heading);

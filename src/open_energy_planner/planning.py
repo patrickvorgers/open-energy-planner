@@ -295,9 +295,15 @@ class InputSnapshot(_SnapshotRecordMixin):
         candidate that finishes after that interval, without shortening an already
         accepted plan's command validity to its first step.
         """
-        return 0 <= (now - self.measured_at).total_seconds() < self.maximum_input_age_s and (
-            self.source != "home_assistant" or now < self.first_interval_end
-        )
+        return self.measured_at <= now and self.admission_time_left_s(now) > 0
+
+    def admission_time_left_s(self, now):
+        """Return seconds until the measurements or live control interval expire."""
+        age = (now - self.measured_at).total_seconds()
+        remaining = self.maximum_input_age_s - age
+        if self.source == "home_assistant":
+            return min(remaining, (self.first_interval_end - now).total_seconds())
+        return remaining
 
 
 class Solver(Protocol):
@@ -579,6 +585,9 @@ class PlanningService:
         result, fallback, attempt, checked = solved
         if snapshot.island_mode and result.status == Status.INFEASIBLE:
             budget = snapshot.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+            fresh_seconds = snapshot.admission_time_left_s(self.clock())
+            # Leave time for the coordinator's publication checks on the latest inputs.
+            budget = min(budget, fresh_seconds - 1)
             short = await shorter_island_plan(snapshot, budget, self._try_island_prefix)
             if short is not None:
                 return short
