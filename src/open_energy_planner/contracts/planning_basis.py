@@ -120,10 +120,9 @@ class ContractBasisSource:
             problem = island_problem(problem)
         if contract.price_basis is PriceBasis.EFFECTIVE:
             prices = self._effective_forecast_prices(contract, now, problem.intervals)
-            price_cutoff = None
-        elif price_cutoff is None and self.price_publication_deadline:
-            price_cutoff = self.price_publication_deadline(now)
-        pricing = _PlanningPrices(prices, contract, now, price_cutoff)
+        pricing = _PlanningPrices(
+            prices, contract, now, self._market_cutoff(contract, now, price_cutoff)
+        )
         coverage = _command_tariffs(pricing, problem.intervals)
 
         include_bonus = not island_mode and contract.price_basis is PriceBasis.MARKET
@@ -154,6 +153,14 @@ class ContractBasisSource:
             avoided_expiring_prices=coverage.avoided_expiring_sources,
             price_cutoff=pricing.valid_through,
         )
+
+    def _market_cutoff(self, contract, now, frozen_cutoff):
+        """Reserve solver time for new market plans and preserve their cutoff at publication."""
+        if contract.price_basis is PriceBasis.EFFECTIVE:
+            return None
+        if frozen_cutoff is not None:
+            return frozen_cutoff
+        return self.price_publication_deadline(now) if self.price_publication_deadline else None
 
     def _effective_forecast_prices(self, contract, now, intervals):
         """Require complete source identity before pricing any command interval."""

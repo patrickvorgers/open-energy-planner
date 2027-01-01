@@ -43,9 +43,9 @@ and direct revocation rules.
 
 Log individual failures and their next attempts in Activity and technical logs.
 Planning excludes prices likely to expire before publication using a recent
-comparable calculation duration, with a 30-second startup minimum. It records
-alternative price use with the resulting plan activity. The final validation
-still checks the actual input deadline.
+comparable calculation duration, with a 30-second startup minimum. Activity
+records when the published plan left out near-expiry prices. Publication reuses
+the calculation's original price cutoff and still checks the actual input deadline.
 When a price or forecast deadline prevents publication and a previously accepted
 plan is still active, give recovery up to ten minutes before showing the planning
 notification. Show the real blocker immediately when no current plan is
