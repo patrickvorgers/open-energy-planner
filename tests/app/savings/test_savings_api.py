@@ -268,10 +268,10 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
                 assert repriced.is_set()
                 return save(rows)
 
-            async def observed_accept(candidate, day=None):
+            async def observed_accept(candidate, day=None, **options):
                 """Expose the acceptance attempt before it waits on the app's publication barrier."""
                 accepting.set()
-                await accept(candidate, day)
+                await accept(candidate, day, **options)
                 accepted.set()
 
             monkeypatch.setattr(service.store, "save", ordered_save)
