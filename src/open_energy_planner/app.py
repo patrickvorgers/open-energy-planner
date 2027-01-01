@@ -228,8 +228,8 @@ def _register_demand_worker(app, inputs, build):
         """Fit and archive in a background thread. Never block HTTP/HA on model work or provider fetching."""
         forecast_logger = BackgroundLog(_LOGGER, "Household demand forecast update")
         from .activities.events import Health, Outcome
-        from .demand.basis import forecast_refresh_due, forecast_usable
-        from .installation.forecast_policy import next_update
+        from .demand.basis import forecast_usable
+        from .installation.forecast_policy import forecast_refresh_due, next_update
 
         events.availability("demand", Health.UNKNOWN, "Waiting for a current consumption forecast.")
 

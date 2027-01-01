@@ -6,6 +6,14 @@ from ..planning_policy import FINE_INTERVAL_MINUTES
 
 FORECAST_MAX_AGE_MINUTES = 30
 HOUSEHOLD_DEMAND_EXPIRY_SOURCE = "Household demand forecast"
+DEMAND_REFRESH_MARGIN_MINUTES = 10
+
+
+def forecast_refresh_due(forecast, now):
+    """Give the local demand refresh time to finish before its own freshness expires."""
+    return forecast is not None and now >= forecast.freshness_at + timedelta(
+        minutes=FORECAST_MAX_AGE_MINUTES - DEMAND_REFRESH_MARGIN_MINUTES
+    )
 
 
 def next_update(now, retry_after=None):

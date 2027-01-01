@@ -5,15 +5,6 @@ from datetime import timedelta
 
 from open_energy_planner.installation.forecast_policy import FORECAST_MAX_AGE_MINUTES
 
-DEMAND_REFRESH_MARGIN_MINUTES = 10
-
-
-def forecast_refresh_due(forecast, now):
-    """Give the local demand refresh time to finish before its own freshness expires."""
-    return forecast is not None and now >= forecast.freshness_at + timedelta(
-        minutes=FORECAST_MAX_AGE_MINUTES - DEMAND_REFRESH_MARGIN_MINUTES
-    )
-
 
 def forecast_usable(configuration, forecast, now):
     """Share the exact configuration and freshness boundary used by planning admission."""

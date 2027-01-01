@@ -1209,6 +1209,7 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     """Drive both actual poll loops and keep only their forecast availability under test control."""
     from open_energy_planner import app
     from open_energy_planner.demand import basis as demand_basis
+    from open_energy_planner.installation import forecast_policy
     from open_energy_planner.solar import api as solar_api
 
     poll_checks = {"demand": 0, "solar": 0}
@@ -1249,7 +1250,7 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     monkeypatch.setattr(app, "FORECAST_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(demand_basis, "forecast_usable", demand_usable)
-    monkeypatch.setattr(demand_basis, "forecast_refresh_due", lambda _forecast, _now: demand_due)
+    monkeypatch.setattr(forecast_policy, "forecast_refresh_due", lambda _forecast, _now: demand_due)
     monkeypatch.setattr(solar_api, "_forecast_flags", solar_flags)
     monkeypatch.setattr(app.DemandRuntime, "job", demand_job)
     monkeypatch.setattr(app.SolarRuntime, "job", solar_job)
