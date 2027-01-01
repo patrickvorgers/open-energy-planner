@@ -1171,7 +1171,12 @@ def test_language_switch_waits_for_saved_ev_request_cancellation(app_page):
 
     pending[0].fulfill(status=503)
     expect(wait).to_be_hidden()
-    expect(card.get_by_role("status")).to_contain_text("outcome could not be confirmed")
+    expect(
+        card.get_by_role("status").filter(has_text="outcome could not be confirmed")
+    ).to_be_visible()
+    expect(
+        card.get_by_role("status").filter(has_text="Saved. Waiting for planning.")
+    ).to_be_visible()
     expect(card).to_contain_text("Planned charging request: Target: 65.0%")
     _apply_dutch(page)
     expect(content.get_by_role("heading", name="Auto laden", exact=True)).to_be_visible()
