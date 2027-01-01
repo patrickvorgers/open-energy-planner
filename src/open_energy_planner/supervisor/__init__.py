@@ -99,7 +99,7 @@ async def _supervisor_ui_url(session, access):
 
 async def mcp_host_port(container_port, *, access=None):
     """Read the chosen LAN port and leave it unknown when Supervisor cannot confirm it."""
-    access = access or supervisor_access()
+    access = access or await asyncio.to_thread(supervisor_access)
     if access is None:
         return None
     try:
@@ -113,7 +113,7 @@ async def mcp_host_port(container_port, *, access=None):
 
 async def primary_network_addresses(*, access=None):
     """Read the host's active primary interface addresses with their real prefixes."""
-    access = access or supervisor_access()
+    access = access or await asyncio.to_thread(supervisor_access)
     if access is None:
         return ()
     try:

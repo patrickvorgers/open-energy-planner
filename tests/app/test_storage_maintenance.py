@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from io import BytesIO
+from threading import get_ident
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -54,9 +55,9 @@ def test_maintenance_logs_only_durable_phase_changes(tmp_path, monkeypatch, capl
     journal(tmp_path)
     host = maintenance.MaintenanceHost(tmp_path, TOKEN, create_app, {})
     with caplog.at_level(logging.INFO, logger=maintenance.__name__):
-        host.record(phase="verifying")
-        host.record(phase="verifying")
-        host.record(phase="failed", error="owned failure")
+        asyncio.run(host.record(phase="verifying"))
+        asyncio.run(host.record(phase="verifying"))
+        asyncio.run(host.record(phase="failed", error="owned failure"))
         assert read_private(tmp_path, JOURNAL_FILE)["phase"] == "failed"
 
         def fail_write(*_args):
@@ -65,7 +66,7 @@ def test_maintenance_logs_only_durable_phase_changes(tmp_path, monkeypatch, capl
 
         monkeypatch.setattr(maintenance, "write_private", fail_write)
         with pytest.raises(OSError):
-            host.record(phase="completed")
+            asyncio.run(host.record(phase="completed"))
     assert [record.levelno for record in caplog.records] == [logging.INFO, logging.WARNING]
     assert "verifying" in caplog.messages[0] and "recovery options" in caplog.messages[1]
     assert "completed" not in caplog.text
@@ -273,6 +274,7 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
             session_id = session.browser_id if sign_out else session.credential_id
             origin = str(client.make_url("/")).rstrip("/")
             original_save = host.save_session_revocations
+            loop_thread = get_ident()
 
             async def remove_trust():
                 if sign_out:
@@ -281,8 +283,9 @@ def test_session_persistence_failure_keeps_revocation_and_allows_retry(
                     )
                 return await client.post("/setup/sign-in", headers={**HEADERS, "Origin": origin})
 
-            def fail_save():
-                """Simulate a full or read-only application data volume."""
+            def fail_save(_snapshot):
+                """Simulate a full data volume from outside the request loop."""
+                assert get_ident() != loop_thread
                 raise OSError("private persistence failure")
 
             monkeypatch.setattr(host, "save_session_revocations", fail_save)

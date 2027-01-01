@@ -384,6 +384,7 @@ def app_site(request, savings_now):
             "documentation_connected_vehicle",
             "battery_planning",
             "battery_calibration_planning",
+            "battery_reserve_recovery",
             "battery_time_limits",
             "battery_time_limits_override",
         ):
@@ -396,6 +397,7 @@ def app_site(request, savings_now):
                 in ("documentation_with_plan_history", "documentation_connected_vehicle"),
                 connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
+                reserve_recovery=request.param == "battery_reserve_recovery",
                 battery_power_windows=(False, request.param == "battery_time_limits_override")
                 if request.param.startswith("battery_time_limits")
                 else (),

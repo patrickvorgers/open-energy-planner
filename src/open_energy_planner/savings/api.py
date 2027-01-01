@@ -540,12 +540,9 @@ def register(
         site = location()
         if site:
             first = await asyncio.to_thread(runtime.store.first_activation)
-            yesterday = now.astimezone(ZoneInfo(site.timezone)).date() - timedelta(days=1)
-            first_day = (
-                datetime.fromisoformat(first).astimezone(ZoneInfo(site.timezone)).date()
-                if first
-                else None
-            )
+            zone = await asyncio.to_thread(ZoneInfo, site.timezone)
+            yesterday = now.astimezone(zone).date() - timedelta(days=1)
+            first_day = datetime.fromisoformat(first).astimezone(zone).date() if first else None
             completed = first_day is not None and first_day <= yesterday
             result["calendar"] = {
                 "has_completed_days": completed,

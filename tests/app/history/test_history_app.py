@@ -8,10 +8,12 @@ import pytest
 from aiohttp import ClientSession
 
 from open_energy_planner.build_info import BUILD_INFO
+from open_energy_planner.contracts.bonus_history import BonusHistory
+from open_energy_planner.contracts.wire import parse_contract
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.http import running
-from tests.app.contract.support.settings import settings
+from tests.app.history.support.http_bonus import annual_bonus_settings
 from tests.app.planning.test_live_app import wait_ready
 from tests.database.support.archive import (
     corrupt_document,
@@ -27,7 +29,7 @@ from tests.ha_contract.test_observation_inputs import (
 )
 
 
-async def prepare(session, url, *, draft=False, multiple=False, statistics=True, reset=(1, 1)):
+async def prepare(session, url, *, draft=False, multiple=False, statistics=True):
     """Configure export and a UTC bonus with the annual or settlement history transport."""
     now = datetime.now(UTC)
     body = configuration_document(configuration())
@@ -46,22 +48,11 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
         assert response.status == 200
         state = await response.json()
     config = parse_configuration(state["measurement_config"], revision=state["config_revision"])
-    body = settings()
-    body["bonuses"] = [
-        {
-            "rule_id": "solar",
-            "effective_from": body["periods"][0]["effective_from"],
-            "rate_formula": "0.04",
-            "cap_kwh": 100000,
-            "timezone": "UTC",
-            "reset_month": reset[0],
-            "reset_day": reset[1],
-        }
-    ]
+    contract = annual_bonus_settings(now)
     method, path = (
         (session.post, "/v1/contracts/preview") if draft else (session.put, "/v1/contracts")
     )
-    async with method(url + path, json=body) as response:
+    async with method(url + path, json=contract) as response:
         assert response.status == 200
     async with session.get(url + "/v1/snapshot") as response:
         state = await response.json()
@@ -72,7 +63,11 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
     report = history_observation(config, now, hours, multiple=multiple)
     async with session.post(url + "/v1/observations", json=report) as response:
         assert response.status == 200
-    return request, history_payload(request, hours, multiple=multiple, statistics=statistics)
+    return (
+        contract,
+        request,
+        history_payload(request, hours, multiple=multiple, statistics=statistics),
+    )
 
 
 def history_hours(start, count):
@@ -137,6 +132,24 @@ def history_payload(request, hours, *, multiple, statistics):
     }
 
 
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 31, 23, 55, tzinfo=UTC), datetime(2027, 1, 1, 0, 5, tzinfo=UTC)],
+)
+def test_annual_bonus_fixture_has_completed_history_across_new_year(now):
+    """Use the same May opening and a completed Recorder endpoint on either side of January 1."""
+    config_body = configuration_document(configuration())
+    config_body["bindings"].append(
+        {"key": "grid.export_energy", "quantity": "energy", "entity_id": "sensor.export"}
+    )
+    config = parse_configuration(config_body, revision="synthetic-bonus-sources")
+    contract = parse_contract(annual_bonus_settings(now), now)
+    request = BonusHistory().request(contract, config, None, now)
+    assert request is not None
+    assert request.periods == (("solar", datetime(2026, 5, 1, tzinfo=UTC)),)
+    assert request.end == now.replace(minute=0) - timedelta(hours=1)
+
+
 @pytest.mark.parametrize("commands_view", [False, True])
 def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budget(
     tmp_path, commands_view
@@ -146,9 +159,8 @@ def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budge
     async def scenario():
         """Exercise authentication, the dedicated body limit, native solving and retained immutable archive."""
         async with running(tmp_path, with_export=True) as (session, url):
-            request, body = await prepare(session, url)
-            if datetime.now(UTC).month >= 6:
-                assert len(json.dumps(body)) > 256 * 1024
+            _contract, request, body = await prepare(session, url)
+            assert len(json.dumps(body)) > 256 * 1024
             async with (
                 ClientSession() as anonymous,
                 anonymous.post(url + "/v1/history", json=body) as response,
@@ -226,7 +238,7 @@ def test_invalid_history_preserves_manual_fallback_and_old_requests_cannot_overw
     async def scenario():
         """Use real local endpoints and persist a manual seed after three explicit history failures."""
         async with running(tmp_path) as (session, url):
-            request, body = await prepare(session, url)
+            _contract, request, body = await prepare(session, url)
             for changed in (
                 {"unit": "W"},
                 {"hours": body["statistics"][0]["hours"][:-1]},
@@ -273,7 +285,7 @@ def test_unreadable_counter_pointer_requires_explicit_recovery_not_automatic_his
     async def scenario():
         """Restart with an unreadable pointer. Reject delayed history, then restore only through manual confirmation."""
         async with running(tmp_path) as (session, url):
-            request, body = await prepare(session, url)
+            _contract, request, body = await prepare(session, url)
             manual = {
                 "seeds": [
                     {
@@ -324,17 +336,7 @@ def test_draft_budget_reads_history_without_publishing_contract_or_counter(tmp_p
     async def scenario():
         """Use the real snapshot/history protocol, including multiple component meters and stable preview polling."""
         async with running(tmp_path, with_export=True) as (session, url):
-            request, history = await prepare(session, url, draft=True, multiple=multiple)
-            body = settings()
-            body["bonuses"] = [
-                {
-                    "rule_id": "solar",
-                    "effective_from": body["periods"][0]["effective_from"],
-                    "rate_formula": "0.04",
-                    "cap_kwh": 100000,
-                    "timezone": "UTC",
-                }
-            ]
+            body, request, history = await prepare(session, url, draft=True, multiple=multiple)
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 result = await response.json()
                 assert result["bonus_history_pending"]
@@ -371,20 +373,10 @@ def test_incomplete_draft_history_stays_unknown_and_cannot_replace_saved_evidenc
     async def scenario():
         """Remove the required latest endpoint from a genuine draft request."""
         async with running(tmp_path, with_export=True) as (session, url):
-            _request, history = await prepare(session, url, draft=True)
+            body, _request, history = await prepare(session, url, draft=True)
             del history["statistics"][0]["hours"][-1]
             async with session.post(url + "/v1/history", json=history) as response:
                 assert response.status == 400
-            body = settings()
-            body["bonuses"] = [
-                {
-                    "rule_id": "solar",
-                    "effective_from": body["periods"][0]["effective_from"],
-                    "rate_formula": "0.04",
-                    "cap_kwh": 100000,
-                    "timezone": "UTC",
-                }
-            ]
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 result = await response.json()
             assert result["bonus_budget_preview"][0]["used_kwh"] is None
@@ -401,17 +393,8 @@ def test_saved_history_has_priority_and_changed_draft_rejects_late_reply(tmp_pat
     async def scenario():
         """Exercise both destinations through the same existing authenticated history route."""
         async with running(tmp_path, with_export=True) as (session, url):
-            saved_request, saved_history = await prepare(session, url)
-            draft = settings()
-            draft["bonuses"] = [
-                {
-                    "rule_id": "draft-only",
-                    "effective_from": draft["periods"][0]["effective_from"],
-                    "rate_formula": "0.05",
-                    "cap_kwh": 100000,
-                    "timezone": "UTC",
-                }
-            ]
+            draft, saved_request, saved_history = await prepare(session, url)
+            draft["bonuses"][0].update(rule_id="draft-only", rate_formula="0.05")
             async with session.post(url + "/v1/contracts/preview", json=draft) as response:
                 assert response.status == 200
             async with session.get(url + "/v1/snapshot") as response:
@@ -422,7 +405,7 @@ def test_saved_history_has_priority_and_changed_draft_rejects_late_reply(tmp_pat
                 assert response.status == 200
                 pending = (await response.json())["bonus_history"]["request"]
             saved_book = read_current(tmp_path, CounterStore)
-            draft["bonuses"][0]["reset_month"] = 2
+            draft["bonuses"][0]["reset_day"] = 2
             async with session.post(url + "/v1/contracts/preview", json=draft) as response:
                 assert response.status == 200
             async with session.post(
@@ -444,7 +427,7 @@ def test_unchanged_saved_contract_preview_cannot_divert_confirmed_history(tmp_pa
     async def scenario():
         """Freeze parsing to the saved recorded instant to force the otherwise rare exact-version collision."""
         async with running(tmp_path, with_export=True) as (session, url):
-            request, history = await prepare(session, url)
+            body, request, history = await prepare(session, url)
             stored = read_current(tmp_path, ContractStore)
 
             class FixedDateTime(datetime):
@@ -457,16 +440,6 @@ def test_unchanged_saved_contract_preview_cannot_divert_confirmed_history(tmp_pa
 
             monkeypatch.setattr(app_module, "datetime", FixedDateTime)
             monkeypatch.setattr(contract_api_module, "datetime", FixedDateTime)
-            body = settings()
-            body["bonuses"] = [
-                {
-                    "rule_id": "solar",
-                    "effective_from": body["periods"][0]["effective_from"],
-                    "rate_formula": "0.04",
-                    "cap_kwh": 100000,
-                    "timezone": "UTC",
-                }
-            ]
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 assert (await response.json())["version"] == stored.version
             async with session.get(url + "/v1/snapshot") as response:
