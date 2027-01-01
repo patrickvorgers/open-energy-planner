@@ -1,9 +1,8 @@
 # deploy_on_ha.sh
 
 Deploy the Open Energy Planner app and integration to a personal Home Assistant host.
-This is an operator helper for a Synology/Docker app container. The app files are
-copied into the existing container, so Python dependencies still come from the
-container image. It is not part of the release workflow.
+This operator helper deploys a new image for running or stopped AMD64 and ARM64 apps managed
+by Supervisor, Docker Compose, or an explicit Docker launch recipe. It is not part of the release workflow.
 
 Run on the Home Assistant SSH terminal:
 
@@ -22,16 +21,33 @@ Run on the Home Assistant SSH terminal:
 The script keeps all temporary files in a private per-run directory, detects the
 OEP container by name, including Supervisor names such as
 `app_35c3ba25_open_energy_planner`. If multiple containers match, including
-stopped ones, set `CONTAINER` to the app paired with the integration. The
-selected container must be running. The script backs up the installed app and
-integration before replacing them, restarts the container, verifies that the installed package
-imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
-failed deployment the backups stay in the printed temp directory for manual
-restore. It also updates `/config/custom_components/open_energy_planner`.
+stopped ones, set `CONTAINER` to the app paired with the integration. Both download modes build and check a new image while the old app can keep running.
+The image is built for the existing app's architecture. The replacement requires a writable persistent `/data` bind mount or volume and
+a taggable image. The old image is retained under the printed recovery tag.
 
-The helper changes the running app container. If Supervisor recreates that
-container, it loads the original image again. Use the app store and Marketplace
-for permanent app and integration updates.
+- Supervisor apps use the Home Assistant CLI to stop the old app if needed and
+  start the replacement under the installed Supervisor image tag.
+- Compose uses the project's original files, environment and service. Run the
+  helper where those files and variables are available. It checks that Compose
+  resolves to the same configuration and exactly one target, then recreates only
+  that service with the local image.
+- For a container launched directly with Docker, set `OEP_RECREATE` to an
+  executable that accepts the existing container name and replacement image tag.
+  Use the original launch recipe to stop and recreate that named container with
+  the supplied local tag and its existing mounts, ports, network and options.
+  The recipe must support an already stopped container. The script checks the
+  resulting image, running state and original writable `/data` mount.
+
+The helper also installs the matching integration in
+`/config/custom_components/open_energy_planner`. It verifies the app's loaded
+build before printing `DEPLOY_DONE`. Restart Home Assistant Core to load the
+updated integration. Failed deployments retain the printed staging directory.
+
+The ordinary restart or recreation of the container can reuse the replacement
+image. A Supervisor rebuild, app-store update or Compose rebuild can replace
+the local tag again. The store and Marketplace remain the supported channels
+for permanent release updates. If switching fails, investigate before using
+the recovery image, since a newer build may have already migrated the data.
 
 In dev mode the script searches recent successful `checks.yaml` runs across branches
 in the Open Energy Planner repository. Automatic selection excludes fork runs.
