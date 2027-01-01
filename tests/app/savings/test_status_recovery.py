@@ -257,10 +257,11 @@ def test_settlement_balance_recovery_requires_the_same_interval(tmp_path, monkey
             if record.name == savings_api.__name__
             and ("Measured household balance" in record.message or "usable again" in record.message)
         ]
-        assert len(messages) == 2, messages
+        assert messages == [
+            f"Settlement waiting: {negative} for {start} to {end}. Planning continues independently.",
+            f"Settlement evidence is usable again for {start} to {end}.",
+        ]
         assert recovered_early is False
-        assert negative in messages[0] and start in messages[0] and end in messages[0]
-        assert "usable again" in messages[1] and start in messages[1] and end in messages[1]
 
     with closing(SqlPlanRepository(tmp_path)) as repository:
         asyncio.run(scenario(repository))

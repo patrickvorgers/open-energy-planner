@@ -381,16 +381,8 @@ def _cached_capture_current(cache, arguments):
     return monotonic() - completed < max_age
 
 
-def _report_balance_gaps(report, pending_by_day):
-    """Keep balance messages tied to the measured intervals in the published day."""
-    if report is None:
-        return
-    day = report["day"]
-    previous = pending_by_day.pop(day, set())
-    gaps = {
-        (datetime.fromisoformat(gap["start"]), datetime.fromisoformat(gap["end"])): gap["reason"]
-        for gap in report["scenarios"]["without_battery"]["missing"]
-    }
+def _report_recovered_balance_gaps(previous, gaps):
+    """Keep waiting if any current coverage gap overlaps the original interval."""
     unresolved = set()
     for start, end in sorted(previous):
         if any(start < gap_end and gap_start < end for gap_start, gap_end in gaps):
@@ -401,17 +393,30 @@ def _report_balance_gaps(report, pending_by_day):
                 start.isoformat(),
                 end.isoformat(),
             )
-    for (start, end), reason in sorted(gaps.items()):
-        if reason == TIMING_GAP and not any(
-            old_start <= start and end <= old_end for old_start, old_end in unresolved
-        ):
-            _LOGGER.info(
-                "Settlement waiting: %s for %s to %s. Planning continues independently.",
-                TIMING_ISSUE,
-                start.isoformat(),
-                end.isoformat(),
-            )
-            unresolved.add((start, end))
+    return unresolved
+
+
+def _report_balance_gaps(report, pending_by_day):
+    """Keep balance messages tied to the measured intervals in the published day."""
+    day = report["day"]
+    previous = pending_by_day.pop(day, set())
+    gaps = {
+        (datetime.fromisoformat(gap["start"]), datetime.fromisoformat(gap["end"])): gap["reason"]
+        for gap in report["scenarios"]["without_battery"]["missing"]
+    }
+    unresolved = _report_recovered_balance_gaps(previous, gaps)
+    for (start, end), reason in gaps.items():
+        if reason != TIMING_GAP:
+            continue
+        if any(old_start <= start and end <= old_end for old_start, old_end in unresolved):
+            continue
+        _LOGGER.info(
+            "Settlement waiting: %s for %s to %s. Planning continues independently.",
+            TIMING_ISSUE,
+            start.isoformat(),
+            end.isoformat(),
+        )
+        unresolved.add((start, end))
     if unresolved and not report["finalized_at"]:
         pending_by_day[day] = unresolved
 
@@ -799,8 +804,6 @@ def register(
 
     def report_settlement_state(last_state, settlement_logger):
         """Report actual changes in settlement state without repeating identical alerts."""
-        if runtime.issue == TIMING_ISSUE:
-            return last_state
         state = runtime.issue, runtime.attention
         if state != last_state:
             if runtime.issue:
@@ -836,8 +839,10 @@ def register(
         try:
             site, report = await financial_round()
             ready = True
-            _report_balance_gaps(report, pending_balance)
-            last_state = report_settlement_state(last_state, settlement_logger)
+            if report is not None:
+                _report_balance_gaps(report, pending_balance)
+            if runtime.issue != TIMING_ISSUE:
+                last_state = report_settlement_state(last_state, settlement_logger)
         except SavingsPrerequisiteMissing as error:
             last_state = report_financial_pause(last_state, error.issue, "needs attention")
         except SavingsTimezoneChanged:
