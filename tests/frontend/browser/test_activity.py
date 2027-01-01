@@ -1477,6 +1477,20 @@ def test_historical_bonus_wait_does_not_request_contract_reconfiguration(app_pag
     waiting.screenshot(path=str(directory / f"waiting-{page.viewport_size['width']}.png"))
 
 
+def _hold_activity_startup_session(page, url):
+    """Hold only the initial session request without touching the page from the route callback."""
+    pending = []
+
+    def hold(route):
+        """Record the route without awaiting or issuing a browser command."""
+        pending.append(route)
+
+    page.route("**/setup/session", hold, times=1)
+    with page.expect_request("**/setup/session"):
+        page.goto(url + "/activity", wait_until="domcontentloaded")
+    return pending
+
+
 @pytest.mark.parametrize("app_site", ["activity"], indirect=True)
 @pytest.mark.parametrize("late_status", [200, 401])
 def test_late_activity_session_preserves_the_connected_day(app_page, late_status):
@@ -1484,15 +1498,7 @@ def test_late_activity_session_preserves_the_connected_day(app_page, late_status
     page, url = app_page
     discover(page, url)
     session = page.request.get(url + "/setup/session").json()
-    pending = []
-
-    def hold(route):
-        pending.append(route)
-        page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
-
-    page.route("**/setup/session", hold)
-    page.goto(url + "/activity", wait_until="domcontentloaded")
-    expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
+    pending = _hold_activity_startup_session(page, url)
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator("#connect")).to_be_visible()
     page.get_by_label("Installation API token").fill(TOKEN)
@@ -1510,7 +1516,7 @@ def test_late_activity_session_preserves_the_connected_day(app_page, late_status
         "Earlier-day prices 31: Nord Pool"
     )
     [startup] = pending
-    with page.expect_response("**/setup/session"):
+    with page.expect_response(lambda response: response.request == startup.request):
         startup.fulfill(status=late_status, json=session if late_status == 200 else {})
     wait_for_product_reads(page)
 
@@ -1530,15 +1536,7 @@ def test_manual_activity_connection_starts_on_installation_day_without_session(a
     session = page.request.get(url + "/setup/session").json()
     assert session["timezone"] == "Europe/Amsterdam"
     page.clock.set_fixed_time(ACTIVITY_SCENARIO_TIME.replace(hour=0) - timedelta(minutes=30))
-    pending = []
-
-    def hold(route):
-        pending.append(route)
-        page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
-
-    page.route("**/setup/session", hold)
-    page.goto(url + "/activity", wait_until="domcontentloaded")
-    expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
+    pending = _hold_activity_startup_session(page, url)
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator("#connect")).to_be_visible()
     page.get_by_label("Installation API token").fill(TOKEN)
@@ -1547,7 +1545,7 @@ def test_manual_activity_connection_starts_on_installation_day_without_session(a
     expect(page.locator("#activity-list")).to_contain_text("Fetch published prices")
 
     [startup] = pending
-    with page.expect_response("**/setup/session"):
+    with page.expect_response(lambda response: response.request == startup.request):
         startup.fulfill(status=200, json=session)
     wait_for_product_reads(page)
     expect_day(page, "2026-11-06")
@@ -1579,9 +1577,6 @@ def test_activity_keeps_the_typed_day_while_first_history_completes(app_page):
     discover(page, url)
     held = []
 
-    def hold_startup(_route):
-        page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
-
     def hold_first_history(route):
         if held:
             route.fallback()
@@ -1589,9 +1584,7 @@ def test_activity_keeps_the_typed_day_while_first_history_completes(app_page):
             held.append(route)
             page.locator("body").evaluate("body => body.dataset.heldActivityHistory = 'true'")
 
-    page.route("**/setup/session", hold_startup)
-    page.goto(url + "/activity", wait_until="domcontentloaded")
-    expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
+    _hold_activity_startup_session(page, url)
     with page.expect_response("**/v1/activities?**") as unauthorized:
         page.get_by_role("button", name="Refresh", exact=True).click()
     assert unauthorized.value.status == 401

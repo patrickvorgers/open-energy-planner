@@ -328,8 +328,60 @@ request. The app rejects mismatches before executing the request. The integratio
 also rejects missing or different response identity. The pinned TLS peer gateway
 forwards these identity headers in both directions. A mismatch uses the existing
 action-required notification. It accepts no new commands from the mismatched app.
-Previously accepted commands retain only their existing validity, following the
-existing release-mismatch policy. This change adds no compatibility matrix.
+A confirmed release or build mismatch withdraws previously accepted commands.
+For an officially paired app, the integration follows a newly installed Marketplace
+release before Core restarts. It identifies the Marketplace entity by repository
+ID, takes the app slug from the authenticated pairing and verifies that the
+Supervisor repository points to the official app-store branch. It reads the
+current offer directly from Supervisor. It records a refresh
+and an update attempt before sending each request so an interrupted Core can
+verify the result without issuing the same request twice. Supervisor installs
+its current offer, so the integration checks both before and after the update.
+
+The reverse direction corroborates the newer runtime release with the installed
+app from the verified Supervisor repository. An authenticated planning status
+request must reach the running app and identify the target release. The storage
+gateway returns an unavailable response while conversion or startup is pending.
+The integration targets only its official Marketplace update entity and supplies
+the exact version reference currently offered to the standard HA update service.
+If the offer differs or is missing, OEP records one refresh per target release
+and refreshes only its repository, using the same operation as Marketplace's
+Refresh information command. It then reads the actual update entity again.
+The Marketplace warning must already have been accepted in HA. The integration
+records the request before dispatch. A previously requested installation is
+observed through Marketplace state and is never automatically repeated if the
+outcome is uncertain. Once Marketplace and Core agree that the requested
+integration release is installed and loaded, the request is closed. If the
+official app has advanced again, the next matching release can proceed.
+Same-release build mismatches and older releases do not initiate an update.
+The normal paired exchange verifies the loaded build after Core restarts.
+
+Planner and database availability are separate from Supervisor's installed
+version. A Core-only restart loads the installed integration without stopping
+the app or its schema conversion while the database stays reachable. Successful
+app startup and matching loaded identities are both required before the
+command exchange resumes.
+
+```mermaid
+sequenceDiagram
+    participant App as Planner app
+    participant HA as OEP integration in Core
+    participant Market as HA Marketplace
+    participant Supervisor
+    alt App updated first
+        App->>App: Finish any schema upgrade and startup
+        HA->>App: Confirm authenticated runtime release
+        HA->>Supervisor: Verify the installed official app
+        HA->>Market: Refresh repository once if the matching offer is missing
+        HA->>Market: Install the exact offered integration release
+    else Integration updated first
+        Market-->>HA: Publish the newly installed integration release
+        HA->>Supervisor: Refresh the store once if the matching offer is missing
+        HA->>Supervisor: Install the matching app release and verify it
+    end
+    Note over HA,App: User restarts Core after the integration files are installed
+    HA->>App: Resume after startup with matching loaded release and build
+```
 
 For a user-managed numbered installation with an existing secure loopback connection, run the checker against the expected bundle manifest:
 
