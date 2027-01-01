@@ -41,6 +41,7 @@ from .schema_versions import (
     ENCODED_ARCHIVE_SCHEMA_VERSION,
     PHASE_ARCHIVE_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    UnsupportedSchemaVersion,
     prepare_archive_schema,
     read_schema_version,
     validate_archive_columns,
@@ -189,7 +190,7 @@ def validate_transfer_destination(connection):
     version = read_schema_version(connection) if META.name in tables else None
     validate_archive_columns(connection, tables)
     if version is not None and version not in TRANSFER_VERSIONS:
-        raise ValueError("Unsupported destination archive schema")
+        raise UnsupportedSchemaVersion(version)
     return bool(tables & SCHEMA.tables.keys())
 
 
@@ -206,7 +207,7 @@ def _validate_transfer_source(connection, tables):
     if not {table.name for table in inventory} <= tables:
         raise ValueError("Source archive schema is incomplete")
     if version not in TRANSFER_VERSIONS:
-        raise ValueError("Unsupported source archive schema")
+        raise UnsupportedSchemaVersion(version)
     validate_archive_columns(connection, tables)
     return version
 

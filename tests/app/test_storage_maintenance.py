@@ -1587,3 +1587,86 @@ def test_retry_of_compatible_archive_upgrades_the_verified_copy(tmp_path, monkey
             assert read_schema_version(reader) == 2
     finally:
         source.dispose()
+
+
+def test_unsupported_schema_version_logs_owned_message_without_traceback(
+    tmp_path, monkeypatch, caplog
+):
+    """A newer or older database fails startup with one clear message and no exception trace."""
+    from open_energy_planner.build_info import BUILD_INFO
+    from open_energy_planner.runtime import maintenance
+    from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+        UnsupportedSchemaVersion,
+    )
+
+    monkeypatch.setitem(BUILD_INFO, "version", "9.8.7")
+    monkeypatch.setitem(BUILD_INFO, "build", "synthetic-build-7.3")
+    monkeypatch.setitem(BUILD_INFO, "revision", "synthetic-revision")
+
+    def fail_open(*_args, **_kwargs):
+        """Represent a database whose schema version this build cannot read."""
+        raise UnsupportedSchemaVersion(999, supported=41)
+
+    monkeypatch.setattr(maintenance, "open_runtime_engine", fail_open)
+
+    async def scenario():
+        """Exercise real managed startup and inspect the public maintenance status."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            host = app[MAINTENANCE]
+            status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+            assert status["phase"] == "failed" and not status["running"]
+            assert (
+                "Database schema version 999 is not supported. "
+                "Open Energy Planner 9.8.7 (build synthetic-build-7.3) "
+                "supports schema version 41."
+            ) in status["error"]
+            assert host.runner is None and host.engine is None
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(scenario())
+    records = [record for record in caplog.records if record.name == maintenance.__name__]
+    assert any(
+        "Database schema version 999 is not supported." in record.message
+        and "supports schema version 41" in record.message
+        for record in records
+    )
+    assert all(record.exc_info is None for record in records)
+    assert "Traceback" not in caplog.text
+    assert (
+        "Application version: 9.8.7. Build number: synthetic-build-7.3. "
+        "Source revision: synthetic-revision."
+    ) in caplog.messages
+
+
+def test_storage_durability_error_wins_over_stale_startup_error(tmp_path):
+    """A failed recovery save keeps its storage repair advice visible after an unsupported schema."""
+    from open_energy_planner.runtime import maintenance
+
+    host = maintenance.MaintenanceHost(tmp_path, TOKEN, create_app, {})
+    host.startup_error = "Database schema version 999 is not supported."
+    host.durability_error = True
+    status = host.status()
+    assert status["phase"] == "failed"
+    assert "durably saved" in status["error"]
+    assert "schema version 999" not in status["error"]
+
+
+def test_fresh_storage_error_replaces_stale_startup_error(tmp_path, monkeypatch):
+    """A failed failure save keeps its storage repair advice visible after an unsupported schema."""
+    from open_energy_planner.runtime import maintenance
+
+    host = maintenance.MaintenanceHost(tmp_path, TOKEN, create_app, {})
+    host.journal = {"phase": "failed", "released": False}
+    host.startup_error = "Database schema version 999 is not supported."
+
+    def fail_write(*_args):
+        """Reject the failure journal write with a storage error."""
+        raise OSError("private persistence error")
+
+    monkeypatch.setattr(maintenance, "write_private", fail_write)
+    asyncio.run(host._record_migration_failure("Database schema version 999 is not supported."))
+    status = host.status()
+    assert status["phase"] == "failed"
+    assert "could not be saved" in status["error"]
+    assert "schema version 999" not in status["error"]
