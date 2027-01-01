@@ -17,7 +17,8 @@ from open_energy_planner.appliances.ev.fallback import (
     EVFallbackAttempt,
     uncontrolled_snapshot,
 )
-from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
+from open_energy_planner.appliances.ev.model import delivered_power
+from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.optimization.calculation.consumption import (
     CONSUMPTION_PRIORITY_TOLERANCE_KWH,
@@ -134,15 +135,24 @@ def encode(value):
     raise TypeError(f"Unsupported snapshot value: {type(value).__name__}")
 
 
-def _omit_unassigned_phase_evidence(problem):
-    """Keep earlier plan evidence readable without inventing phase assignments or caps."""
+def _omit_default_device_evidence(problem):
+    """Omit default device evidence from the original planning document."""
     if problem["connection_phases"] is None:
         problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
         problem.pop("ev_phase_configured")
+    for battery in problem["batteries"]:
+        if not battery["power_schedule_overridden"]:
+            battery.pop("power_schedule_overridden")
+        if battery["power_schedule"] is None:
+            battery.pop("power_schedule")
+            battery.pop("schedule_timezone")
     for row in (*problem["inverters"], *problem["ev_work"]):
         if not row["phase"]:
             row.pop("phase")
+    for work in problem["ev_work"]:
+        if not work["startup_delay_s"]:
+            work.pop("startup_delay_s")
 
 
 class _SnapshotRecordMixin:
@@ -159,7 +169,7 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
-        _omit_unassigned_phase_evidence(record["problem"])
+        _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
                 work.pop("continuation_mode")
@@ -168,6 +178,7 @@ class _SnapshotRecordMixin:
             record["problem"].pop("monthly_peak")
         for field, absent in (
             ("solver_budget_s", None),
+            ("battery_override_boundary", None),
             ("financial_tolerance", None),
             ("island_start_entities", ()),
         ):
@@ -177,6 +188,13 @@ class _SnapshotRecordMixin:
             record.pop("grid_mode_boundary")
             record.pop("island_mode")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
+
+    @property
+    def battery_power_overrides(self):
+        """Identify batteries whose normal limits were authorized for this solve."""
+        return sorted(
+            unit.device_id for unit in self.problem.batteries if unit.power_schedule_overridden
+        )
 
     @property
     def digest(self):
@@ -231,6 +249,7 @@ class InputSnapshot(_SnapshotRecordMixin):
     future_expiry_source: str | None = None
     solver_budget_s: int | None = None
     grid_mode_boundary: str | None = None
+    battery_override_boundary: str | None = None
     island_mode: bool = False
     island_start_entities: tuple[str, ...] = ()
 
@@ -794,7 +813,7 @@ def _limited_commands_allowed(units, devices, energy):
 def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     """Check remaining authorized EV charge against current session capacity.
 
-    Prorate each interval's stored kWh to its overlap with the window from the
+    Prorate each interval's maximum possible delivered kWh to its overlap with the window from the
     current measurement to plan expiry. Reject missing sessions with
     `ev_session_unavailable` and insufficient room with `ev_capacity_unavailable`.
     Return None if all sessions can accept the remaining charge.
@@ -806,7 +825,13 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
         if fresh is None:
             return "ev_session_unavailable"
         charge = sum(
-            row["stored_kwh"]
+            (
+                delivered_power(row["power_w"], work.delivery_points)
+                * interval.duration_h
+                / WATTS_PER_KW
+                if work.startup_delay_s
+                else row["stored_kwh"]
+            )
             * max(
                 0,
                 (
@@ -946,12 +971,28 @@ def _planning_failure_reason(snapshot, outcome):
     return outcome.reason or "no_usable_plan"
 
 
+def _battery_schedule_zones(snapshot):
+    """Bind the time zones used to apply the local daily windows in the solver."""
+    return {
+        unit.device_id: unit.schedule_timezone
+        for unit in snapshot.problem.batteries
+        if unit.power_schedule is not None
+    }
+
+
 def _authority_boundary_changed(original, current):
     """Reject a candidate prepared for a different configuration, strategy or grid transition."""
     if (original.config_revision, original.strategy) != (current.config_revision, current.strategy):
         return "configuration_changed"
     if original.grid_mode_boundary != current.grid_mode_boundary:
         return "island_mode_changed"
+    if (
+        original.battery_override_boundary != current.battery_override_boundary
+        or original.battery_power_overrides != current.battery_power_overrides
+    ):
+        return "battery_power_override_changed"
+    if _battery_schedule_zones(original) != _battery_schedule_zones(current):
+        return "configuration_changed"
     if original.island_start_entities != current.island_start_entities:
         return "island_permissions_changed"
     return None

@@ -1,3 +1,4 @@
+import {batteryPowerScheduleText, batterySection} from "./battery-power-schedule.js";
 import {phaseCountLabel, phaseLabel} from "./grid-phases.js";
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
@@ -68,7 +69,7 @@ function checkboxSummary(input, feedInDisabled) {
 
 /** Admit visible settings that contribute a fact to the saved summary. */
 function isSummaryInput(input) {
-    if (input.closest(".installation-power-stages,.calibration-fields[hidden]")) return false;
+    if (input.closest(".battery-power-schedule,.installation-power-stages,.calibration-fields[hidden]")) return false;
     if (input.dataset.key === "rating" && input.closest("label")?.hidden) return false;
     if (excludedSummaryIds.has(input.id) || excludedSummaryKeys.has(input.dataset.key)) return false;
     return input.type !== "hidden" && !input.hasAttribute("data-view-control");
@@ -92,9 +93,25 @@ function belongsToInverter(input) {
 function appendInputSummary(root, list, panelLists, feedInDisabled, inverter = false) {
     for (const input of root?.querySelectorAll("input,select") || []) {
         if (!isSummaryInput(input) || belongsToInverter(input) !== inverter) continue;
-        const facts = panelLists.get(input.closest(".solar-panel")) || list;
+        const facts = panelLists.get(input.closest(".solar-panel,.installation-battery-section")) || list;
         summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, feedInDisabled));
     }
+}
+
+/** Keep the schedule visible alongside the selected override and its current effect. */
+function appendBatteryTimeLimitFacts(list, battery, config) {
+    const schedule = battery?.power_schedule;
+    summaryFact(list, "Power limits by time", batteryPowerScheduleText(schedule));
+    const entity = schedule?.override_entity;
+    if (!entity) return;
+    const metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity);
+    const label = metadata ? `${sourceName(metadata, message("Sensor"))} (${entity})` : entity;
+    const report = config.battery_power_override_status?.[`battery.${battery.device_id}.skip`];
+    const state = report?.entity_id === entity ? report.active : null;
+    const effect = state === true ? "Time window skipped" : state === false
+        ? "Time window applies" : "Time window applies: Home Assistant entity unavailable";
+    summaryFact(list, "Time limit override", label);
+    summaryFact(list, "Time window status", message(effect));
 }
 
 /** Render a read-only table with the same presentation as saved conversion stages. */
@@ -429,7 +446,8 @@ export class InstallationLayout {
     refreshNames(config) {
         if (!this.config) return;
         this.captureControls();
-        this.config = {...this.config, catalogue: config.catalogue, devices: config.devices, annual_estimate: config.annual_estimate};
+        this.config = {...this.config, catalogue: config.catalogue, devices: config.devices, annual_estimate: config.annual_estimate,
+            battery_power_override_status: config.battery_power_override_status};
         for (const [selector, container, kind] of [["installation-solar", "solar-rows", "solar"], ["installation-battery", "battery-rows", "battery"]]) {
             this.#refreshDeviceNames(config, selector, container, kind);
         }
@@ -776,7 +794,7 @@ export class InstallationLayout {
         const battery = this.area === 2 && root
             ? this.config.installation?.batteries?.find(item => item.device_id === root.dataset.batteryId)
             : null;
-        appendSavedSocLimits(device, battery);
+        appendSavedSocLimits(device.querySelector('[data-battery-section="power"]') || device, battery);
         const inverter = this.#inverterSummary(root, battery);
         if (!inverter) {
             summary.append(device);
@@ -833,9 +851,20 @@ export class InstallationLayout {
         if (ownership) summaryFact(list, "Panel settings", message(ownership.textContent));
         const groups = this.area === 1 && root ? root.querySelectorAll(".solar-panel") : [];
         const {panelLists, panelSections} = panelSummaries(groups);
+        for (const editor of root?.querySelectorAll(".installation-battery-section") || []) {
+            const {section, body} = batterySection(editor.dataset.batterySection);
+            panelLists.set(editor, body);
+            panelSections.push(section);
+        }
         if (this.area === 0) summaryFact(list, "Grid connection", gridConnectionLabel());
         appendInputSummary(root, list, panelLists, feedInDisabled);
-        this.#appendCapacitySourceFacts(list, root);
+        const capacity = panelLists.get(root?.querySelector('[data-battery-section="capacity"]'));
+        this.#appendCapacitySourceFacts(capacity || list, root);
+        const power = panelLists.get(root?.querySelector('[data-battery-section="power"]'));
+        if (power) {
+            const battery = this.config.installation?.batteries.find(item => item.device_id === root.dataset.batteryId);
+            appendBatteryTimeLimitFacts(power, battery, this.config);
+        }
         return panelSections;
     }
 

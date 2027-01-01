@@ -16,7 +16,7 @@ from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
-from open_energy_planner.storage.adapters.lifecycle.schema import META, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
     SCHEMA_VERSION,
     read_schema_version,
@@ -28,6 +28,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from tests.database.contracts.test_plan_archive_backends import plan
 from tests.database.contracts.test_selection_store_backends import NOW, evidence
 from tests.database.support.backends import BACKENDS
+from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 from tests.database.support.plan_identity import plan_key
 
 URLS = dict(BACKENDS)
@@ -991,7 +992,7 @@ def test_startup_migration_changes_backend_only_after_verified_copy(
         SqlDocuments(first.engine, namespace).write("retained.json", {"retained": True})
     if legacy_schema:
         with first.engine.begin() as writer:
-            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+            use_legacy_forecast_ownership(writer, 2)
     first.close()
     if backend == "sqlite":
         reopened = SqlPlanRepository(root, migrate_database=True)

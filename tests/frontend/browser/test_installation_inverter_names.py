@@ -165,14 +165,18 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     )
     for left, right in (
         ("charge_efficiency_percent", "discharge_efficiency_percent"),
-        ("minimum_soc", "maximum_soc"),
-        ("recover_reserve", "wear_cost_per_kwh"),
+        ("charge", "discharge"),
     ):
         assert_installation_columns(
             battery.locator(f'label:has([data-key="{left}"])'),
             battery.locator(f'label:has([data-key="{right}"])'),
             desktop=desktop,
         )
+    capacity = battery.locator('[data-battery-section="capacity"]')
+    for key in ("minimum_soc", "maximum_soc", "recover_reserve"):
+        expect(capacity.locator(f'[data-key="{key}"]')).to_be_visible()
+    maintenance = battery.locator('[data-battery-section="maintenance"]')
+    expect(maintenance.locator('[data-key="wear_cost_per_kwh"]')).to_be_visible()
     expect(battery.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_enabled()
     battery.locator(".battery-inverter-settings").screenshot(
         path=f"results/ci/inverter-columns-battery-{page.viewport_size['width']}.png"

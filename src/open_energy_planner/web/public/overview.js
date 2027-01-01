@@ -238,6 +238,7 @@ function balanceNotes(bar, axisTime) {
 /** Name battery and vehicle states without repeating the state axis in each row. */
 function tooltipSeriesLabel(item) {
     const {label, calibration, tooltipGroup} = item.dataset;
+    if (item.raw?.reserveRecovery) return message("{0} (reserve recovery)", label);
     if (tooltipGroup !== "Battery state") return label;
     const name = label.replace(/: SoC$/, "");
     if (!calibration) return name;
@@ -933,15 +934,16 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
     /** Display visible series and the independently rendered Grid mode key. */
     function appendLegendKeys(datasets) {
         const disclosure = legend.querySelector("details");
-        for (const dataset of datasets) {
+        datasets.forEach((dataset, index) => {
+            if (dataset.legendKey === false) return;
             const item = document.createElement("span");
             const swatch = overviewSeriesSwatch(dataset.swatchColor);
             item.className = "planning-series";
             swatch.classList.toggle("series-swatch-expected", dataset.deviceState === "expected");
             item.append(swatch, dataset.label);
             legend.insertBefore(item, disclosure);
-            chartKeys.push(item);
-        }
+            chartKeys[index] = item;
+        });
         if (gridSteps) {
             const item = document.createElement("span"), swatch = document.createElement("span");
             item.className = "grid-mode-legend";
@@ -1074,7 +1076,7 @@ function overviewPoints(entry) {
         if (values.length) values.push({x: segment[0][0], y: null});
         values.push(...segment.map(([x, y, priceKind]) => ({x, y, priceKind})));
     }
-    if (entry.intervals) values.push(...entry.intervals.map(({start, end, value, coveredStart, coveredEnd}) => ({x: (start + end) / 2, y: value, start, end, coveredStart, coveredEnd})));
+    if (entry.intervals) values.push(...entry.intervals.map(({start, end, value, coveredStart, coveredEnd, reserveRecovery}) => ({x: (start + end) / 2, y: value, start, end, coveredStart, coveredEnd, reserveRecovery})));
     return values;
 }
 
@@ -1112,7 +1114,7 @@ function overviewDataset(entry, index, id, unit) {
     return {
         label: entry.name,
         data: overviewPoints(entry),
-        hidden: id === "price-chart" && hiddenPriceSeries.has(entry.name),
+        hidden: entry.defaultHidden || (id === "price-chart" && hiddenPriceSeries.has(entry.name)),
         type: entry.type || "line",
         stack: entry.stack,
         yAxisID: entry.axis || "y",
@@ -1120,6 +1122,7 @@ function overviewDataset(entry, index, id, unit) {
         tooltipGroup: entry.tooltipGroup,
         peakMonths: entry.peakMonths,
         calibration: entry.calibration,
+        legendKey: entry.legendKey,
         deviceState: entry.deviceState,
         ...style,
         borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),

@@ -2,11 +2,16 @@
 
 from datetime import timedelta
 
+from open_energy_planner.installation.forecast_policy import HOUSEHOLD_DEMAND_EXPIRY_SOURCE
 from open_energy_planner.notifications.model import NoticeText
 
 
 class PlanningIntervalElapsed(NoticeText):
     """Identify timing-only expiry independently of the notification wording."""
+
+
+class ExternalForecastExpired(NoticeText):
+    """Distinguish provider deadlines from physical measurement failures."""
 
 
 def expired_input_notice(snapshot, now):
@@ -60,7 +65,18 @@ def _future_report_notice():
 
 def future_input_notice(source, deadline):
     """Name the forecast or market-price input that supplied the limiting deadline."""
-    return NoticeText(
+    if source == HOUSEHOLD_DEMAND_EXPIRY_SOURCE:
+        return ExternalForecastExpired(
+            "Household demand forecast expired",
+            "The household consumption forecast used by planning expired before the plan could "
+            "be published. Planning retries automatically. If this keeps happening, check the "
+            "household forecast in Forecast quality and its latest update in Activity.",
+            "View forecast quality",
+            "/quality",
+            "info",
+            expired_at=deadline,
+        )
+    return ExternalForecastExpired(
         "Forecast or price input expired",
         f"{source or 'The forecast and price data used for this calculation'} expired before "
         "the plan could be published. Planning retries automatically. If this keeps "

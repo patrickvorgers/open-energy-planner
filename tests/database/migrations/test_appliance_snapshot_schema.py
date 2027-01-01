@@ -16,6 +16,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
     SchemaPhase,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.database.support.legacy_forecast_ownership import use_legacy_forecast_ownership
 
 FIRST = "appliance-state-" + "a" * 64 + ".json"
 SECOND = "appliance-state-" + "b" * 64 + ".json"
@@ -44,7 +45,7 @@ def _legacy_archive(engine, version):
     ):
         documents.write(name, body)
     with engine.begin() as writer:
-        writer.execute(META.update().where(META.c.id == 1).values(version=version))
+        use_legacy_forecast_ownership(writer, version)
     return documents, original, updated
 
 
@@ -78,7 +79,7 @@ def test_appliance_snapshot_conversion_reconstructs_archive(settlement, tmp_path
         SqlPlanRepository(tmp_path, engine=engine)
     finally:
         SCHEMA_PROGRESS.reset(token)
-    assert steps == {(index, 5 - version) for index in range(1, 6 - version)}
+    assert steps == {(index, 6 - version) for index in range(1, 7 - version)}
     assert documents.read_many((FIRST, SECOND, CURRENT, RECORDER)) == {
         FIRST: original,
         SECOND: updated,

@@ -434,6 +434,17 @@ def test_expiry_notice_retains_the_frozen_deadline(
                 planning_notifications(replace(state, has_active_plan=True), lambda _reason: None)
                 == ()
             )
+        if expired in {"forecast", "prices"}:
+            active = replace(state, has_active_plan=True)
+            assert (
+                planning_notifications(
+                    active, lambda _reason: None, now=state.blocked_since + timedelta(minutes=9)
+                )
+                == ()
+            )
+            assert planning_notifications(
+                active, lambda _reason: None, now=state.blocked_since + timedelta(minutes=10)
+            )
         (notice,) = planning_notifications(state, lambda _reason: None)
         assert expected in notice.text.title + notice.text.message
         assert "sensor.optional" not in notice.text.message

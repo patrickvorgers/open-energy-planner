@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 
 from aiohttp import web
 
-from open_energy_planner.contracts.compilation import BonusCompiler
+from open_energy_planner.contracts.compilation import BonusCompiler, PriceInput
 from open_energy_planner.contracts.model import TariffCalculator
+from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
@@ -16,6 +17,7 @@ from .adapters.home_assistant import bridge
 
 CURRENT_PRICE_INPUTS = web.AppKey("current_price_inputs", Callable)
 CACHED_PRICE_STATUS = web.AppKey("cached_price_status", Callable)
+EFFECTIVE_PRICE_INPUTS = web.AppKey("effective_price_inputs", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -57,7 +59,8 @@ def _current_price_document(now, contract, timeline, preview):
         "currency": contract.currency,
         "coverage": timeline.status,
         "issue": "market_prices_unavailable" if not preview else None,
-        "has_bonus": any(
+        "has_bonus": not contract.tariff_script
+        and any(
             contract.bonus_at(item.tariff.start + (item.tariff.end - item.tariff.start) / 2)
             is not None
             for item in preview
@@ -81,11 +84,32 @@ def _current_price_document(now, contract, timeline, preview):
     }
 
 
+def _tariff_preview(contract, tariffs, live):
+    """Use effective script rates directly and compile bonuses only for market rates."""
+    if contract.tariff_script:
+        return tuple(PriceInput(tariff, None, None) for tariff in tariffs)
+    location = live.report.location if live and live.report else None
+    return BonusCompiler().preview(contract, tariffs, location=location)
+
+
 def register(app, current_prices, contracts, live, lock, daily_prices, price_timezone):
     """Register cached price projections and the peer market-price input route.
 
     HTTP requests never fetch upstream providers.
     """
+
+    def current_forecast_notices():
+        """Project market-price warnings without requesting upstream data."""
+        prices = current_prices()
+        if prices is None:
+            return ()
+        contract = contracts.current
+        return prices.forecast_notices(
+            datetime.now(UTC), show_planning=bool(contract and not contract.tariff_script)
+        )
+
+    if NOTIFICATIONS in app:
+        app[NOTIFICATIONS].register("market-price-forecasts", current_forecast_notices)
 
     def cached_document():
         """Project one current cache and route for both reads and confirmed preference saves."""
@@ -137,10 +161,19 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
                 text="Price source preferences could not be saved"
             ) from None
 
+    def cached_tariff_source(contract, now):
+        """Read the selected source and its matching readiness reason."""
+        if contract.tariff_script:
+            effective = app.get(EFFECTIVE_PRICE_INPUTS)
+            return (
+                effective(contract, now) if effective else None
+            ), "home_assistant_tariffs_unavailable"
+        return current_prices(), "market_prices_unavailable"
+
     async def read_current_prices():
         """Read current saved rates independently of plans, forecasts of consumption and bonus counters.
 
-        Only accepted cached market prices are read. No provider fetch or write
+        Only accepted cached rates for the active source are read. No provider fetch or write
         occurs. Missing bonus eligibility remains unknown while base rates stay
         visible. Archived plan evidence is never repriced by this endpoint.
         """
@@ -148,18 +181,18 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
             now, contract = datetime.now(UTC), contracts.current
             if contract is None or contracts.issue:
                 return {"issue": contracts.issue or "contract_not_configured", "intervals": []}
-            if current_prices() is None:
-                return {"issue": "market_prices_unavailable", "intervals": []}
+            prices, missing = cached_tariff_source(contract, now)
+            if prices is None:
+                return {"issue": missing, "intervals": []}
             try:
-                timeline = current_prices().timeline(
+                timeline = prices.timeline(
                     now,
                     hours=PLANNING_HORIZON_HOURS,
                     market_area=contract.market_area,
                     currency=contract.currency,
                 )
                 tariffs = TariffCalculator().calculate(timeline, contract)
-                location = live.report.location if live and live.report else None
-                preview = BonusCompiler().preview(contract, tariffs, location=location)
+                preview = _tariff_preview(contract, tariffs, live)
             except (ValueError, TypeError, KeyError, OverflowError):
                 return {"issue": "contract_or_market_prices_invalid", "intervals": []}
             return _current_price_document(now, contract, timeline, preview)

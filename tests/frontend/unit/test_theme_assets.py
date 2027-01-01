@@ -6,12 +6,14 @@ import json
 import struct
 import tomllib
 from pathlib import Path
+from threading import get_ident
 from xml.etree import ElementTree
 
 from aiohttp.test_utils import TestClient, TestServer
 from yarl import URL
 
 from open_energy_planner.app import create_app
+from open_energy_planner.runtime.maintenance import create_managed_app
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "src/open_energy_planner/web/public"
@@ -139,3 +141,33 @@ def test_packaged_pages_include_every_routed_directory_depth(tmp_path):
         for item in glob.glob(str(tmp_path / pattern), recursive=True)
     }
     assert set(pages) <= included
+
+
+def test_managed_pages_load_templates_outside_the_event_loop(tmp_path, monkeypatch):
+    """Managed startup reads the page bundle off-loop and HTTP rendering reuses it."""
+    reads = []
+    read_text = Path.read_text
+
+    def track_html(path, *args, **kwargs):
+        """Record actual HTML reads without intercepting unrelated files."""
+        if path.suffix == ".html":
+            reads.append((path.name, get_ident()))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", track_html)
+    app = create_managed_app(tmp_path, "template-thread-token-0123456789", factory=create_app)
+
+    async def scenario():
+        """Exercise production startup and the workspace route through the gateway."""
+        event_loop_thread = get_ident()
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/workspace")
+            assert response.status == 200
+            assert "<html" in await response.text()
+            assert {"workspace.html", "navigation.html"} <= {name for name, _ in reads}
+            assert all(thread != event_loop_thread for _, thread in reads)
+            count = len(reads)
+            assert (await client.get("/workspace")).status == 200
+            assert len(reads) == count
+
+    asyncio.run(scenario())

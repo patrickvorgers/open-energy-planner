@@ -294,7 +294,7 @@ class _RetentionCleanup:
 async def _write_retained(history, observation, timezone):
     """Check retention again after waiting for an observation to arrive."""
     try:
-        before = _retention_cutoff(timezone())
+        before = await asyncio.to_thread(_retention_cutoff, timezone())
         if before is None or datetime.fromisoformat(observation["started_at"]) >= before:
             await asyncio.to_thread(history.write, observation)
     except Exception as error:  # noqa: BLE001 - Preserve optional recording isolation with sanitized traces.
@@ -314,7 +314,8 @@ def register(app, documents, timezone):
         """Serialize bounded cleanup and writes off-loop, including startup and idle clock changes."""
         cleanup = _RetentionCleanup(history)
         while True:
-            more = await cleanup.step(_retention_cutoff(timezone()))
+            before = await asyncio.to_thread(_retention_cutoff, timezone())
+            more = await cleanup.step(before)
             if more and pending.empty():
                 continue
             try:
@@ -346,13 +347,14 @@ def register(app, documents, timezone):
         if not zone:
             raise web.HTTPConflict(text="Home Assistant timezone is not available yet")
         now = datetime.now(UTC)
-        selected = day if day is not None else now.astimezone(ZoneInfo(zone)).date().isoformat()
+        local_zone = await asyncio.to_thread(ZoneInfo, zone)
+        first, last = retained_days(now, zone)
+        selected = day if day is not None else last.isoformat()
         try:
             selected = date.fromisoformat(selected).isoformat()
         except ValueError:
             raise web.HTTPBadRequest(text="Choose a valid calendar day") from None
         try:
-            first, last = retained_days(now, zone)
             rows = (
                 await asyncio.to_thread(
                     history.day,
@@ -367,7 +369,7 @@ def register(app, documents, timezone):
             raise web.HTTPServiceUnavailable(text="Calculation history unavailable") from None
         preceding = None
         if rows and include_previous:
-            started = datetime.fromisoformat(rows[0]["started_at"]).astimezone(ZoneInfo(zone))
+            started = datetime.fromisoformat(rows[0]["started_at"]).astimezone(local_zone)
             if started.date().isoformat() != selected:
                 preceding = rows.pop(0)
         return {
@@ -391,8 +393,9 @@ def register(app, documents, timezone):
             raise web.HTTPConflict(text="Home Assistant timezone is not available yet")
         try:
             value = await asyncio.to_thread(history.detail, identity)
+            local_zone = await asyncio.to_thread(ZoneInfo, zone)
             first, last = retained_days(datetime.now(UTC), zone)
-            started = datetime.fromisoformat(value["started_at"]).astimezone(ZoneInfo(zone)).date()
+            started = datetime.fromisoformat(value["started_at"]).astimezone(local_zone).date()
             if not first <= started <= last:
                 raise web.HTTPGone(text="Calculation is outside the retained period")
         except FileNotFoundError:

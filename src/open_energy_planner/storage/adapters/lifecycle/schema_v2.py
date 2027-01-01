@@ -21,6 +21,8 @@ from .compact_types import ArchiveDigest, ArchiveInstant
 from .schema import (
     ACTIVITIES,
     DOCUMENTS,
+    FORECAST_BLOCK_LINKS,
+    FORECAST_BLOCK_SET_TABLES,
     FORECAST_BLOCKS,
     META,
     PART_FIELDS,
@@ -40,7 +42,9 @@ STAGE_PREFIX = "oep_v2_stage_"
 SOURCE_PREFIX = "oep_v2_source_"
 MARKER = "oep_v2_conversion"
 PAGE_SIZE = 128
-TABLES = tuple(SCHEMA.sorted_tables)
+TABLES = tuple(
+    table for table in SCHEMA.sorted_tables if table not in FORECAST_BLOCK_SET_TABLES
+) + (FORECAST_BLOCK_LINKS,)
 DICTIONARIES = (PART_FIELDS, PRICE_VERSIONS)
 LEGACY_TABLES = tuple(table for table in TABLES if table not in DICTIONARIES)
 FORECAST_MANIFEST_PREFIX = "oep:forecast-blocks:"

@@ -52,6 +52,7 @@ Specifications contain both agreed contracts and sections explicitly marked as p
 | [Solar forecasting](SOLAR-FORECASTING.md) | Source geometry, weather, AC/DC boundaries and retained model evidence |
 | [Forecast model selection](MODEL-SELECTION.md) | Chronological shadow decisions and conservative model promotion |
 | [Forecast quality](FORECAST-QUALITY.md) | Fixed midnight baselines, measurements, exclusions and metrics |
+| [External input refresh](EXTERNAL-INPUT-REFRESH.md) | Design decision for early refresh, retries, expiry and source ownership |
 | [Price inputs](PRICE-INPUTS.md) | Published/forecast adapter timing, cache and availability |
 | [Price forecast selection](PRICE-FORECAST-SELECTION.md) | Provider eligibility, lead buckets, preference and fallback |
 | [Contract prices](CONTRACT-PRICES.md) | Formula language, dated terms, repricing and API |

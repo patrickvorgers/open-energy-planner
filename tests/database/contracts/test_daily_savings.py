@@ -656,6 +656,38 @@ def test_final_day_survives_restart_and_rejects_corrections(settlement):
     assert docs.read("daily-progress.json")["next"] == "2026-10-23"
 
 
+def test_script_contract_preserves_provisional_market_cash(settlement):
+    """A switch to effective tariffs cannot erase an already priced unsealed day."""
+    runtime, store, docs, _engine, _plans = settlement
+    daily = DailySavings(runtime)
+    site = SiteLocation(52, 6, "UTC")
+    market = contract()
+    switched = replace(market, tariff_script="script.example")
+    now = datetime(2026, 10, 23, tzinfo=UTC)
+    docs.write("daily-upgrade.json", {"day": "2026-10-22", "timezone": "UTC"})
+    first = daily.process(market, now, site)
+    assert first["cash"]["coverage_seconds"] > 0
+    assert first["finalized_at"] is None
+
+    assert daily.process(switched, now + timedelta(hours=1), site) == first
+    store.put_frames(
+        (frame(start=END + timedelta(minutes=15)),),
+        {"bindings": bindings(), "seeds": [], "location": None},
+    )
+    recovered = daily.process(switched, now + timedelta(hours=2), site)
+    assert recovered["cash"] == first["cash"]
+    assert recovered["scenarios"] == first["scenarios"]
+    assert recovered["energy"]["grid_import"]["coverage_seconds"] == (
+        first["energy"]["grid_import"]["coverage_seconds"] + 900
+    )
+    assert recovered["evidence_version"] != first["evidence_version"]
+    finalized_at = datetime(2026, 10, 26, tzinfo=UTC)
+    docs.write("daily-progress.json", {"next": "2026-10-26", "timezone": "UTC"})
+    expected = {**recovered, "finalized_at": finalized_at.isoformat()}
+    assert daily.process(switched, finalized_at, site) == expected
+    assert store.day(finalized=True) == expected
+
+
 def test_provisional_day_accepts_late_evidence_before_calendar_deadline(settlement):
     """Provisional reports remain replaceable until three complete recovery days have elapsed."""
     runtime, store, docs, _engine, _plans = settlement

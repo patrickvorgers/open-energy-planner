@@ -34,6 +34,7 @@ from open_energy_planner.storage.adapters.lifecycle.document_references import (
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
+    FORECAST_BLOCK_LINKS,
     SCHEMA,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
@@ -43,9 +44,9 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.appliance.support import ENTITY, POWER, readings
 from tests.app.appliance.support import NOW as LEARNING_NOW
+from tests.app.contract.support.pricing import NOW, contract, price_series
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_bonuses import measured_inputs
-from tests.app.contract.test_contract_prices import NOW, contract, price_series
 from tests.app.demand.test_demand import config
 from tests.app.solar.support import plant
 from tests.database.support.backends import BACKENDS
@@ -759,12 +760,14 @@ def archive(request, tmp_path):
     """Own one disposable four-backend archive with every table initialized and no archive file writes."""
     backend, url = request.param
     engine = archive_engine(tmp_path) if backend == "sqlite" else create_engine(url)
+    FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
     SCHEMA.drop_all(engine)
     repository = SqlPlanRepository(tmp_path, engine=engine)
     try:
         yield engine, tmp_path
     finally:
         repository.close()
+        FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
         SCHEMA.drop_all(engine)
         engine.dispose()
 
@@ -1331,7 +1334,12 @@ def test_legacy_contract_with_undefined_added_example_remains_readable(archive, 
     assert sample["market"] == 0.2
     assert sample["buy_price" if kind == "import" else "extra_rate"] is None
     assert sample["issue"] == "undefined_rate_example"
-    with pytest.raises(ValueError, match="Undefined illustrative contract rate"):
+    guidance = (
+        "Price rule 1: Correct the import formula."
+        if kind == "import"
+        else "Bonus rule 1: Check the bonus settings."
+    )
+    with pytest.raises(ValueError, match=guidance):
         parse_contract(body, NOW)
 
 

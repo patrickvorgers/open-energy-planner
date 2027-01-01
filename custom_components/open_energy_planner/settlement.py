@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .history import usable_recorder_energy_sum
 from .recorder_batches import channel_batches
+from .settlement_timing import read_battery_timing
 
 QUARTER_SECONDS = 900
 STATISTIC_SECONDS = 300
@@ -303,6 +304,9 @@ class SettlementBridge:
                 "frames": [],
                 "scanned_until": end.isoformat(),
             }
+            if meters := request.get("battery_timing"):
+                report["battery_timing"] = read_battery_timing(self.hass, meters, (start, end))
+                return report
             return _read_settlement(self.hass, entities, (start, end), report)
 
         try:

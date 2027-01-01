@@ -384,16 +384,23 @@ def app_site(request, savings_now):
             "documentation_connected_vehicle",
             "battery_planning",
             "battery_calibration_planning",
+            "battery_reserve_recovery",
+            "battery_time_limits",
+            "battery_time_limits_override",
         ):
             from tests.frontend.browser.documentation_fixture import seed
 
             seed(
                 Path(directory),
-                two_batteries=request.param in ("battery_planning", "battery_calibration_planning"),
+                two_batteries=request.param.startswith("battery_"),
                 include_inactive_plan=request.param
                 in ("documentation_with_plan_history", "documentation_connected_vehicle"),
                 connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
+                reserve_recovery=request.param == "battery_reserve_recovery",
+                battery_power_windows=(False, request.param == "battery_time_limits_override")
+                if request.param.startswith("battery_time_limits")
+                else (),
             )
         _seed_flexible_example(directory, getattr(request, "param", None))
         if getattr(request, "param", None) in (

@@ -66,6 +66,7 @@ def _battery_device(store, battery, measured):
                 key: value
                 for key, value in asdict(battery).items()
                 if key not in {"charge_soc_limits", "discharge_soc_limits"}
+                and (key != "power_schedule" or value is not None)
             },
             "inverter": _inverter_configuration(store.current.inverters, battery.inverter_id),
         },

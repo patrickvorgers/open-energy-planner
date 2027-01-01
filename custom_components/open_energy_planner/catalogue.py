@@ -3,6 +3,7 @@
 from collections import Counter
 from math import isfinite
 
+from homeassistant.components.energy import data as energy_data
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import State
 from homeassistant.helpers import area_registry as ar
@@ -199,8 +200,6 @@ def _finish_energy_suggestions(result, complete, grid_power, storage):
 
 async def energy_suggestions(hass):
     """Read Energy sources independently of current measurements and Recorder history."""
-    from homeassistant.components.energy.data import async_get_manager
-
     result = {
         "terms": [],
         "soc": [],
@@ -215,7 +214,7 @@ async def energy_suggestions(hass):
         "grid_export": None,
         "settlement": {"imports": [], "exports": []},
     }
-    manager = await async_get_manager(hass)
+    manager = await energy_data.async_get_manager(hass)
     preferences = manager.data or {}
     sources = preferences.get("energy_sources")
     if not sources:
@@ -457,10 +456,8 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
     Country remains an optional market area hint. Complete bounded transfer,
     including explicit incomplete optional geometry, belongs to the serializer.
     """
-    from homeassistant.components.energy.data import async_get_manager
-
     suggestions = await energy_suggestions(hass)
-    manager = await async_get_manager(hass)
+    manager = await energy_data.async_get_manager(hass)
     names = energy_display_names(manager.data)
     states = (
         [
@@ -480,7 +477,15 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         for entity_id in (preferred_entities(suggestions) if selected is None else selected)
         - present
         if entity_id.startswith(
-            ("sensor.", "binary_sensor.", "water_heater.", "device_tracker.", "climate.")
+            (
+                "sensor.",
+                "binary_sensor.",
+                "water_heater.",
+                "device_tracker.",
+                "climate.",
+                "input_boolean.",
+                "switch.",
+            )
         )
     )
     entities = [

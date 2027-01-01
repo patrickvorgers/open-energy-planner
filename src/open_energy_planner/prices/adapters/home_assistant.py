@@ -70,9 +70,8 @@ def _market_point(point):
     )
 
 
-def _require_complete_day(candidate, day):
+def _require_complete_day(candidate, day, zone):
     """Reject gaps or partial coverage against the requested Oslo calendar day."""
-    zone = ZoneInfo("Europe/Oslo")
     left = datetime.combine(day, time(), zone).astimezone(UTC)
     right = datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC)
     if (
@@ -86,14 +85,14 @@ def _require_complete_day(candidate, day):
         raise ValueError("Incomplete HA price day")
 
 
-def _published_day(payload, market_area, day, now):
+def _published_day(payload, market_area, now):
     """Normalize one response independently of whether its request is still pending."""
     if not isinstance(payload, dict) or set(payload) != {market_area}:
         raise ValueError("Unexpected HA price area")
     points = payload[market_area]
     if not isinstance(points, list) or not points or len(points) > MAX_PRICE_POINTS:
         raise ValueError("Invalid HA price intervals")
-    candidate = PriceSeries(
+    return PriceSeries(
         "nord_pool",
         market_area,
         "EUR",
@@ -102,8 +101,6 @@ def _published_day(payload, market_area, day, now):
         None,
         tuple(_market_point(point) for point in points),
     )
-    _require_complete_day(candidate, day)
-    return candidate
 
 
 class AutomaticPublishedPrices:
@@ -120,6 +117,7 @@ class AutomaticPublishedPrices:
         """Bind one contract area and its existing direct published-price adapter."""
         self.market_area = market_area
         self.direct = direct
+        self.zone = ZoneInfo("Europe/Oslo")
         self.reported_at = None
         self.available = None
         self.reason = "discovering"
@@ -163,7 +161,7 @@ class AutomaticPublishedPrices:
         Snapshot reads call this on the event loop without yielding. Expired
         transient work is removed from both dictionaries, never durable prices.
         """
-        today = now.astimezone(ZoneInfo("Europe/Oslo")).date()
+        today = now.astimezone(self.zone).date()
         self.pending = {
             day: token for day, token in self.pending.items() if 0 <= (day - today).days <= 1
         }
@@ -211,7 +209,8 @@ class AutomaticPublishedPrices:
             if not body["available"] or day in seen:
                 raise ValueError("Unrequested HA price day")
             seen.add(day)
-            candidate = _published_day(row["data"], self.market_area, day, now)
+            candidate = _published_day(row["data"], self.market_area, now)
+            _require_complete_day(candidate, day, self.zone)
             if day in self.pending and row["request_id"] == self.pending[day]:
                 candidates.append((day, candidate))
         return candidates

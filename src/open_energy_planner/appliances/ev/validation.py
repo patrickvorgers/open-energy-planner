@@ -28,8 +28,8 @@ def _validate_interval_charge(work, step, row, tolerance):
         row.power_w <= work.maximum_w + EV_COMMAND_WATT_TOLERANCE,
         "EV power limit",
     )
+    end = step.start + timedelta(hours=step.duration_h)
     if row.power_w > EV_COMMAND_WATT_TOLERANCE:
-        end = step.start + timedelta(hours=step.duration_h)
         _require(step.start >= work.ready_at and end <= work.deadline, "EV time window")
         _require(row.power_w + EV_COMMAND_WATT_TOLERANCE >= work.minimum_w, "EV minimum power")
         if work.control == "on_off":
@@ -45,7 +45,7 @@ def _validate_interval_charge(work, step, row, tolerance):
         abs(
             row.stored_kwh
             - delivered_power(max(0, row.power_w), work.delivery_points)
-            * step.duration_h
+            * work.credited_hours(step.start, end)
             / WATTS_PER_KW
         )
         <= tolerance,
@@ -105,7 +105,9 @@ def validate(problem, plan, tolerance):
         for identity, row in rows.items():
             work = work_by_id[identity]
             _validate_interval_charge(work, step, row, tolerance)
-            energy[identity] += row.stored_kwh
+            # Actual delivery can start immediately, so never spend the grace on overcharge room.
+            rate = delivered_power(max(0, row.power_w), work.delivery_points) / WATTS_PER_KW
+            energy[identity] += rate * step.duration_h
             _require(energy[identity] <= work.required_kwh + tolerance, "EV target overcharge")
             commands[identity].append((step, row.power_w))
     for identity, work in work_by_id.items():

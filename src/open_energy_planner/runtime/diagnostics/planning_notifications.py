@@ -1,7 +1,7 @@
 """Explain planning availability and project only confirmed coordinator lifecycle evidence."""
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from open_energy_planner.appliances.cycles.notifications import (
@@ -11,9 +11,10 @@ from open_energy_planner.appliances.cycles.notifications import (
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
 
-from .input_expiry import PlanningIntervalElapsed
+from .input_expiry import ExternalForecastExpired, PlanningIntervalElapsed
 
 INTERVAL_NOTICE_ATTEMPTS = 2
+EXTERNAL_RETRY_NOTICE_DELAY = timedelta(minutes=10)
 
 _EV_STOP_EXPLANATIONS = {
     "ev_service_time_limit": "The EV charging calculation reached its time limit.",
@@ -144,7 +145,7 @@ def _planning_notice_content(state, text, recovering):
     )
 
 
-def planning_notifications(state: PlanningStatus, explain):
+def planning_notifications(state: PlanningStatus, explain, *, now=None):
     """Project coordinator evidence with module advice as a fallback to authoritative domain notices."""
     if state.ev_fallback_active:
         explanation = _EV_STOP_EXPLANATIONS.get(
@@ -170,11 +171,18 @@ def planning_notifications(state: PlanningStatus, explain):
     if state.status == "ready" or not state.cause:
         return ()
     text = _notice_explanation(state, explain)
-    if isinstance(text, PlanningIntervalElapsed) and (
-        state.interval_misses < INTERVAL_NOTICE_ATTEMPTS or state.has_active_plan
-    ):
-        return ()
-    return (planning_notice(state, text),)
+    return () if _retry_without_notice(state, text, now) else (planning_notice(state, text),)
+
+
+def _retry_without_notice(state, text, now):
+    """Suppress only timing failures with an eligible automatic recovery path."""
+    if isinstance(text, PlanningIntervalElapsed):
+        return state.interval_misses < INTERVAL_NOTICE_ATTEMPTS or state.has_active_plan
+    if not isinstance(text, ExternalForecastExpired) or not state.has_active_plan:
+        return False
+    if state.blocked_since is None:
+        return False
+    return (now or datetime.now(UTC)) < state.blocked_since + EXTERNAL_RETRY_NOTICE_DELAY
 
 
 def _notice_explanation(state, explain):
@@ -342,6 +350,12 @@ _PLANNING_NOTICES = {
         "Review solar installation",
         "/setup",
     ),
+    "home_assistant_tariffs_unavailable": NoticeText(
+        "Home Assistant script rates are unavailable",
+        "The selected script did not supply usable current rates. Test the script in Contract settings.",
+        "Check tariff source",
+        "/contract",
+    ),
     "market_prices_unavailable": NoticeText(
         "Market prices are unavailable",
         "No usable market prices are available. Check the price sources in Installation settings. "
@@ -404,6 +418,13 @@ _PLANNING_NOTICES = {
         "No grid mode has been confirmed yet. Commands remain paused until Home Assistant reports on or off.",
         "Check installation",
         "/setup",
+    ),
+    "battery_power_override_changed": NoticeText(
+        "Battery time limit override changed",
+        "Previous commands were withdrawn. Planning is recalculating with the current battery power limits.",
+        "View planning",
+        "/overview",
+        "info",
     ),
     "island_mode_changed": NoticeText(
         "Grid connection changed",

@@ -144,7 +144,8 @@ class MaintenanceHost:
         self.durability_error = False
         try:
             self.journal = read_private(root, JOURNAL_FILE)
-            describe(selected_url(root, self.configured_url))
+            self.active_url = selected_url(root, self.configured_url)
+            describe(self.active_url)
             if self.journal is not None:
                 if type(self.journal["released"]) is not bool or self.journal[
                     "phase"
@@ -173,30 +174,21 @@ class MaintenanceHost:
         self.schema_started = asyncio.Event()
         self.session_revocations = _load_session_revocations(self.root)
         self.browser_sessions = BrowserSessionChanges(
-            save_revocations=lambda: self.save_session_revocations()
+            save_revocations=lambda snapshot: self.save_session_revocations(snapshot)
         )
 
-    def save_session_revocations(self):
-        """Persist active trusted-session revocations atomically before sign-out completes."""
-        now = int(time.time())
-        for session_id in [
-            session_id for session_id, expiry in self.session_revocations.items() if expiry <= now
-        ]:
-            del self.session_revocations[session_id]
-        write_private(
-            self.root,
-            SESSION_REVOCATIONS_FILE,
-            {"revocations": self.session_revocations},
-        )
+    def save_session_revocations(self, snapshot):
+        """Persist the immutable-by-ownership snapshot before sign-out completes."""
+        write_private(self.root, SESSION_REVOCATIONS_FILE, {"revocations": snapshot})
 
-    def record(self, **changes):
+    async def record(self, **changes):
         """Replace private recovery evidence before crossing any externally meaningful boundary."""
         if self.bootstrap_error:
             raise OSError("Private recovery state needs repair before further writes")
         previous_phase = (self.journal or {}).get("phase")
         journal = {**(self.journal or {}), **changes}
         try:
-            write_private(self.root, JOURNAL_FILE, journal)
+            cancellation = await complete_write(write_private, self.root, JOURNAL_FILE, journal)
         except BootstrapDurabilityError:
             # Replacement already happened. Never overwrite its release boundary from stale memory.
             self.journal = journal
@@ -212,13 +204,16 @@ class MaintenanceHost:
         phase = journal.get("phase")
         if phase != previous_phase:
             _log_migration_phase(phase)
+        return cancellation
 
-    def record_failure(self, message, **changes):
+    async def _record_migration_failure(self, message, **changes):
         """Keep recovery reachable when recording a failure itself encounters a storage error."""
         if self.bootstrap_error:
             return
         try:
-            self.record(phase=MigrationPhase.FAILED, error=message, **changes)
+            cancellation = await self.record(phase=MigrationPhase.FAILED, error=message, **changes)
+            if cancellation:
+                raise cancellation
         except BootstrapDurabilityError:
             return
         except OSError:
@@ -237,7 +232,7 @@ class MaintenanceHost:
         target_url = body["url"]
         if target_url is not None and (not isinstance(target_url, str) or not target_url.strip()):
             raise ValueError
-        source_url = selected_url(self.root, self.configured_url)
+        source_url = self.active_url
         evidence = {}
 
         def probe():
@@ -251,14 +246,14 @@ class MaintenanceHost:
         self.preflight = (check_id, source_url, target_url)
         return {**evidence, "check_id": check_id}
 
-    def _begin_migration(self, body):
+    async def _begin_migration(self, body):
         """Persist explicit checked overwrite consent before closing normal runtime admission."""
         if not self.accepting or body.get("overwrite") is not True:
             raise ValueError
         if self.preflight is None or body.get("check_id") != self.preflight[0]:
             raise ValueError
         _, source_url, target_url = self.preflight
-        self.record(
+        cancellation = await self.record(
             source_url=source_url,
             target_url=target_url,
             released=False,
@@ -270,35 +265,41 @@ class MaintenanceHost:
         self.accepting = False
         self.preflight = None
         self.task = asyncio.create_task(self.transfer())
+        if cancellation:
+            raise cancellation
 
-    def _retry_migration(self, body):
+    async def _retry_migration(self, body):
         """Retry the retained target startup or require fresh overwrite consent for another copy."""
         if self.accepting or not self._recovery_actions(self.journal)["can_retry"]:
             raise ValueError
         if self.journal["released"]:
-            self.record(phase=MigrationPhase.RESTARTING, error=None)
+            cancellation = await self.record(phase=MigrationPhase.RESTARTING, error=None)
             self.task = asyncio.create_task(self.restart())
         else:
             if body.get("overwrite") is not True:
                 raise ValueError
-            self.record(phase=MigrationPhase.PREPARING, error=None)
+            cancellation = await self.record(phase=MigrationPhase.PREPARING, error=None)
             self.task = asyncio.create_task(self.transfer())
+        if cancellation:
+            raise cancellation
 
-    def _restore_previous_database(self):
+    async def _restore_previous_database(self):
         """Restore only a retained source whose destination has never been released."""
         if not self.status()["can_restore"]:
             raise ValueError
-        self.record(phase=MigrationPhase.RESTARTING, error=None)
+        cancellation = await self.record(phase=MigrationPhase.RESTARTING, error=None)
         self.task = asyncio.create_task(self.restart(restore=True))
+        if cancellation:
+            raise cancellation
 
-    def _apply_migration_action(self, operation, body):
+    async def _apply_migration_action(self, operation, body):
         """Apply an admitted maintenance action while the caller owns the operation lock."""
         if operation == "start":
-            self._begin_migration(body)
+            await self._begin_migration(body)
         elif operation == "retry":
-            self._retry_migration(body)
+            await self._retry_migration(body)
         elif operation == "restore":
-            self._restore_previous_database()
+            await self._restore_previous_database()
         else:
             raise ValueError
 
@@ -314,11 +315,7 @@ class MaintenanceHost:
 
     def _status_url(self, journal):
         """Describe the released target once selected, otherwise use the current backend."""
-        return (
-            journal["target_url"]
-            if journal.get("released")
-            else selected_url(self.root, self.configured_url)
-        )
+        return journal["target_url"] if journal.get("released") else self.active_url
 
     def _recovery_actions(self, journal):
         """Publish only the recovery operations allowed by the durable release boundary."""
@@ -393,15 +390,29 @@ class MaintenanceHost:
         if self.schema_progress is not None:
             self.update_schema_progress(SchemaPhase.STARTING, None, None)
 
+    async def _build_runtime(self):
+        """Construct repositories and read packaged assets before binding the app to the loop."""
+        applications = []
+        cancellation = await complete_write(
+            lambda: applications.append(
+                self.factory(
+                    self.root,
+                    self.token,
+                    database_engine=self.engine,
+                    **{**self.options, "ingress_peer": "127.0.0.1"},
+                )
+            )
+        )
+        if cancellation:
+            raise cancellation
+        return applications[0]
+
     async def start_runtime(self, url, application=None):
         """Open only a loopback listener after constructing the selected app. Public admission stays closed."""
-        options = {**self.options, "ingress_peer": "127.0.0.1"}
         try:
             if application is None:
                 await self._open_runtime_engine(url)
-                application = self.factory(
-                    self.root, self.token, database_engine=self.engine, **options
-                )
+                application = await self._build_runtime()
         except BaseException:
             await self.stop_runtime()
             raise
@@ -487,20 +498,28 @@ class MaintenanceHost:
             MigrationPhase.COMPLETED,
             MigrationPhase.RESTORED,
         }:
-            self._record_interrupted_boot()
+            await self._record_interrupted_boot()
             return
         try:
             await self._boot_runtime()
         except Exception as error:
-            if not self._record_boot_failure(error):
+            if not await self._record_boot_failure(error):
                 raise
 
     async def _boot_runtime(self):
         """Finish a released transfer and publish runtime readiness in order."""
         if self.journal and self.journal["released"]:
-            await asyncio.to_thread(activate, self.root, self.journal["target_url"])
-        await self.start_runtime(selected_url(self.root, self.configured_url))
+            await self._activate_target()
+        await self.start_runtime(self.active_url)
         self._admit_runtime()
+
+    async def _activate_target(self):
+        """Update the status snapshot after the active selection was written off-loop."""
+        target = self.journal["target_url"]
+        cancellation = await complete_write(activate, self.root, target)
+        self.active_url = target
+        if cancellation:
+            raise cancellation
 
     def _admit_runtime(self):
         """Reopen admission and complete any upgrade page following the runtime."""
@@ -508,7 +527,7 @@ class MaintenanceHost:
         if self.schema_progress is not None:
             self.schema_progress = {"state": "ready"}
 
-    def _record_boot_failure(self, error):
+    async def _record_boot_failure(self, error):
         """Keep failed schema updates on their recovery page and other failures on their existing route."""
         if self.schema_progress is not None:
             phase = self.schema_progress.get("phase")
@@ -527,24 +546,32 @@ class MaintenanceHost:
             type(error).__name__,
             failure_trace(error),
         )
-        self.record_failure(
+        await self._record_migration_failure(
             "The app could not start. Check database availability and retry startup."
         )
         return True
 
-    def _record_interrupted_boot(self):
+    async def _record_interrupted_boot(self):
         """Persist the recovery phase before the gateway exposes an interrupted copy."""
         try:
-            self.record(
+            cancellation = await self.record(
                 phase=MigrationPhase.INTERRUPTED,
                 error="The app stopped before migration completed. Review recovery options.",
             )
+            if cancellation:
+                raise cancellation
         except BootstrapDurabilityError:
             return
         except OSError:
-            self.record_failure(
+            await self._record_migration_failure(
                 "Interrupted migration status could not be saved. Check free space and write permissions on the application data volume, then retry recovery."
             )
+
+    async def _record_transfer_phase(self, phase, **changes):
+        """Pass cancellation on only after the new recovery phase is durable."""
+        cancellation = await self.record(phase=phase, **changes)
+        if cancellation:
+            raise cancellation
 
     async def transfer(self):
         """Drain fully, copy and verify off-loop, then persist release before starting any workers."""
@@ -552,36 +579,39 @@ class MaintenanceHost:
         application = None
         try:
             await self.stop_runtime()
-            source = archive_engine(self.root, self.journal["source_url"])
-            target = archive_engine(self.root, self.journal["target_url"])
+            source = await asyncio.to_thread(archive_engine, self.root, self.journal["source_url"])
+            target = await asyncio.to_thread(archive_engine, self.root, self.journal["target_url"])
             loop = asyncio.get_running_loop()
 
+            reported_phase = self.journal["phase"]
+
             def progress(phase, done, total):
-                """Publish batch progress on the owning loop without writing the journal per row."""
+                """Wait in the copy worker for phase persistence and queue only counters between phases."""
+                nonlocal reported_phase
+                if phase != reported_phase:
+                    asyncio.run_coroutine_threadsafe(self.record(phase=phase), loop).result()
+                    reported_phase = phase
                 loop.call_soon_threadsafe(self.update_progress, phase, done, total)
 
-            await asyncio.to_thread(
-                migrate_archive, source, target, overwrite_target=True, progress=progress
+            cancellation = await complete_write(
+                lambda: migrate_archive(source, target, overwrite_target=True, progress=progress)
             )
-            self.record(phase=MigrationPhase.CHECKING)
+            if cancellation:
+                raise cancellation
+            await self._record_transfer_phase(MigrationPhase.CHECKING)
             self.progress = None
             self.engine = await asyncio.to_thread(
                 check_candidate, self.root, self.journal["target_url"]
             )
-            application = self.factory(
-                self.root,
-                self.token,
-                database_engine=self.engine,
-                **{**self.options, "ingress_peer": "127.0.0.1"},
-            )
+            application = await self._build_runtime()
             # Release intent precedes workers: a crash must never make old-source rollback appear safe.
-            self.record(phase=MigrationPhase.RESTARTING, released=True)
-            await asyncio.to_thread(activate, self.root, self.journal["target_url"])
-            await self.start_runtime(self.journal["target_url"], application)
-            self.record(phase=MigrationPhase.COMPLETED, error=None)
+            await self._record_transfer_phase(MigrationPhase.RESTARTING, released=True)
+            await self._activate_target()
+            await self.start_runtime(self.active_url, application)
+            await self._record_transfer_phase(MigrationPhase.COMPLETED, error=None)
             self._admit_runtime()
         except SourceArchiveNeedsUpgrade:
-            self.record_failure(
+            await self._record_migration_failure(
                 "Restore the previous database so OEP can upgrade it, then start a new migration.",
                 source_upgrade_required=True,
             )
@@ -596,7 +626,7 @@ class MaintenanceHost:
                 trace,
                 exc_info=False,
             )
-            self.record_failure(
+            await self._record_migration_failure(
                 f"Migration stopped during {failed_phase}. "
                 + (
                     "The new database is selected. Check its connection and retry app startup."
@@ -618,7 +648,7 @@ class MaintenanceHost:
         }:
             return
         if self.journal["phase"] != phase:
-            self.record(phase=phase)
+            return
         self.progress = {
             "done": done,
             "total": total,
@@ -631,14 +661,17 @@ class MaintenanceHost:
             await self.stop_runtime()
             if restore:
                 await asyncio.to_thread(recover_source, self.root)
-                self.journal = read_private(self.root, JOURNAL_FILE)
+                self.journal = await asyncio.to_thread(read_private, self.root, JOURNAL_FILE)
+                self.active_url = self.journal["source_url"]
             elif self.journal["released"]:
-                await asyncio.to_thread(activate, self.root, self.journal["target_url"])
-            await self.start_runtime(selected_url(self.root, self.configured_url))
-            self.record(
+                await self._activate_target()
+            await self.start_runtime(self.active_url)
+            cancellation = await self.record(
                 phase=MigrationPhase.RESTORED if restore else MigrationPhase.COMPLETED, error=None
             )
             self._admit_runtime()
+            if cancellation:
+                raise cancellation
         except Exception as error:
             await self.stop_runtime()
             if self.schema_progress is not None:
@@ -650,7 +683,9 @@ class MaintenanceHost:
                 trace,
                 exc_info=False,
             )
-            self.record_failure("The app could not start. Check the database connection and retry.")
+            await self._record_migration_failure(
+                "The app could not start. Check the database connection and retry."
+            )
 
     async def drain_runtime(self):
         """Finish admitted transfers and internal handlers without closing active gateway responses."""
@@ -793,7 +828,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             if operation == "check":
                 result = await host._check_migration_destination(body)
                 return web.json_response(result, headers={"Cache-Control": "no-store"})
-            host._apply_migration_action(operation, body)
+            await host._apply_migration_action(operation, body)
         except DestinationCheckError as error:
             raise web.HTTPBadRequest(
                 text=request_error_message(
@@ -838,7 +873,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def sign_in(request):
         """Authenticate the maintenance UI with or without the inner runtime."""
-        return sign_in_response(
+        return await sign_in_response(
             request,
             expected_host=request.host,
             token=token,
@@ -848,7 +883,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def sign_out(request):
         """Clear a browser session without depending on the paused runtime."""
-        redirect_after_sign_out(
+        await redirect_after_sign_out(
             request,
             expected_host=request.host,
             token=token,

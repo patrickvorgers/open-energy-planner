@@ -105,7 +105,7 @@ def register(app, engine, notifications, timezone):
         zone_name = timezone()
         if not zone_name:
             raise web.HTTPConflict(text="Home Assistant timezone is not available yet")
-        zone = ZoneInfo(zone_name)
+        zone = await asyncio.to_thread(ZoneInfo, zone_name)
         now = events.clock()
         try:
             selected, start, end, limit = _history_window(day, limit, now, zone)

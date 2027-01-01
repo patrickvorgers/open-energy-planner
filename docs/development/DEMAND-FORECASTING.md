@@ -13,6 +13,11 @@ history failures produce a deduplicated HA notification naming the affected
 sensors. The available forecasting model remains active. A forecast/configuration
 fault takes precedence, and recovery dismisses the history notification.
 
+The live household forecast is admitted for at most 30 minutes from its last
+check. Once at most ten minutes of that window remain, the worker can refresh
+or recheck the forecast alongside an active planning round. Quarter and
+generation checks, provider weather expiry and retry backoff still apply.
+
 ## Model and tools
 
 `daily_models` separates baseline/Ridge and existing device weather-model fitting

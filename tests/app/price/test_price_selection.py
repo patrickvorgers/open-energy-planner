@@ -5,9 +5,11 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import combinations
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import func, select
 
 from open_energy_planner.prices.adapters.epex_predictor import EpexPredictor
 from open_energy_planner.prices.model import (
@@ -19,6 +21,7 @@ from open_energy_planner.prices.model import (
 )
 from open_energy_planner.prices.selection import ForecastSelection, hourly
 from open_energy_planner.prices.service import PriceService
+from open_energy_planner.prices.source_selection import SourceSelection
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.lifecycle.compact_types import ArchiveInstant
@@ -273,8 +276,75 @@ def test_failed_comparison_keeps_the_in_memory_preference_and_reports_issue(tmp_
     asyncio.run(scenario())
 
 
-def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_path):
-    """The generic service records only same-round pairs, refreshes both hourly and keeps the surviving source on failure."""
+def test_early_extra_source_still_supplies_all_hourly_price_comparisons(tmp_path, monkeypatch):
+    """Match original receipts from all providers even when the third source refreshes early."""
+    monkeypatch.setattr("open_energy_planner.prices.service.FORECAST_COMPARISON_HOURS", 1)
+
+    class Source:
+        """Keep separate receipt clocks for each synthetic price provider."""
+
+        def __init__(self, source_id):
+            """Store the source identity and its independent request history."""
+            self.SOURCE_ID = source_id
+            self.calls = []
+
+        async def fetch(self, now):
+            """Let the third source's first run expire ahead of its peers."""
+            self.calls.append(now)
+            prices = series(self.SOURCE_ID, start=now, receipt=now)
+            if self.SOURCE_ID == "extra" and len(self.calls) == 1:
+                return replace(
+                    prices,
+                    issued_at=now - timedelta(hours=4),
+                    expires_at=now + timedelta(minutes=95),
+                )
+            return prices
+
+    async def scenario():
+        """Prove the two hourly cohorts and the absence of a cached partial cohort."""
+        price_store = make_store(tmp_path, PriceStore)
+        documents = price_store.documents
+        identities = ("primary", "alternative", "extra")
+        comparisons = tuple(
+            ForecastSelection(
+                SqlAlchemySelectionStore(documents.engine, sources=pair),
+                "NL",
+                *pair,
+            )
+            for pair in combinations(identities, 2)
+        )
+        selector = SourceSelection(comparisons, documents, sources=identities)
+        primary, alternative, extra = (Source(identity) for identity in identities)
+        service = PriceService(
+            "NL",
+            None,
+            primary,
+            price_store,
+            alternative=alternative,
+            extra_forecasts=(extra,),
+            selection=selector,
+        )
+        await service.refresh(NOW)
+        await service.refresh(NOW + timedelta(minutes=35))
+        await service.refresh(NOW + timedelta(hours=1))
+        assert primary.calls == alternative.calls == [NOW, NOW + timedelta(hours=1)]
+        assert extra.calls == [NOW, NOW + timedelta(minutes=35), NOW + timedelta(hours=1)]
+        price_pairs = comparisons[0].store.pairs
+        query = select(
+            price_pairs.c.primary_source,
+            price_pairs.c.alternative_source,
+            func.count(),
+        ).group_by(price_pairs.c.primary_source, price_pairs.c.alternative_source)
+        with documents.engine.connect() as connection:
+            counts = {tuple(row[:2]): row[2] for row in connection.execute(query)}
+        assert counts == {pair: 144 for pair in combinations(identities, 2)}
+
+    asyncio.run(scenario())
+
+
+def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_path, monkeypatch):
+    """An early independent refresh leaves genuine periodic pairs and ordinary outage handling intact."""
+    monkeypatch.setattr("open_energy_planner.prices.service.FORECAST_COMPARISON_HOURS", 1)
 
     async def scenario():
         """Drive the production source coordinator with a fixed clock and typed offline responses."""
@@ -285,13 +355,21 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
             def __init__(self, name):
                 """Retain the opaque source identity and request counter."""
                 self.name, self.calls, self.fail = name, 0, False
+                self.SOURCE_ID = name
 
             async def fetch(self, now):
                 """Return a current paired forecast or a sanitized availability error."""
                 self.calls += 1
                 if self.fail:
                     raise PricesUnavailable("fixture_outage")
-                return series(self.name, start=now, receipt=now)
+                forecast = series(self.name, start=now, receipt=now)
+                if self.name == "primary" and self.calls == 1:
+                    return replace(
+                        forecast,
+                        issued_at=now - timedelta(hours=4),
+                        expires_at=now + timedelta(minutes=95),
+                    )
+                return forecast
 
         primary_source, alternative_source = Source("primary"), Source("alternative")
         selector = quality(tmp_path)
@@ -308,11 +386,19 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
         assert (primary_source.calls, alternative_source.calls) == (1, 1)
         with closing(sqlite3.connect(selector.store.path)) as db:
             assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 72
-        alternative_source.fail = True
+        await service.refresh(NOW + timedelta(minutes=35))
+        assert (primary_source.calls, alternative_source.calls) == (2, 1)
+        with closing(sqlite3.connect(selector.store.path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 72
         await service.refresh(NOW + timedelta(hours=1))
-        assert (primary_source.calls, alternative_source.calls) == (2, 2)
+        assert (primary_source.calls, alternative_source.calls) == (3, 2)
+        with closing(sqlite3.connect(selector.store.path)) as db:
+            assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 144
+        alternative_source.fail = True
+        await service.refresh(NOW + timedelta(hours=2))
+        assert (primary_source.calls, alternative_source.calls) == (4, 3)
         assert service.issues["alternative_forecast"] == "fixture_outage"
-        assert service.timeline(NOW + timedelta(hours=1)).status == "ready"
+        assert service.timeline(NOW + timedelta(hours=2)).status == "ready"
 
     asyncio.run(scenario())
 

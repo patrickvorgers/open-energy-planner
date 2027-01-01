@@ -126,6 +126,7 @@ _FIELDS = {
     "Invalid phase assignment for the grid connection": "inverter_phase",
     "Invalid phase assignment": "inverter_phase",
     "Measurement roles must be disjoint": "duplicate_measurement",
+    "Choose different Home Assistant entities for island mode and the battery time limit override.": "battery_override_island_sensor",
     "The final inverter stage must match the AC rating": "inverter_curve_endpoint",
     "Inverter stage power must increase": "inverter_curve_order",
     "Inverter DC stage power must increase": "inverter_curve_dc_order",

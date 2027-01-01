@@ -28,6 +28,7 @@ MAX_FORECAST_ENERGY_WH = 10000000
 SECONDS_PER_HOUR = 3600
 WATT_HOURS_PER_KWH = 1000
 MAX_NATIVE_INTERVAL = timedelta(hours=1)
+RETAINED_FORECAST_MAX_AGE = timedelta(hours=2)
 SOLCAST_INTERVAL = timedelta(minutes=30)
 OPEN_METEO_INTERVAL = timedelta(minutes=15)
 FORECAST_HISTORY_ALLOWANCE = timedelta(days=1)
@@ -165,22 +166,28 @@ def _native_window(start, now, duration=timedelta()):
     return earliest <= start and start + duration <= latest
 
 
+def _bounded_provider(provider, observed):
+    """Drop aged-out history while preserving the original provider receipt and step boundaries."""
+    steps = []
+    earliest = observed - FORECAST_HISTORY_ALLOWANCE
+    for step in provider["steps"]:
+        start = datetime.fromisoformat(step["start"])
+        if start < earliest:
+            continue
+        if not _native_window(start, observed, timedelta(hours=step["duration_h"])):
+            return None
+        steps.append(step)
+    return {**provider, "steps": steps} if steps else None
+
+
 def _bounded_capture(groups):
     """Use the same observation time for the shared payload and each meter's coverage check."""
     observed = dt_util.utcnow()
-    bounded = [
-        group
-        for group in groups
-        if all(
-            _native_window(
-                datetime.fromisoformat(step["start"]),
-                observed,
-                timedelta(hours=step["duration_h"]),
-            )
-            for provider in group["providers"]
-            for step in provider["steps"]
-        )
-    ]
+    bounded = []
+    for group in groups:
+        providers = [_bounded_provider(provider, observed) for provider in group["providers"]]
+        if all(providers):
+            bounded.append({**group, "providers": providers})
     return {"observed_at": observed.isoformat(), "groups": bounded}
 
 
@@ -318,6 +325,7 @@ class _ProviderWatch:
     cancel: Callable[[], None] | None = None
     refreshed_at: datetime | None = None
     last_marker: datetime | None = None
+    last_forecast: dict | None = None
 
 
 class SolarForecastBridge:
@@ -425,7 +433,7 @@ class SolarForecastBridge:
             return None
         read = await self._read_provider(entry, adapter, provider, now)
         if read is None:
-            return None
+            return self._retained_provider(entry, adapter, provider, now)
         watch, steps = read
         refreshed = watch.refreshed_at
         if (
@@ -433,7 +441,7 @@ class SolarForecastBridge:
             and _refresh_marker(adapter, watch.coordinator) != watch.last_marker
         ):
             refreshed = None
-        return {
+        forecast = {
             "adapter": provider["adapter"],
             "entry_id": entry.entry_id,
             "configuration": provider,
@@ -442,6 +450,25 @@ class SolarForecastBridge:
             "provider_issued_at": None,
             "provider_refreshed_at": refreshed.isoformat() if refreshed else None,
         }
+        if refreshed is not None:
+            watch.last_forecast = forecast
+        return forecast
+
+    def _retained_provider(self, entry, adapter, provider, now):
+        """Keep the original receipt through a confirmed transient coordinator failure."""
+        watch = self.watches.get(entry.entry_id)
+        if watch is None or watch.last_forecast is None or watch.coordinator.last_update_success:
+            return None
+        try:
+            self._matching_provider_coordinator(entry, adapter, watch, provider)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return None
+        refreshed = datetime.fromisoformat(watch.last_forecast["provider_refreshed_at"])
+        return (
+            watch.last_forecast
+            if refreshed <= now < refreshed + RETAINED_FORECAST_MAX_AGE
+            else None
+        )
 
     async def _read_provider(self, entry, adapter, provider, now):
         """Accept cached forecast steps only if the watched provider stays the same across capture."""
@@ -458,13 +485,19 @@ class SolarForecastBridge:
 
     def _verified_provider_cache(self, entry, adapter, watch, provider):
         """Check that the watched cache is healthy and still matches the accepted Energy link."""
-        coordinator = adapter.coordinator(self.hass, entry)
-        if coordinator is not watch.coordinator or not coordinator.last_update_success:
+        coordinator = self._matching_provider_coordinator(entry, adapter, watch, provider)
+        if not coordinator.last_update_success:
             raise ValueError("Solar forecast coordinator unavailable")
+        return coordinator.data
+
+    def _matching_provider_coordinator(self, entry, adapter, watch, provider):
+        """Keep cached receipts bound to the exact selected entry and coordinator."""
+        coordinator = adapter.coordinator(self.hass, entry)
         if (
-            self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+            coordinator is not watch.coordinator
+            or self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
             or _configuration_revision(entry) != watch.configuration_revision
             or CONFIGURATION_ADAPTERS[entry.domain](entry) != provider
         ):
             raise ValueError("Solar forecast configuration changed")
-        return coordinator.data
+        return coordinator

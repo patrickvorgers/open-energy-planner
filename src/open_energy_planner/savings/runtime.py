@@ -10,6 +10,15 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
 
+from .meter_timing import (
+    TIMING_GAP,
+    TIMING_ISSUE,
+    admit_timing,
+    boundary_key,
+    charge_meters,
+    read_timing,
+    retain_timing,
+)
 from .model import (
     MAX_BATCH_INTERVALS,
     MISSING_MEASUREMENTS,
@@ -26,9 +35,11 @@ EVALUATION_HEAD = "head.json"
 
 # Only fixed owned guidance is public. Other caught exceptions may contain stored or driver values.
 PENDING_SETTLEMENT_MESSAGES = {
+    "Historical effective tariffs are unavailable": "Measured financial savings require historical effective tariffs. The current tariff source provides prices for planning.",
     "Historical market identity is unresolved": "The historical electricity market or currency cannot be confirmed for some measurements. Those intervals are excluded from cash savings.",
     "Historical market identity changed": "Some measurements belong to a different historical electricity market or currency. Those intervals are excluded from cash savings.",
     "Without-battery comparison requires measured AC solar energy": "The solar source measures DC energy. A without-battery cash comparison requires measured AC solar energy at the household boundary.",
+    TIMING_ISSUE: TIMING_GAP,
     "Published price coverage is missing": "Published electricity prices are missing for this measurement interval.",
 }
 SETTLEMENT_VALIDATION_MESSAGES = ("Contract coverage is missing",)
@@ -84,7 +95,11 @@ def _settlement_frames(pending, body, now):
     if not isinstance(body, dict) or body.get("request_version") != pending["version"]:
         raise ValueError("Settlement request changed")
     sparse = "scanned_until" in body
-    frames = _parse_capture_frames(body, sparse=sparse)
+    frames = (
+        _parse_timing_receipt(body)
+        if pending.get("battery_timing")
+        else _parse_capture_frames(body, sparse=sparse)
+    )
     start, end = (
         datetime.fromisoformat(pending["start"]),
         datetime.fromisoformat(pending["end"]),
@@ -94,11 +109,28 @@ def _settlement_frames(pending, body, now):
     return frames, start, scanned
 
 
+def _parse_timing_receipt(body):
+    """Keep auxiliary timing evidence separate from ordinary immutable frame receipts."""
+    if set(body) != {
+        "request_version",
+        "frames",
+        "imports",
+        "exports",
+        "scanned_until",
+        "battery_timing",
+    }:
+        raise ValueError("Invalid battery timing response")
+    if body["frames"] != []:
+        raise ValueError("Invalid battery timing response")
+    return ()
+
+
 def _parse_capture_frames(body, *, sparse):
     """Require the exact bounded response shape and decode each measured frame."""
-    if set(body) != {"request_version", "frames", "imports", "exports"} | (
-        {"scanned_until"} if sparse else set()
-    ):
+    keys = {"request_version", "frames", "imports", "exports"}
+    if sparse:
+        keys.add("scanned_until")
+    if set(body) != keys:
         raise ValueError("Invalid settlement response")
     frames = body["frames"]
     if (
@@ -201,6 +233,27 @@ def capture_start(instant):
     return boundary if instant == boundary else boundary + SETTLEMENT_INTERVAL
 
 
+def _timing_boundaries(gaps, first, last):
+    """Yield the left edges of recoverable quarters whose full pair fits the day."""
+    for gap in gaps:
+        if gap["reason"] != TIMING_GAP:
+            continue
+        boundary = max(first, capture_start(datetime.fromisoformat(gap["start"])))
+        gap_end = datetime.fromisoformat(gap["end"])
+        while boundary < gap_end and boundary + SETTLEMENT_INTERVAL <= last:
+            yield boundary
+            boundary += SETTLEMENT_INTERVAL
+
+
+@dataclass(frozen=True)
+class CaptureWindow:
+    """Distinguish a normal meter capture from a repair of retained intervals."""
+
+    start: datetime
+    end: datetime
+    timing_context: dict | None = None
+
+
 @dataclass(frozen=True)
 class SettlementRequest:
     """Group one captured settlement request without changing source ownership."""
@@ -242,15 +295,21 @@ class SavingsRuntime:
         window = self._capture_window(now, location)
         if window is None:
             return None
-        start, end = window
+        start, end = window.start, window.end
         bindings = {
             "terms": [asdict(energy_term) for energy_term in demand.terms],
             "solar": [asdict(source) for source in solar.sources],
             "batteries": [asdict(battery) for battery in settings.batteries],
         }
-        bindings, market_identity = self._capture_context(start, bindings)
-        end = self._capture_end(start, end, bindings, market_identity)
+        if window.timing_context is None:
+            bindings, market_identity = self._capture_context(start, bindings)
+            end = self._capture_end(start, end, bindings, market_identity)
+        else:
+            bindings = window.timing_context["bindings"]
+            market_identity = window.timing_context.get("market_identity")
         request = {"start": start.isoformat(), "end": end.isoformat(), "bindings": bindings}
+        if window.timing_context is not None:
+            request["battery_timing"] = window.timing_context["battery_timing"]
         if market_identity:
             request["market_identity"] = market_identity
         request["version"] = version(request)
@@ -270,7 +329,7 @@ class SavingsRuntime:
         )
         if start >= end:
             return self._missing_capture(now, location)
-        return start, end
+        return CaptureWindow(start, end)
 
     def _capture_context(self, start, bindings):
         """Borrow the exact historical bindings and market from one cached plan context."""
@@ -355,7 +414,7 @@ class SavingsRuntime:
         return self.store.day(after=first, before=last, finalized=False)
 
     def _recoverable_gap(self, report, cursor, recorded_until):
-        """Find the first absent measurement span in this report's bounded recovery window."""
+        """Rotate both recovery kinds by time so an unfillable gap cannot starve the other."""
         for gap in report["scenarios"]["actual"]["missing"]:
             if gap["reason"] != MISSING_MEASUREMENTS:
                 continue
@@ -367,8 +426,47 @@ class SavingsRuntime:
             )
             missing = self._first_unretained_span(start, end)
             if missing is not None:
-                return missing
+                timing = self._recoverable_timing(report, cursor, missing[0])
+                return timing or CaptureWindow(*missing)
+        return self._recoverable_timing(report, cursor, recorded_until)
+
+    def _recoverable_timing(self, report, cursor, recorded_until):
+        """Request one completed adjacent pair for a still-provisional comparison gap."""
+        gaps = report["scenarios"].get("without_battery", {}).get("missing", ())
+        if not any(gap["reason"] == TIMING_GAP for gap in gaps):
+            return None
+        evidence = read_timing(self.documents)
+        earliest = max(cursor, datetime.fromisoformat(report["start"]))
+        first = capture_start(earliest) + SETTLEMENT_INTERVAL
+        last = min(recorded_until, datetime.fromisoformat(report["end"]))
+        for boundary in _timing_boundaries(gaps, first, last):
+            start, end = boundary - SETTLEMENT_INTERVAL, boundary + SETTLEMENT_INTERVAL
+            context = self._timing_context(start, boundary, end)
+            if context is None:
+                continue
+            captured = evidence.get(boundary_key(boundary), {})
+            missing = {
+                meter: power
+                for meter, power in charge_meters(context["bindings"]).items()
+                if meter not in captured
+            }
+            if missing:
+                return CaptureWindow(
+                    start, end, timing_context={**context, "battery_timing": missing}
+                )
         return None
+
+    def _timing_context(self, start, boundary, end):
+        """Use exactly two intact recorded quarters and their original meter bindings."""
+        rows = self.store.frames(start, end=end, limit=3)
+        if len(rows) != 2 or rows[0]["context"] != rows[1]["context"]:
+            return None
+        context = rows[0]["context"]
+        for row, (left, right) in zip(rows, ((start, boundary), (boundary, end)), strict=True):
+            frame = parse_frame(row["frame"])
+            if frame.start != left or frame.end != right or frame.quality != "recorded":
+                return None
+        return context
 
     def _first_unretained_span(self, start, end):
         """Skip retained frames, including across pages, without moving the recovery cursor."""
@@ -410,9 +508,10 @@ class SavingsRuntime:
             location: Optional installation coordinates/timezone for later billing.
 
         Returns:
-            None after immutable frames and capture.json have committed in one
-            transaction. Capture acceptance does not resolve an outstanding
-            financial or prerequisite issue. Its owner confirms recovery.
+            None after committing the receipt. Ordinary receipts archive frames
+            and update capture.json. Timing receipts retain matching witnesses and
+            update recovery.json, preserving both the original frames and
+            capture.json. The accounting worker confirms financial recovery.
 
         Raises:
             ValueError: Request identity, interval coverage, contiguity, quarter
@@ -426,6 +525,9 @@ class SavingsRuntime:
         """
         frames, start, scanned = _settlement_frames(pending, body, now)
         _validate_meter_bindings(pending["bindings"], body, frames)
+        if pending.get("battery_timing"):
+            self._receive_timing(pending, body, (start, scanned))
+            return
         context = json.loads(
             json.dumps(
                 {
@@ -455,6 +557,27 @@ class SavingsRuntime:
             self.documents.write("capture.json", {"end": max(previous, scanned).isoformat()})
             if start < previous:
                 self.documents.write("recovery.json", {"end": scanned.isoformat()})
+
+    def _receive_timing(self, pending, body, window):
+        """Commit a comparison witness and recovery cursor independently of raw quarter frames."""
+        start, scanned = window
+        boundary = start + SETTLEMENT_INTERVAL
+        if (
+            start != quarter(start)
+            or scanned != boundary + SETTLEMENT_INTERVAL
+            or scanned != datetime.fromisoformat(pending["end"])
+        ):
+            raise ValueError("Invalid battery timing window")
+        admitted = admit_timing(pending, body["battery_timing"], start, scanned)
+        rows = self.store.frames(boundary, end=scanned, limit=1) if admitted else []
+        frame = parse_frame(rows[0]["frame"]) if rows else None
+        provisional = self.store.day(finalized=False) if frame is not None else None
+        with self.documents.transaction():
+            if provisional is not None and frame.start == boundary:
+                retain_timing(
+                    self.documents, frame, admitted, datetime.fromisoformat(provisional["start"])
+                )
+            self.documents.write("recovery.json", {"end": scanned.isoformat()})
 
     def overview(self, start, end, revision=None):
         """Filter stored nonoverlapping results. Never reset either scenario or run a historical optimizer."""

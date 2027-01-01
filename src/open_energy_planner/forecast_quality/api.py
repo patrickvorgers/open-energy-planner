@@ -214,14 +214,13 @@ def register(
                             )
                     if zone:
                         if events:
-                            from zoneinfo import ZoneInfo
-
-                            local_day = now.astimezone(ZoneInfo(zone)).date()
+                            local_zone = await asyncio.to_thread(ZoneInfo, zone)
+                            local_day = now.astimezone(local_zone).date()
                             next_midnight = datetime.combine(
-                                local_day + timedelta(days=1), datetime.min.time(), ZoneInfo(zone)
+                                local_day + timedelta(days=1), datetime.min.time(), local_zone
                             )
-                            forecast_start, forecast_end = day_window(
-                                next_midnight.date().isoformat(), zone
+                            forecast_start, forecast_end = await asyncio.to_thread(
+                                day_window, next_midnight.date().isoformat(), zone
                             )
                             events.scheduled(
                                 "forecast-quality",
@@ -356,7 +355,7 @@ def register(
         before = request.query.get("before")
         try:
             if before is not None:
-                day_window(before, zone)
+                await asyncio.to_thread(day_window, before, zone)
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid calendar day") from None
         try:
@@ -372,9 +371,10 @@ def register(
             now = datetime.now(UTC)
             solar_feedback = feedback_snapshot()
         if day is None:
-            day = (now.astimezone(ZoneInfo(zone)).date() - timedelta(days=1)).isoformat()
+            local_zone = await asyncio.to_thread(ZoneInfo, zone)
+            day = (now.astimezone(local_zone).date() - timedelta(days=1)).isoformat()
         try:
-            day_window(day, zone)
+            await asyncio.to_thread(day_window, day, zone)
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid calendar day") from None
         try:

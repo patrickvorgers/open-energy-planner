@@ -30,10 +30,10 @@ def fixed_dispatch(power_w, routes, *, grid_connected):
     )
 
 
-def grid_dispatch(battery):
+def grid_dispatch(charge_limit_w, discharge_limit_w):
     """Publish independent terminal ceilings for local correction in either direction."""
-    charge_w = floor(battery.charge_limit_w)
-    discharge_w = floor(battery.discharge_limit_w)
+    charge_w = floor(charge_limit_w)
+    discharge_w = floor(discharge_limit_w)
     return _dispatch(
         "dynamic_power",
         "follow_grid_target",

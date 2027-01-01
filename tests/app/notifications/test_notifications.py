@@ -16,8 +16,8 @@ from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.planning import PlanningCoordinator
 from open_energy_planner.synthetic import capture
+from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_app import running
 from tests.app.demand.test_demand_app import definition
 from tests.app.forecast.support.http import configure_forecasts, running_forecasts
 from tests.app.history.test_history_app import prepare
@@ -44,22 +44,13 @@ def test_negative_export_difference_is_advisory_and_clears_on_recovery():
     assert notification_document("ready", "validated", None)["notifications"] == []
 
 
-async def _enable_retired_export_rule(session, url, body):
+async def _enable_retired_export_rule(session, url, contract, body):
     """Keep the original rule's uninitialized history alongside the current request."""
-    contract = settings()
-    contract["bonuses"] = [
-        {
-            "rule_id": identity,
-            "effective_from": effective,
-            "rate_formula": "0.04",
-            "cap_kwh": 100000,
-            "timezone": "UTC",
-        }
-        for identity, effective in (
-            ("retired", "2026-01-01T00:00:00+00:00"),
-            ("solar", "2026-02-01T00:00:00+00:00"),
-        )
-    ]
+    current_rule = contract["bonuses"][0]
+    retired_start = datetime.fromisoformat(current_rule["effective_from"]) - timedelta(days=1)
+    contract["bonuses"].insert(
+        0, current_rule | {"rule_id": "retired", "effective_from": retired_start.isoformat()}
+    )
     async with session.get(url + "/v1/contracts") as response:
         contract["expected_version"] = (await response.json())["version"]
     async with session.put(url + "/v1/contracts", json=contract) as response:
@@ -130,9 +121,9 @@ def test_negative_export_notification_uses_real_accepted_endpoint_evidence(
 
     async def scenario():
         async with running(tmp_path, with_export=True) as (session, url):
-            _request, body = await prepare(session, url)
+            contract, _request, body = await prepare(session, url)
             if retired_rule:
-                await _enable_retired_export_rule(session, url, body)
+                await _enable_retired_export_rule(session, url, contract, body)
             rows = body["statistics"][0]["hours"]
             rows[:] = [rows[0], rows[-1]]
             reference = rows[0][1]
@@ -269,7 +260,7 @@ def test_bonus_rejection_is_actionable_deduplicated_and_clears_after_recovery(tm
 
     async def scenario():
         async with running(tmp_path, with_export=True) as (session, url):
-            _request, valid = await prepare(session, url)
+            _contract, _request, valid = await prepare(session, url)
             broken = deepcopy(valid)
             broken["statistics"][0]["hours"][0][1] = True
             for _ in range(2):

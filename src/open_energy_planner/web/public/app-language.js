@@ -88,6 +88,16 @@ const DYNAMIC_MESSAGES = [
         values: match => [directMessage(match[1])],
     },
     {
+        pattern: /^Recent forecasts are missing for part of the horizon\. Planning can use older prices from (.+) while refresh retries\.$/,
+        template: "Recent forecasts are missing for part of the horizon. Planning can use older prices from {0} while refresh retries.",
+        values: match => [match[1]],
+    },
+    {
+        pattern: /^No current forecast has been available from (.+) for at least 24 hours\. Planning can continue wherever prices from other sources are available\.$/,
+        template: "No current forecast has been available from {0} for at least 24 hours. Planning can continue wherever prices from other sources are available.",
+        values: match => [match[1]],
+    },
+    {
         pattern: /^The captured readings for (.+) expired before the plan could be published\. Planning retries automatically\. If this keeps happening, check these sensors and their bindings in Installation\.$/,
         template: "The captured readings for {0} expired before the plan could be published. Planning retries automatically. If this keeps happening, check these sensors and their bindings in Installation.",
         values: match => [translatedMeasurementRoles(match[1])],

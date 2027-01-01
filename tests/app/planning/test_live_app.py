@@ -15,10 +15,8 @@ from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
-from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import (
     DEFAULT_FINANCIAL_TOLERANCE,
-    SolveOptions,
     SolvePhase,
     SolveProgress,
     SolveResult,
@@ -27,6 +25,7 @@ from open_energy_planner.optimization.domain import (
 )
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.planning.solver_support import Solver
 from tests.database.support.archive import list_plans, read_plan, read_state
 from tests.ha_contract.test_observation_inputs import (
     basis,
@@ -171,16 +170,6 @@ class FutureSource:
                 intervals=self.future.problem.intervals,
                 batteries=(replace(unit, battery=replace(unit.battery, initial_kwh=soc / 100)),),
             ),
-        )
-
-
-class Solver:
-    """Adapt real whole-watt HiGHS arithmetic to the asynchronous app-test port."""
-
-    async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
-        """Solve the supplied immutable problem with production whole-watt constraints."""
-        return HighsSolver().solve(
-            problem, SolveOptions(strategy=strategy, financial_tolerance=financial_tolerance)
         )
 
 
@@ -917,9 +906,11 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("sensor_fault", [False, True])
+@pytest.mark.parametrize(
+    ("sensor_fault", "stale_prices"), [(False, False), (True, False), (False, True)]
+)
 def test_installation_save_replans_once_from_current_measurements(
-    tmp_path, monkeypatch, sensor_fault
+    tmp_path, monkeypatch, sensor_fault, stale_prices
 ):
     """Announce synchronization and recalculate off schedule only after usable current inputs."""
     from open_energy_planner.live_inputs import LiveInputs
@@ -955,18 +946,18 @@ def test_installation_save_replans_once_from_current_measurements(
 
     @asynccontextmanager
     async def prices(engine):
-        """Supply fresh cached prices for a complete planning horizon."""
+        """Supply fresh or bounded older cached prices for the planning horizon."""
         now = datetime.now(UTC)
         start = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
         quarter = timedelta(minutes=15)
+        kind = PriceKind.FORECAST if stale_prices else PriceKind.PUBLISHED
+        expiry = now - timedelta(minutes=1) if stale_prices else None
         points = tuple(
-            PricePoint(
-                start + index * quarter, start + (index + 1) * quarter, 0.2, PriceKind.PUBLISHED, 15
-            )
+            PricePoint(start + index * quarter, start + (index + 1) * quarter, 0.2, kind, 15)
             for index in range(192)
         )
         store = PriceStore(SqlDocuments(engine, "prices"))
-        store.save((PriceSeries("price-fixture", "NL", "EUR", now, now, None, points),))
+        store.save((PriceSeries("price-fixture", "NL", "EUR", now, now, expiry, points),))
         yield PriceService("NL", None, None, store)
 
     async def scenario():
@@ -991,6 +982,8 @@ def test_installation_save_replans_once_from_current_measurements(
             ) as response:
                 assert response.ok, await response.text()
             first = (await wait_ready(session, url))["plan"]
+            if stale_prices:
+                await assert_stale_notice(session, url)
             revision = initial["installation"]["configuration"]["version"]
             async with session.put(
                 url + "/v1/installation",
@@ -1027,17 +1020,7 @@ def test_installation_save_replans_once_from_current_measurements(
                 assert response.status == 409
             if sensor_fault:
                 await assert_sensor_blocker(session, url, current)
-            future.available = False
-            async with session.post(
-                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
-            ) as response:
-                assert response.ok, await response.text()
-                assert (await response.json())["plan"] is None
-            future.available = True
-            async with session.post(
-                url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
-            ) as response:
-                assert response.ok, await response.text()
+            await restore_forecast(future, session, url, current)
             updated = (await wait_ready(session, url))["plan"]
             assert updated["config_revision"] == current.revision
             assert updated["plan_id"] != first["plan_id"]
@@ -1047,6 +1030,28 @@ def test_installation_save_replans_once_from_current_measurements(
             ) as response:
                 assert response.ok, await response.text()
             assert len(list_plans(tmp_path)) == 2
+
+    async def restore_forecast(future, session, url, current):
+        """Exercise the normal submission path before and after the forecast recovers."""
+        future.available = False
+        async with session.post(
+            url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+        ) as response:
+            assert response.ok, await response.text()
+            assert (await response.json())["plan"] is None
+        future.available = True
+        async with session.post(
+            url + "/v1/observations", json=report_body(current, now=datetime.now(UTC))
+        ) as response:
+            assert response.ok, await response.text()
+
+    async def assert_stale_notice(session, url):
+        """The accepted fallback is visible as a notice without blocking a new plan."""
+        async with session.get(url + "/v1/notifications") as response:
+            notices = (await response.json())["notifications"]
+        (notice,) = [row for row in notices if row["code"] == "market_price_forecast_stale"]
+        assert "price-fixture" in notice["message"]
+        assert notice["blocks"] == []
 
     async def assert_sensor_blocker(session, url, current):
         """A matching report with a missing reading names the source and still blocks planning."""
@@ -1204,11 +1209,12 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     """Drive both actual poll loops and keep only their forecast availability under test control."""
     from open_energy_planner import app
     from open_energy_planner.demand import basis as demand_basis
+    from open_energy_planner.installation import forecast_policy
     from open_energy_planner.solar import api as solar_api
 
     poll_checks = {"demand": 0, "solar": 0}
     admitted = {"demand": 0, "solar": 0}
-    usable = True
+    usable, demand_due = True, False
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -1244,12 +1250,13 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     monkeypatch.setattr(app, "FORECAST_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(demand_basis, "forecast_usable", demand_usable)
+    monkeypatch.setattr(forecast_policy, "forecast_refresh_due", lambda _forecast, _now: demand_due)
     monkeypatch.setattr(solar_api, "_forecast_flags", solar_flags)
     monkeypatch.setattr(app.DemandRuntime, "job", demand_job)
     monkeypatch.setattr(app.SolarRuntime, "job", solar_job)
 
     async def scenario():
-        nonlocal usable
+        nonlocal usable, demand_due
         async with running_app(tmp_path, FutureSource(), HeldSolver()) as (session, url):
             await wait_for_workers(admitted, admitted.copy())
             config = (await configure(session, url))["measurement_config"]
@@ -1259,6 +1266,11 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
                 before = admitted.copy()
                 await wait_for_workers(poll_checks, poll_checks.copy(), increments=4)
                 assert admitted == before
+
+                demand_due = True
+                await wait_for_workers(poll_checks, poll_checks.copy(), increments=4)
+                assert admitted["demand"] > before["demand"]
+                assert admitted["solar"] == before["solar"]
 
                 usable = False
                 await wait_for_workers(admitted, before)

@@ -29,25 +29,9 @@ from open_energy_planner.solar.calculation.model import SolarConfiguration, Sola
 from open_energy_planner.synthetic import capture
 from tests.app.forecast.support.basis import forecast_basis
 from tests.app.installation.support.problems import installation_problem
+from tests.ha_contract.support.observations import configuration
 
 NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
-
-
-def configuration(*, battery=True, optional=False):
-    """Build explicit typed sensor bindings with or without battery measurements."""
-    bindings = [{"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}]
-    if battery:
-        bindings.extend(
-            [
-                {"key": "battery.soc", "entity_id": "sensor.soc", "quantity": "soc"},
-                {"key": "battery.power", "entity_id": "sensor.battery", "quantity": "power"},
-            ]
-        )
-    if optional:
-        bindings.append(
-            {"key": "pv.power", "entity_id": "sensor.pv", "quantity": "power", "required": False}
-        )
-    return parse_configuration({"bindings": bindings}, revision="sources-1")
 
 
 def report_body(config=None, *, now=NOW, soc=50):
@@ -104,6 +88,74 @@ def test_source_configuration_rejects_ambiguous_contracts(change):
     raw["bindings"][0].update(change)
     with pytest.raises((ValueError, TypeError)):
         parse_configuration(raw)
+
+
+@pytest.mark.parametrize(
+    "role,label",
+    [
+        ("grid.island_mode", "island mode"),
+        ("battery.home.skip", "battery power override"),
+    ],
+)
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"quantity": "power", "entity_id": "sensor.wrong"},
+        {"required": True},
+        {"timestamp_attribute": "sample_at"},
+    ],
+)
+def test_binary_binding_errors_name_the_actual_role(role, label, fault):
+    """Both the planner and HA reject the same invalid contract with the correct diagnosis."""
+    document = configuration_document(configuration(battery=False))
+    document["bindings"].append(
+        {
+            "key": role,
+            "entity_id": "binary_sensor.on_off",
+            "quantity": "binary",
+            "required": False,
+            "multiplier": 1,
+            "maximum_age_s": 300,
+            "timestamp_attribute": None,
+            **fault,
+        }
+    )
+    message = f"Invalid {label} source binding"
+    with pytest.raises(ValueError, match=message):
+        parse_configuration(document)
+    with pytest.raises(ValueError, match=message):
+        ObservationBridge({}, document)
+
+
+def test_island_sensor_cannot_also_override_battery_limits():
+    """Both components reject the shared island source and permit a shared battery override."""
+    document = configuration_document(configuration(battery=False))
+    island = {
+        "key": "grid.island_mode",
+        "entity_id": "binary_sensor.island",
+        "quantity": "binary",
+        "required": False,
+        "multiplier": 1,
+        "maximum_age_s": 300,
+        "timestamp_attribute": None,
+    }
+    override = {**island, "key": "battery.home.skip"}
+    document["bindings"].extend((island, override))
+    message = "Choose different Home Assistant entities"
+    with pytest.raises(ValueError, match=message):
+        parse_configuration(document)
+    with pytest.raises(ValueError, match=message):
+        ObservationBridge({}, document)
+
+    override["entity_id"] = "input_boolean.skip_battery_limits"
+    document["bindings"].append({**override, "key": "battery.garage.skip"})
+    assert len(parse_configuration(document).bindings) == 4
+    bridge = ObservationBridge({}, document)
+    assert bridge.island_entity == "binary_sensor.island"
+    assert bridge.battery_override_sources == {
+        "home": "input_boolean.skip_battery_limits",
+        "garage": "input_boolean.skip_battery_limits",
+    }
 
 
 @pytest.mark.parametrize("role", ["household.power", "pv.power"])
@@ -1283,17 +1335,27 @@ def test_command_grace_cannot_outlive_real_forecast_expiry():
 
 
 @pytest.mark.parametrize(
-    ("second_kwh", "grid_w", "expected"),
-    [(6, 1500, False), (6.99, 2499, False), (7, 1500, True), (6, 2500, True)],
+    ("second_kwh", "grid_w", "startup_allowance", "expected"),
+    [
+        (6, 1500, 0, False),
+        (6.99, 2499, 0, False),
+        (7, 1500, 0, True),
+        (6, 2500, 0, True),
+        (6, 2500, 1100, True),
+        (6, 400, 1100, False),
+        (6, -600, 1100, True),
+        (7, 400, 1100, True),
+    ],
 )
 @pytest.mark.parametrize("legacy_grid_flow", [False, True])
 def test_installation_deviation_maps_two_independent_battery_trajectories(
-    second_kwh, grid_w, expected, legacy_grid_flow
+    second_kwh, grid_w, startup_allowance, expected, legacy_grid_flow
 ):
     """Halfway: 10kWh battery 5 to 7.5 predicts 6.25. 20kWh battery 8 to 4 predicts 6.
 
     Grid (.5-.125)/.25*1000 is 1500W. Reordered device IDs must preserve these
     trajectories: a 1kWh second-battery error is five points. 1000W grid error is material.
+    A pending 1100W EV start explains 1100W less grid demand, never extra demand or a battery error.
     """
     from types import SimpleNamespace
 
@@ -1334,7 +1396,11 @@ def test_installation_deviation_maps_two_independent_battery_trajectories(
             }
         ]
     }
-    live = LiveInputs(SimpleNamespace(published=(original, document)), None)
+    live = LiveInputs(
+        SimpleNamespace(published=(original, document)),
+        None,
+        ev=SimpleNamespace(startup_grid_allowance=lambda *_: startup_allowance),
+    )
     body = report_body(now=halfway)
     body["readings"][0]["value"] = grid_w
     live.report = parse_report(body, configuration(), halfway)

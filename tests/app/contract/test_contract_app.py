@@ -13,14 +13,12 @@ from aiohttp import ClientSession, web
 from open_energy_planner.app import create_app
 from open_energy_planner.contracts import api as contract_api
 from open_energy_planner.contracts.storage import ContractStore
-from open_energy_planner.home_assistant.observations import PlanningBasis
-from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.counters import CounterStore
+from tests.app.contract.support.http import TOKEN, CachedFuture, running
+from tests.app.contract.support.pricing import price_series
 from tests.app.contract.support.settings import settings
-from tests.app.contract.test_contract_prices import price_series
-from tests.app.installation.support.problems import installation_problem
 from tests.app.planning.test_live_app import Solver, configure, send, wait_ready
 from tests.database.support.archive import (
     corrupt_document,
@@ -36,8 +34,6 @@ from tests.ha_contract.test_observation_inputs import (
     configuration_document,
     report_body,
 )
-
-TOKEN = "local-test-only-0123456789abcdef"
 
 
 @pytest.mark.parametrize("cancel_count", [1, 2])
@@ -153,88 +149,22 @@ def test_cancelled_contract_write_installs_successful_revision_before_exiting(
     asyncio.run(scenario())
 
 
-class CachedFuture:
-    """Provide declared energy forecasts. The production contract adapter must supply rates."""
-
-    def __init__(self, now):
-        """Initialize a two-quarter fixture with deliberately incorrect placeholder tariffs."""
-        self.problem = installation_problem(
-            (
-                Interval(now, 0.25, 999, 999, load_kwh=0.25),
-                Interval(now + timedelta(minutes=15), 0.25, 999, 999),
-            ),
-            battery=Battery(1, 0.5, charge_limit_w=0, discharge_limit_w=0),
-        )
-
-    def current(self, config, now, *, report=None):
-        """Expose immutable forecasts and limits without pretending they are production predictions."""
-        return PlanningBasis(
-            config.revision,
-            "test-energy-forecast",
-            "placeholder",
-            now + timedelta(minutes=30),
-            self.problem,
-        )
-
-
-@asynccontextmanager
-async def running(path, *, with_export=False):
-    """Run the real app with isolated cached sources and no external provider or physical device calls."""
-    now = datetime.now(UTC)
-    original = price_series()
-    shift = now - original.points[0].start
-    series = replace(
-        original,
-        received_at=now,
-        issued_at=now,
-        points=tuple(
-            replace(point, start=point.start + shift, end=point.end + shift)
-            for point in original.points
-        ),
-    )
-    store = make_store(path, PriceStore)
-    store.save((series,))
-
-    @asynccontextmanager
-    async def prices(_database_engine):
-        """Yield accepted typed prices without enabling network retrieval."""
-        yield PriceService("NL", None, None, store)
-
-    future = CachedFuture(now)
-    if with_export:
-        future.problem = installation_problem(
-            tuple(
-                replace(step, pv_kwh=pv)
-                for step, pv in zip(future.problem.intervals, (0.75, 1), strict=True)
-            ),
-            battery=future.problem.batteries[0].battery,
-        )
-    runner = web.AppRunner(
-        create_app(
-            path,
-            TOKEN,
-            source="home_assistant",
-            basis_source=future,
-            solver=Solver(),
-            price_factory=prices,
-        )
-    )
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
-    try:
-        async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-            yield session, url
-    finally:
-        await runner.cleanup()
-
-
-def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_path):
+def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_path, monkeypatch):
     """Preview without writes, apply and correct rates, then preserve the original validated plan and rule revision."""
+
+    parser = contract_api.parse_contract
+    parser_threads = []
+
+    def track_parser(*args, **kwargs):
+        """Observe the thread while running the production contract parser."""
+        parser_threads.append(threading.get_ident())
+        return parser(*args, **kwargs)
+
+    monkeypatch.setattr(contract_api, "parse_contract", track_parser)
 
     async def scenario():
         """Exercise authenticated settings, measured-state assembly, real HiGHS validation and immutable plan history."""
+        event_loop_thread = threading.get_ident()
         async with running(tmp_path) as (session, url):
             state = await configure(session, url)
             await send(session, url, state["measurement_config"])
@@ -242,6 +172,7 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                 assert (await response.json())["planning"]["reason"] == "contract_not_configured"
             body = settings()
             body["periods"][0]["name"] = "Read-only projection probe"
+            parser_threads.clear()
             async with session.post(url + "/v1/contracts/preview", json=body) as response:
                 assert response.status == 200
                 preview = await response.json()
@@ -257,10 +188,13 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
                     "buy_price": 0.121,
                     "sell_price": -0.02,
                 }
+            assert len(parser_threads) == 1 and parser_threads[0] != event_loop_thread
             assert not list_documents(tmp_path, "contracts")
+            parser_threads.clear()
             async with session.put(url + "/v1/contracts", json=body) as response:
                 assert response.status == 200
                 saved = await response.json()
+            assert len(parser_threads) == 1 and parser_threads[0] != event_loop_thread
             async with session.post(url + "/v1/mcp-access", json={}) as response:
                 assert response.status == 200
                 read_token = (await response.json())["token"]
@@ -361,6 +295,90 @@ def test_invalid_contract_api_requests_do_not_mutate_settings(tmp_path, fault):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "guidance"),
+    [
+        ("import_formula", "market +", "Price rule 2: Correct the import formula."),
+        ("export_formula", "1 / market", "Price rule 2: Correct the export formula."),
+        (
+            "contract_start",
+            "2026-02-30T00:00:00+00:00",
+            "Price rule 2: Enter a valid contract start date.",
+        ),
+        (
+            "bonuses",
+            [
+                {
+                    "rule_id": "annual-cap",
+                    "effective_from": "2030-01-01T00:00:00+00:00",
+                    "rate_formula": "0.03",
+                    "cap_kwh": -1,
+                }
+            ],
+            "Bonus rule 1: Enter a valid annual export cap.",
+        ),
+        (
+            "bonuses",
+            [
+                {
+                    "rule_id": "negative-bonus",
+                    "effective_from": "2030-01-01T00:00:00+00:00",
+                    "rate_formula": "-0.03",
+                    "cap_kwh": 1000,
+                }
+            ],
+            "Bonus rule 1: Check the bonus settings.",
+        ),
+    ],
+)
+def test_new_contract_rule_reports_the_same_input_problem_in_preview_and_save(
+    tmp_path, field, value, guidance
+):
+    """Report the affected field on both routes, then accept the corrected new-year rule."""
+
+    async def scenario():
+        """Keep the saved revision through rejection and save the repaired draft."""
+        async with running(tmp_path) as (session, url):
+            async with session.put(url + "/v1/contracts", json=settings()) as response:
+                assert response.status == 200
+                saved = await response.json()
+
+            body = settings()
+            body["expected_version"] = saved["version"]
+            previous = body["periods"][0]
+            start = "2030-01-01T00:00:00+00:00"
+            previous["effective_until"] = start
+            new_rule = {
+                **previous,
+                "effective_from": start,
+                "effective_until": None,
+                "import_formula": "(market + 0.08802) * 1.21 + 0.020496",
+                "export_formula": "market",
+            }
+            body["periods"].append(new_rule)
+            invalid = (
+                {**body, "bonuses": value}
+                if field == "bonuses"
+                else {**body, "periods": [previous, {**new_rule, field: value}]}
+            )
+
+            for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
+                async with session.request(method, url + path, json=invalid) as response:
+                    assert response.status == 400
+                    assert await response.text() == guidance
+            assert read_current(tmp_path, ContractStore).version == saved["version"]
+
+            async with session.post(url + "/v1/contracts/preview", json=body) as response:
+                assert response.status == 200
+            async with session.put(url + "/v1/contracts", json=body) as response:
+                assert response.status == 200
+                corrected = await response.json()
+            assert corrected["periods"][1]["effective_from"] == start
+            assert corrected["periods"][1]["export_formula"] == "market"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("lookalike", [False, True])
 def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
     tmp_path, monkeypatch, caplog, lookalike
@@ -382,7 +400,11 @@ def test_invalid_price_rule_name_has_specific_preview_and_save_guidance(
         async with running(tmp_path) as (session, url):
             body = settings()
             body["periods"][0]["name"] = f"{sentinel}\nsecond line"
-            expected = "Invalid or unsupported contract formulas" if lookalike else guidance
+            expected = (
+                "Contract settings could not be validated. Check the rules and try again."
+                if lookalike
+                else guidance
+            )
             for method, path in (("POST", "/v1/contracts/preview"), ("PUT", "/v1/contracts")):
                 caplog.clear()
                 async with session.request(method, url + path, json=body) as response:

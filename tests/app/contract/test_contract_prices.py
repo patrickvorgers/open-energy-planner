@@ -2,18 +2,16 @@
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import TariffCalculator
-from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.wire import parse_contract
 from open_energy_planner.home_assistant.observations import (
     InputsUnavailable,
-    PlanningBasis,
     SnapshotAssembler,
 )
 from open_energy_planner.installation.commands import execution_document
@@ -22,19 +20,15 @@ from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.optimization.export_bonus import ExportBonus
 from open_energy_planner.planning_policy import planning_grid
-from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries, combine
-from open_energy_planner.prices.service import PriceService
-from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.prices.model import PriceKind, PricePoint, combine
+from tests.app.contract.support.pricing import NOW, Future, contract, input_source, price_series
 from tests.app.contract.support.settings import settings
-from tests.app.installation.support.problems import installation_problem
 from tests.database.support.archive import corrupt_document, make_store, read_document
 from tests.ha_contract.test_observation_inputs import (
     configuration,
     parse_report,
     report_body,
 )
-
-NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
@@ -55,66 +49,6 @@ def test_nextenergy_example_adds_the_inclusive_purchase_fee_after_vat(market, ex
     assert Formula("(market + 0.09161) * 1.21 + 0.0219").evaluate(market) == pytest.approx(
         expected, abs=1e-12
     )
-
-
-def contract(**kwargs):
-    """Create a revision already recorded before the deterministic planning clock."""
-    return parse_contract(settings(**kwargs), NOW - timedelta(hours=1))
-
-
-def price_series(values=(0.1, 0.4), *, minutes=15, kind=PriceKind.PUBLISHED):
-    """Supply explicit wholesale intervals with stable identity and native duration."""
-    return PriceSeries(
-        "price-fixture",
-        "NL",
-        "EUR",
-        NOW,
-        NOW,
-        None,
-        tuple(
-            PricePoint(
-                NOW + timedelta(minutes=minutes * index_item),
-                NOW + timedelta(minutes=minutes * (index_item + 1)),
-                value,
-                kind,
-                minutes,
-            )
-            for index_item, value in enumerate(values)
-        ),
-    )
-
-
-class Future:
-    """Supply declared future energy/limits while tariff placeholders must be overwritten."""
-
-    def __init__(self, intervals=None, *, battery=None):
-        """Freeze deterministic forecasts with conspicuously incorrect placeholder prices."""
-        self.problem = installation_problem(
-            intervals
-            or (
-                Interval(NOW, 0.25, 999, 999),
-                Interval(NOW + timedelta(minutes=15), 0.25, 999, 999),
-            ),
-            battery=battery,
-        )
-
-    def current(self, config, now, *, report=None):
-        """Return an independently named forecast revision and bounded freshness."""
-        return PlanningBasis(
-            config.revision,
-            "forecast-fixture",
-            "unused-placeholder",
-            NOW + timedelta(hours=1),
-            self.problem,
-        )
-
-
-def input_source(tmp_path, *, rules=None, series=None, future=None):
-    """Compose real price-cache orchestration and the contract adapter without network or HA."""
-    store = make_store(tmp_path, PriceStore)
-    store.save((series or price_series(),))
-    prices = PriceService("NL", None, None, store)
-    return ContractBasisSource(future or Future(), lambda: prices, lambda: rules or contract())
 
 
 def test_island_mode_does_not_require_export_counter_baseline(tmp_path):
@@ -441,6 +375,61 @@ def test_partial_step_and_shortened_price_horizon_preserve_energy_rates(tmp_path
     assert result.expiry_source == "Market prices from price-fixture"
 
 
+def test_fresh_tail_wins_then_recent_stale_prices_cover_missing_quarters(tmp_path):
+    """Build new executable tariffs from final rates, fresh alternatives and the bounded cached tail."""
+    end = NOW + timedelta(hours=1)
+    steps = tuple(
+        Interval(NOW + timedelta(minutes=15 * index), 0.25, 999, 999) for index in range(4)
+    )
+    published = price_series((0.1,))
+    source = input_source(tmp_path, series=published, future=Future(steps))
+    prices = source.prices()
+    old = replace(
+        price_series((0.2,) * 4, kind=PriceKind.FORECAST),
+        source_id="old-forecast",
+        expires_at=NOW,
+    )
+    recent = replace(
+        old,
+        source_id="fresh-forecast",
+        expires_at=end,
+        points=(replace(old.points[1], value=0.3),),
+    )
+    prices.series = (published, old, recent)
+    result = source.current(configuration(), NOW)
+    assert [rate.market_price for rate in result.tariff_evidence] == [0.1, 0.3, 0.2, 0.2]
+    assert result.valid_until == end
+    assert prices.timeline(NOW, allow_stale=True).stale_sources == ("old-forecast",)
+    assert prices.timeline(NOW).covered_until == NOW + timedelta(minutes=30)
+    prices.series = (published, replace(old, expires_at=NOW - timedelta(days=1)), recent)
+    shortened = source.current(configuration(), NOW)
+    assert len(shortened.problem.intervals) == 2
+
+
+def test_unused_forecast_does_not_affect_publication_deadline_or_price_version(tmp_path):
+    """Published command prices remain authoritative even when a reference forecast changes."""
+    source = input_source(tmp_path)
+    prices = source.prices()
+    old = replace(
+        price_series((0.9, 0.8), kind=PriceKind.FORECAST),
+        source_id="reference",
+        expires_at=NOW + timedelta(seconds=5),
+    )
+    prices.series = (*prices.series, old)
+    before = source.current(configuration(), NOW)
+    prices.series = (
+        prices.series[0],
+        replace(
+            old,
+            points=(replace(old.points[0], value=3.0), old.points[1]),
+        ),
+    )
+    after = source.current(configuration(), NOW)
+    assert before.valid_until == after.valid_until == NOW + timedelta(hours=1)
+    assert before.price_version == after.price_version
+    assert before.tariff_evidence == after.tariff_evidence
+
+
 def test_price_and_contract_boundary_inside_current_quarter_blocks_approximation(tmp_path):
     """Split a seven-minute contract boundary for billing while preserving the original quarter's control group."""
     rules = contract(buy="market")
@@ -541,6 +530,32 @@ def test_billing_preserves_off_grid_tariff_origins_and_stops_at_first_gap(tmp_pa
     assert all(tariff.source_version == prices.version for tariff in tariffs)
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_terminal_valuation_uses_only_current_post_horizon_prices(tmp_path, expired):
+    """Use the trailing command window when only expired forecasts extend the horizon."""
+    source = input_source(tmp_path, future=Future(battery=Battery(1, 0)))
+    prices = source.prices()
+    forecast = price_series((0.2,) * 3, kind=PriceKind.FORECAST)
+    prices.series = (
+        price_series((0.1, 0.1)),
+        replace(
+            forecast,
+            source_id="terminal-forecast",
+            expires_at=NOW if expired else NOW + timedelta(hours=1),
+            points=forecast.points[2:],
+        ),
+    )
+    basis = source.current(configuration(), NOW)
+    assert [row.market_price for row in basis.tariff_evidence] == [0.1, 0.1]
+    (curve,) = basis.problem.terminal_valuations
+    if expired:
+        assert curve.price_basis == "trailing_window_proxy"
+        assert curve.tariff_evidence == ()
+    else:
+        assert curve.price_basis == "post_horizon_prices"
+        assert [row.market_price for row in curve.tariff_evidence] == [0.2]
+
+
 def test_invalid_later_tariff_stops_terminal_evidence_without_blocking_commands(tmp_path):
     """After an invalid later tariff, retain the valid extension prefix and all command tariffs."""
     source = input_source(
@@ -589,7 +604,9 @@ def test_missing_or_unusable_components_block_planning_without_defaults(tmp_path
         source.contract = lambda: contract(buy="1 / (market - 0.4)")
     else:
         prices = source.prices()
-        prices.series = (replace(price_series(kind=PriceKind.FORECAST), expires_at=NOW),)
+        prices.series = (
+            replace(price_series(kind=PriceKind.FORECAST), expires_at=NOW - timedelta(days=1)),
+        )
     with pytest.raises(InputsUnavailable, match=reason) as failure:
         source.current(configuration(), NOW)
     assert failure.value.retains_commands is (fault == "expired")

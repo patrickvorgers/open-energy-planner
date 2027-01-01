@@ -359,18 +359,17 @@ class BusBattery:
 
     def _add_storage_power_constraints(self, context, variables, interval_index, duration_hours):
         """Bound charge and discharge power by the configured limits and exclusive direction."""
-        battery = self.unit.battery
+        charge_cap, discharge_cap = self.unit.terminal_power_limits(
+            context.intervals[interval_index].start
+        )
         add_constraint = context.native.addConstr
         add_constraint(
             variables["charge"][interval_index]
-            <= battery.charge_limit_w
-            * duration_hours
-            / WATTS_PER_KW
-            * variables["direction"][interval_index]
+            <= charge_cap * duration_hours / WATTS_PER_KW * variables["direction"][interval_index]
         )
         add_constraint(
             variables["discharge"][interval_index]
-            <= battery.discharge_limit_w
+            <= discharge_cap
             * duration_hours
             / WATTS_PER_KW
             * (1 - variables["direction"][interval_index])
@@ -406,13 +405,19 @@ class BusBattery:
         add_constraint = context.native.addConstr
         endpoint = variables["energy"][interval_index]
         lower, upper = _reachable_storage_energy(battery, segment.elapsed_hours)
+        charge_cap, discharge_cap = self.unit.terminal_power_limits(
+            context.intervals[interval_index].start
+        )
         charge_limit = _power_limit_at_soc(
-            context.native, endpoint, self.unit.soc_bands(charging=True), (lower, upper)
+            context.native,
+            endpoint,
+            self.unit.soc_bands(charging=True, cap=charge_cap),
+            (lower, upper),
         )
         discharge_limit = _power_limit_at_soc(
             context.native,
             battery.capacity_kwh - endpoint,
-            self.unit.soc_bands(charging=False),
+            self.unit.soc_bands(charging=False, cap=discharge_cap),
             (battery.capacity_kwh - upper, battery.capacity_kwh - lower),
         )
         if self.unit.charge_soc_limits:
@@ -467,10 +472,12 @@ class BusBattery:
         interval_index = command.interval_index
         battery = self.unit.battery
         add_constraint = context.native.addConstr
-        duration_hours = context.intervals[interval_index].duration_h
+        step = context.intervals[interval_index]
+        duration_hours = step.duration_h
+        charge_cap, discharge_cap = self.unit.terminal_power_limits(step.start)
         power = context.native.addVariable(
-            lb=-battery.charge_limit_w,
-            ub=battery.discharge_limit_w,
+            lb=-charge_cap,
+            ub=discharge_cap,
             type=highspy.HighsVarType.kInteger,
             name=f"power:{self.unit.device_id}[{interval_index}]",
         )

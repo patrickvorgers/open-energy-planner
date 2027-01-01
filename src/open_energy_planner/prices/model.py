@@ -15,7 +15,7 @@ from typing import Protocol
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 
 from ..planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
-from .policy import LEAD_BUCKET_HOURS
+from .policy import FORECAST_STALE_GRACE, LEAD_BUCKET_HOURS
 
 MAX_PRICE_POINTS = 512
 MAX_PRICE_SERIES = 8
@@ -27,6 +27,13 @@ def aware(value: datetime) -> datetime:
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError("Price timestamps require a timezone")
     return value.astimezone(UTC)
+
+
+class PriceBasis(StrEnum):
+    """Distinguish a wholesale quote from a complete import/export tariff."""
+
+    MARKET = "market"
+    EFFECTIVE = "effective"
 
 
 class PriceKind(StrEnum):
@@ -57,6 +64,7 @@ class PricePoint:
     value: float
     kind: PriceKind
     native_resolution_minutes: int
+    export_value: float | None = None
 
     def __post_init__(self):
         """Reject malformed time, value, classification and resolution metadata."""
@@ -66,6 +74,9 @@ class PricePoint:
             raise ValueError("Invalid price interval")
         _validate_point_metadata(self.value, self.kind, self.native_resolution_minutes)
         object.__setattr__(self, "value", float(self.value))
+        if self.export_value is not None:
+            _validate_point_metadata(self.export_value, self.kind, self.native_resolution_minutes)
+            object.__setattr__(self, "export_value", float(self.export_value))
 
 
 def _validate_point_metadata(value, kind, resolution):
@@ -92,6 +103,7 @@ class PriceSeries:
     issued_at: datetime | None
     expires_at: datetime | None
     points: tuple[PricePoint, ...]
+    basis: PriceBasis = PriceBasis.MARKET
 
     def __post_init__(self):
         """Validate immutable ordered content and source/temporal identity."""
@@ -108,6 +120,15 @@ class PriceSeries:
         ):
             raise ValueError("Price identity is required")
         self._validate_points()
+        self._validate_basis()
+
+    def _validate_basis(self):
+        """Require exactly one export price for each effective import price."""
+        if not isinstance(self.basis, PriceBasis) or any(
+            (point.export_value is not None) != (self.basis is PriceBasis.EFFECTIVE)
+            for point in self.points
+        ):
+            raise ValueError("Price basis does not match the import/export values")
 
     def _validate_points(self):
         """Check the immutable bounded interval collection before building its archive identity."""
@@ -121,12 +142,32 @@ class PriceSeries:
         ):
             raise ValueError("Price intervals overlap or are unordered")
 
+    def document(self):
+        """Encode a series while preserving the original wholesale archive format."""
+        body = asdict(self)
+        if self.basis is PriceBasis.MARKET:
+            body.pop("basis")
+            for point in body["points"]:
+                point.pop("export_value")
+        return body
+
     @cached_property
     def version(self) -> str:
         """Identify exact source content/issue metadata without receipt-time churn."""
-        body = asdict(self)
+        body = self.document()
         body.pop("received_at")
         return hashlib.sha256(json.dumps(body, default=str, sort_keys=True).encode()).hexdigest()
+
+    def timeline(self, now, *, hours, market_area, currency, allow_stale=False):
+        """Compose a selected single source through the shared price timeline."""
+        return combine(
+            (self,),
+            now,
+            market_area=market_area,
+            currency=currency,
+            hours=hours,
+            allow_stale=allow_stale,
+        )
 
     @cached_property
     def _point_ends(self):
@@ -176,6 +217,7 @@ class PriceSlice:
     native_resolution_minutes: int
     source_id: str
     source_version: str
+    export_value: float | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +229,7 @@ class PriceTimeline:
     market_area: str
     currency: str
     entries: tuple[PriceSlice, ...]
+    stale_sources: tuple[str, ...] = ()
 
     @property
     def covered_until(self) -> datetime:
@@ -214,7 +257,31 @@ def _quarter_start(instant):
     )
 
 
-def _composition_boundaries(sources, window, market, as_of):
+def price_deadline(source, as_of, *, allow_stale=False):
+    """Apply the one-day fallback only to already expired market predictions."""
+    expiry = source.expires_at
+    if (
+        allow_stale
+        and expiry is not None
+        and expiry <= as_of
+        and source.basis is PriceBasis.MARKET
+        and source.points[0].kind is PriceKind.FORECAST
+    ):
+        return expiry + FORECAST_STALE_GRACE
+    return expiry
+
+
+def _admitted_series(sources, market, as_of, *, allow_stale):
+    """Validate every source and retain only prices admitted at the cutoff."""
+    for source in sources:
+        if (source.market_area, source.currency) != market:
+            raise ValueError("Price area/currency mismatch")
+        expiry = price_deadline(source, as_of, allow_stale=allow_stale)
+        if expiry is None or expiry > as_of:
+            yield source
+
+
+def _composition_boundaries(sources, window):
     """Collect native overlap boundaries and UTC quarter boundaries separately from source ranking."""
     start, end = window
     starts = {}
@@ -225,10 +292,6 @@ def _composition_boundaries(sources, window, market, as_of):
         boundaries.add(quarter)
         quarter += quarter_duration
     for source_index, source in enumerate(sources):
-        if (source.market_area, source.currency) != market:
-            raise ValueError("Price area/currency mismatch")
-        if source.expires_at is not None and source.expires_at <= as_of:
-            continue
         for point in source.overlapping_points(start, end):
             left, right = max(start, point.start), min(end, point.end)
             boundaries.update((left, right))
@@ -261,6 +324,7 @@ def _price_slices(boundaries, starts, preferred, as_of):
             active.values(),
             key=lambda pair: (
                 pair[0].kind == PriceKind.PUBLISHED,
+                pair[1].expires_at is None or pair[1].expires_at > as_of,
                 pair[1].source_id == preferred_source,
                 pair[1].issued_at or pair[1].received_at,
                 pair[1].source_id,
@@ -274,6 +338,7 @@ def _price_slices(boundaries, starts, preferred, as_of):
             point.native_resolution_minutes,
             source.source_id,
             source.version,
+            point.export_value,
         )
 
 
@@ -286,6 +351,7 @@ def combine(
     hours: float = PLANNING_HORIZON_HOURS,
     preferred: tuple[str | None, ...] = (),
     as_of: datetime | None = None,
+    allow_stale: bool = False,
 ) -> PriceTimeline:
     """Prefer published prices per subinterval and stop at the first uncovered gap.
 
@@ -293,7 +359,8 @@ def combine(
     resolution metadata. Repeat hourly prices without interpolation. Partial
     horizon edges and exact source boundaries remain explicit. Never average
     away published quarter-hour evidence. Control resolution belongs to planning.
-    Expired forecasts are ignored. Cross-area/currency mixing is rejected.
+    Explicit planning fallback can fill gaps with bounded stale market data.
+    Historical and other regular callers exclude expired forecasts.
     At most eight ordered series of 512 points are admitted. A boundary sweep
     scans at most one active point per source, costing O(P log P + P*S) for
     P points and S sources. Source intervals must be at least 15 minutes.
@@ -322,8 +389,21 @@ def combine(
     sources = tuple(islice(series, MAX_PRICE_SERIES + 1))
     if len(sources) > MAX_PRICE_SERIES:
         raise ValueError("Too many price sources")
-    boundaries, starts = _composition_boundaries(
-        sources, (start, end), (market_area, currency), as_of
-    )
+    if len({source.basis for source in sources}) > 1:
+        raise ValueError("Wholesale prices and effective tariffs cannot be mixed")
+    admitted = _admitted_series(sources, (market_area, currency), as_of, allow_stale=allow_stale)
+    boundaries, starts = _composition_boundaries(admitted, (start, end))
     entries = tuple(_price_slices(boundaries, starts, preferred, as_of))
-    return PriceTimeline(start, end, market_area, currency, entries)
+    used = {entry.source_version for entry in entries}
+    stale = tuple(
+        sorted(
+            {
+                source.source_id
+                for source in sources
+                if source.version in used
+                and source.expires_at is not None
+                and source.expires_at <= as_of
+            }
+        )
+    )
+    return PriceTimeline(start, end, market_area, currency, entries, stale)

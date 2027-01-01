@@ -14,10 +14,12 @@ from open_energy_planner.home_assistant.observations import (
     PlanningBasis,
     SnapshotAssembler,
     SourceConfiguration,
+    report_capture_is_fresh,
 )
 
 from .home_assistant.observed_trajectory import trajectory_deviates
 from .installation.model import island_problem
+from .installation.power_schedule import battery_override_key
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
@@ -30,6 +32,7 @@ MEASUREMENT_BLOCKERS = frozenset(
         "report_expired",
         "island_mode_unconfirmed",
         "island_mode_changed",
+        "battery_power_override_changed",
         "island_permissions_changed",
     }
 )
@@ -58,6 +61,33 @@ def _clock_boundary(now, minutes):
     """Return the most recent UTC clock boundary at the given minute spacing."""
     now = now.astimezone(UTC)
     return now.replace(minute=now.minute // minutes * minutes, second=0, microsecond=0)
+
+
+def _battery_override_states(report):
+    """Project accepted override readings by their exact measurement role."""
+    return (
+        {}
+        if report is None
+        else {
+            reading.key: {"entity_id": reading.entity_id, "active": reading.value == 1}
+            for reading in report.readings
+            if battery_override_key(reading.key)
+        }
+    )
+
+
+def _active_overrides(states):
+    """An unavailable override has the same planning effect as off."""
+    return {key for key, state in states.items() if state["active"]}
+
+
+def _battery_override_changed(previous, current):
+    """Treat a coalesced transition and an effective state change as new command authority."""
+    return (
+        previous.battery_override_boundary != current.battery_override_boundary
+        or _active_overrides(_battery_override_states(previous))
+        != _active_overrides(_battery_override_states(current))
+    )
 
 
 class ObservationState(Protocol):
@@ -298,8 +328,11 @@ class LiveInputs:
         """Reject reordered reports before replacing the current capture."""
         if self.report is not None and report.captured_at <= self.report.captured_at:
             raise ValueError("Observation reports must advance capture time")
-        first_capture = self.report is None
+        previous = self.report
+        first_capture = previous is None
         self.report = report
+        if previous is not None and _battery_override_changed(previous, report):
+            self.invalidate("battery_power_override_changed")
         self._accept_island_mode(report)
         if first_capture:
             _LOGGER.info(
@@ -459,6 +492,13 @@ class LiveInputs:
     def _in_island_mode(self):
         """Use only the last confirmed state to waive islanded grid measurements."""
         return self.island_observation is not None and self.island_observation.value == 1
+
+    def battery_power_override_status(self):
+        """Expose available override states without treating unavailable as an active override."""
+        report = self.report
+        if report is None or not report_capture_is_fresh(report.captured_at, self.clock()):
+            return {}
+        return _battery_override_states(report)
 
     def grid_mode_status(self):
         """Project the last confirmed state and whether the current capture includes the sensor."""
@@ -626,4 +666,7 @@ class LiveInputs:
         published = getattr(self.planner, "published", None)
         if not published:
             return False
-        return trajectory_deviates(published, snapshot, self.report, now)
+        startup_allowance = self.ev.startup_grid_allowance(published[1], now) if self.ev else 0
+        return trajectory_deviates(
+            published, snapshot, self.report, now, startup_allowance=startup_allowance
+        )

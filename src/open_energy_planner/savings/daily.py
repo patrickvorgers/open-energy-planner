@@ -13,8 +13,10 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceBasis
 
 from .accounting import bill, measured_cash_flows
+from .meter_timing import read_timing, timed_rows
 from .model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
@@ -121,6 +123,7 @@ class _FrameAccounting:
     price_versions: set[str]
     accepted: dict = field(default_factory=dict)
     missing_reasons: dict = field(default_factory=dict)
+    comparison_estimated: bool = False
 
 
 class _MeasuredTotals:
@@ -169,7 +172,12 @@ class _MeasuredTotals:
         )
         for kind, scenario in self.scenarios.items():
             if kind in accepted:
-                include(scenario, accepted[kind], frame, estimated)
+                include(
+                    scenario,
+                    accepted[kind],
+                    frame,
+                    estimated or (kind == "without_battery" and priced.comparison_estimated),
+                )
             else:
                 missing(
                     scenario,
@@ -177,7 +185,7 @@ class _MeasuredTotals:
                     frame.end,
                     priced.missing_reasons.get(kind, MISSING_ACCOUNT),
                 )
-        self._include_matched_cash(accepted, frame, estimated)
+        self._include_matched_cash(accepted, frame, estimated or priced.comparison_estimated)
 
 
 def _complete_measured_coverage(scenarios, start, end):
@@ -280,7 +288,11 @@ def _finalize_report(report, upgrade, previous, now):
         else None
     )
     report["evidence_version"] = version(
-        {key: value for key, value in report.items() if key not in ("evaluated_at", "finalized_at")}
+        {
+            key: value
+            for key, value in report.items()
+            if key not in ("evaluated_at", "finalized_at", "evidence_version")
+        }
     )
 
 
@@ -331,10 +343,24 @@ class DailySavings:
         previous = self.store.day(before=start, latest=True)
         if previous and previous["end"] != start.isoformat():
             raise ValueError("Daily savings calendar continuity is unavailable")
-        report = self.calculate(DailyCalculation(day.isoformat(), timezone, contract, now, initial))
+        calculation = DailyCalculation(day.isoformat(), timezone, contract, now, initial)
+        report = self._report_for_day(calculation, start, _end)
         _finalize_report(report, upgrade, previous, now)
         self._publish_day(day, _end, report)
         return report
+
+    def _report_for_day(self, calculation, start, end):
+        """Refresh measured energy while preserving cash already priced under a market source."""
+        current = self.calculate(calculation)
+        if calculation.contract.price_basis is PriceBasis.EFFECTIVE:
+            retained = self.store.day(after=start, before=end, finalized=False)
+            if retained and (retained.get("cash") or {}).get("coverage_seconds"):
+                return {
+                    **retained,
+                    "energy": current["energy"],
+                    "evaluated_at": current["evaluated_at"],
+                }
+        return current
 
     def _daily_progress(self, timezone, today):
         """Prepare the chronological cursor and freeze the original local calendar."""
@@ -430,7 +456,11 @@ class DailySavings:
         )
         self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
-        market_rows = self.store.published(start, end, contract.market_area, contract.currency)
+        market_rows = (
+            self.store.published(start, end, contract.market_area, contract.currency)
+            if contract.price_basis is PriceBasis.MARKET
+            else ()
+        )
         totals = _MeasuredTotals()
         cursor = max(start, initial)
         if cursor > start:
@@ -442,12 +472,19 @@ class DailySavings:
             market_rows,
             _market_check(self.store, self.runtime.plans, start, end),
         )
-        for frame, row in _measured_rows(self.store, cursor, end):
+        rows = timed_rows(
+            _measured_rows(self.store, cursor, end),
+            read_timing(self.documents),
+            lambda frame, context: self._timing_priceable(frame, context, tariff_evidence),
+        )
+        for frame, row, comparison_frame in rows:
             if frame.start > cursor:
                 _record_missing_interval(
                     totals.scenarios, cursor, frame.start, MISSING_MEASUREMENTS
                 )
-            priced = self._price_frame(frame, row["context"], tariff_evidence, totals)
+            priced = self._price_frame(
+                (frame, comparison_frame), row["context"], tariff_evidence, totals
+            )
             totals.record(frame, priced)
             cursor = frame.end
         if cursor < end:
@@ -477,22 +514,42 @@ class DailySavings:
             "checkpoint": {"end": end.isoformat()},
         }
 
-    def _price_frame(self, frame, context, tariff_evidence, totals):
-        """Keep measured energy and price eligible scenarios, recording frame-wide evidence failures."""
+    @staticmethod
+    def _timing_priceable(frame, context, tariff_evidence):
+        """Admit an energy shift only when both sides can enter the cash comparison."""
         contract, market_rows, check_market = tariff_evidence
-        priced = _FrameAccounting(totals.price_versions)
+        try:
+            check_market(context, frame.start, contract)
+            prices, site = _frame_tariffs(frame, context, market_rows)
+            flows = measured_cash_flows(frame, context["bindings"])
+            for kind in ("actual", "without_battery"):
+                bill(contract, frame, flows[kind], prices, site, bonus_usage=None)
+        except (ValueError, KeyError, TypeError):
+            return False
+        return True
+
+    def _price_frame(self, frames, context, tariff_evidence, totals):
+        """Keep measured energy and price eligible scenarios, recording frame-wide evidence failures."""
+        frame, comparison_frame = frames
+        contract, market_rows, check_market = tariff_evidence
+        priced = _FrameAccounting(
+            totals.price_versions, comparison_estimated=comparison_frame is not None
+        )
         try:
             bindings = context["bindings"]
             add_energy(totals.energy, frame, bindings)
+            if contract.price_basis is PriceBasis.EFFECTIVE:
+                raise PendingSettlement("Historical effective tariffs are unavailable")
             check_market(context, frame.start, contract)
-            self._bill_frame(frame, context, (contract, market_rows), priced)
+            self._bill_frame(frames, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:
             reason = self._problem(error)
             priced.missing_reasons = dict.fromkeys(SCENARIOS, reason)
         return priced
 
-    def _bill_frame(self, frame, context, tariff_evidence, priced):
+    def _bill_frame(self, frames, context, tariff_evidence, priced):
         """Price each available scenario while retaining independent failures."""
+        frame, comparison_frame = frames
         contract, market_rows = tariff_evidence
         bindings = context["bindings"]
         flows = {}
@@ -501,16 +558,12 @@ class DailySavings:
             fsum(frame.channels[entity] for entity in bindings["exports"]),
         )
         try:
-            flows.update(measured_cash_flows(frame, bindings))
+            flows["without_battery"] = measured_cash_flows(comparison_frame or frame, bindings)[
+                "without_battery"
+            ]
         except (ValueError, KeyError, TypeError) as error:
             priced.missing_reasons["without_battery"] = self._problem(error)
-        frame_start, frame_end = stamp(frame.start), stamp(frame.end)
-        prices = [
-            price
-            for price in market_rows
-            if price["start"] < frame_end and price["end"] > frame_start
-        ]
-        site = SiteLocation(**context["location"]) if context["location"] else None
+        prices, site = _frame_tariffs(frame, context, market_rows)
         for kind, (imported, exported) in flows.items():
             try:
                 result = bill(
@@ -538,6 +591,14 @@ class DailySavings:
         if self.runtime.issue is None or (attention and not self.runtime.attention):
             self.runtime.issue, self.runtime.attention = issue, attention
         return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
+
+
+def _frame_tariffs(frame, context, market_rows):
+    """Select prices and the recorded site for this quarter only."""
+    start, end = stamp(frame.start), stamp(frame.end)
+    prices = [price for price in market_rows if price["start"] < end and price["end"] > start]
+    site = SiteLocation(**context["location"]) if context["location"] else None
+    return prices, site
 
 
 def _measured_energy_terms(bindings):

@@ -82,7 +82,9 @@ def price_factory(market_area, *, home_assistant=False):
             )
             published = NordPoolPrices(client, market_area)
             if home_assistant:
-                published = AutomaticPublishedPrices(market_area, published)
+                published = await asyncio.to_thread(
+                    AutomaticPublishedPrices, market_area, published
+                )
             yield PriceService(
                 market_area,
                 published,

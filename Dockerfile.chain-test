@@ -9,6 +9,7 @@ COPY ha_app ./ha_app
 COPY src ./src
 COPY custom_components ./custom_components
 COPY tests ./tests
+COPY docs/assets/oep-night-and-day-tariffs.yaml ./docs/assets/
 COPY script ./script
 COPY test_environment ./test_environment
 RUN mkdir results

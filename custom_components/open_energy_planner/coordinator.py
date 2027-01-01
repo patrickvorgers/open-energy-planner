@@ -46,6 +46,7 @@ from .service_projection import service_devices, service_grid_configuration
 from .settlement import SettlementBridge, SettlementCaptureError
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
+from .tariff_scripts import TariffScriptBridge
 
 CATALOGUE_RETRY_MINUTES = 5
 CATALOGUE_CONFIRM_SECONDS = 60
@@ -189,6 +190,7 @@ class PlanCoordinator:
         self.ev_writes_pending = 0
         self.ev_sessions = {}
         self.ev_continuation_blocks = {}
+        self.ev_startup = {}
         self.ev_watch = ()
         self.ev_cancel = None
         self.thermal = {}
@@ -215,6 +217,7 @@ class PlanCoordinator:
         self.solar_history_bridge = HistoryBridge(hass)
         self.solar_forecast_bridge = SolarForecastBridge(hass)
         self.market_prices = MarketPriceBridge(hass)
+        self.tariff_scripts = TariffScriptBridge(hass)
 
     async def load(self):
         """Restore enable/resume intent without blindly restoring a previously accepted plan."""
@@ -292,6 +295,9 @@ class PlanCoordinator:
     @callback
     def _publish_projection(self, previous):
         """Update native entities and emit a command event when the projection changed."""
+        from .ev import record_requested_charging
+
+        record_requested_charging(self, dt_util.utcnow())
         # All entity properties read this one immutable projection before any write.
         for listener in tuple(self.listeners):
             listener()
@@ -636,8 +642,9 @@ class PlanCoordinator:
         return True
 
     def _accepts_command_boundary(self, candidate, plan):
-        """Check the local grid transition and explicit resume boundary before acknowledgement."""
-        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
+        """Check local grid mode, battery overrides and resume authority before acknowledgement."""
+        bridge = self.observation_bridge
+        if bridge and not (bridge.admits_grid_mode(plan) and bridge.admits_battery_overrides(plan)):
             return False
         return not self.schedule.resume_after or candidate.generated_at > self.schedule.resume_after
 
@@ -1316,6 +1323,7 @@ class PlanCoordinator:
             return
         self.measurement_health_sources = tuple(data.get("measurement_health_sources") or ())
         self.market_prices.start(data.get("market_price_request"), self.client)
+        self.tariff_scripts.start(data.get("tariff_script_request"), self.client)
         if not await self._sync_service_projections(data, intent_at_request, ev_intent_at_request):
             return
         self._publish_service_diagnostics(data)
@@ -1405,13 +1413,16 @@ class PlanCoordinator:
         """Follow the currently configured authenticated connection through reconnects."""
         return await self.client.watch_plan_status(cursor)
 
-    async def _report_lifecycle(self, state):
+    async def _report_lifecycle(self, state, *, core_started=False):
         """Send an advisory hint with a short bound during Core startup or shutdown."""
         if self.closed or self.client.instance_mismatch:
             return
+        payload = {"state": state}
+        if core_started:
+            payload["core_started"] = True
         try:
             async with asyncio.timeout(2):
-                await self.client.request("POST", "/v1/ha/lifecycle", {"state": state})
+                await self.client.request("POST", "/v1/ha/lifecycle", payload)
         except (ClientError, TimeoutError, ValueError):
             _LOGGER.debug("Home Assistant lifecycle hint did not reach OEP: %s", state)
 
@@ -1423,7 +1434,9 @@ class PlanCoordinator:
             self.startup_cancel = None
             self.measurement_grace_until = monotonic() + STARTUP_MEASUREMENT_GRACE_SECONDS
             self.catalogue_sent = None
-            await asyncio.gather(self._report_lifecycle("started"), self.sync_services())
+            await asyncio.gather(
+                self._report_lifecycle("started", core_started=True), self.sync_services()
+            )
 
         async def stopping(_event):
             """Report the Core exit reason before its shared HTTP session closes."""
@@ -1478,6 +1491,7 @@ class PlanCoordinator:
         await asyncio.gather(*exchange_tasks, return_exceptions=True)
         self.catalogue_discovery.close()
         await self.market_prices.close()
+        await self.tariff_scripts.close()
         await self._cancel_optional_transfer(self.solar_feedback_task)
         pending_feedback_reads = tuple(self.solar_feedback_reads.values())
         for task in pending_feedback_reads:

@@ -4,7 +4,7 @@ from itertools import batched, groupby
 
 from sqlalchemy import case, func, select, type_coerce
 
-from open_energy_planner.prices.model import MAX_PRICE_POINTS, PriceKind
+from open_energy_planner.prices.model import MAX_PRICE_POINTS, PriceBasis, PriceKind
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import intern_archive_ids
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     PRICE_VERSIONS,
@@ -60,6 +60,8 @@ def _market_currency(source):
 
 def _published_values(source):
     """Prepare portable rows in the source's original interval order."""
+    if source.basis is not PriceBasis.MARKET:
+        return
     received = source.received_at.isoformat(timespec="microseconds")
     for point in source.points:
         if point.kind == PriceKind.PUBLISHED:

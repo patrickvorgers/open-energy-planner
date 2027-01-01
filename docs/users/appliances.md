@@ -368,6 +368,15 @@ are not sent. A low charging rate does not identify a smaller car. If evidence
 cannot distinguish cars, recognition waits and checks automatically as readings
 change. The app does not ask you which car is connected.
 
+An EV can take up to a minute to respond to its first charging request. A new
+plan can carry that request forward for the same connected car without starting
+the minute again. If the car remains idle, check its charging status, the
+charge-point power source and the Home Assistant automation that applies the
+request. The power source should report a genuine stop or become unavailable
+when its connection is lost. If you have configured a vehicle charging-status
+sensor, its current state also helps OEP detect a stop when the meter still
+shows its last value.
+
 If an integration exposes plug or charging status as a text or state sensor
 instead of a binary sensor, create a simple Home Assistant template binary
 sensor. For example, when `sensor.car_charging_connection_status` reports

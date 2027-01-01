@@ -15,6 +15,12 @@ EXECUTION_DEVIATION_ADVICE = (
 )
 
 
+NO_CHARGING_ADVICE = (
+    "The plan requests charging, but the latest observations show no charging. "
+    "Check the vehicle charge limit, charge-point status and Home Assistant charging automation."
+)
+
+
 def explain_problem(reason):
     """Return bounded advice safe for the planning coordinator's diagnostic log."""
     if reason == EV_FORECAST_UNAVAILABLE:

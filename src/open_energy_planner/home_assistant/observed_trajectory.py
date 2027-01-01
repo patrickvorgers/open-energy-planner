@@ -9,7 +9,7 @@ BATTERY_DEVIATION_FRACTION = 0.05
 THERMAL_DEVIATION_C = 2
 
 
-def trajectory_deviates(published, observed, report, now):
+def trajectory_deviates(published, observed, report, now, *, startup_allowance=0):
     """Advance the published device states to the active interval before comparing measurements."""
     original, document = published
     trajectory = _Trajectory(original.problem, observed.problem)
@@ -21,7 +21,7 @@ def trajectory_deviates(published, observed, report, now):
                 interval.duration_h * SECONDS_PER_HOUR
             )
             return trajectory.deviates(flow, battery_ends, fraction) or _grid_deviated(
-                report.readings, flow, interval.duration_h
+                report.readings, flow, interval.duration_h, startup_allowance
             )
         trajectory.advance(flow, battery_ends)
     return False
@@ -100,7 +100,7 @@ def _thermal_stock_deviated(thermal, thermal_before, flows, fraction):
     return False
 
 
-def _grid_deviated(readings, flow, duration_h):
+def _grid_deviated(readings, flow, duration_h, startup_allowance):
     """Compare signed grid W with the published interval's mean power."""
     grid_readings = [
         reading_item.value
@@ -110,4 +110,7 @@ def _grid_deviated(readings, flow, duration_h):
     imported = flow.get("grid_import", flow.get("grid_to_load", 0) + flow.get("grid_to_battery", 0))
     exported = flow.get("grid_export", flow.get("pv_to_grid", 0) + flow.get("battery_to_grid", 0))
     expected_w = (imported - exported) / duration_h * WATTS_PER_KW
-    return bool(grid_readings) and abs(sum(grid_readings) - expected_w) >= GRID_DEVIATION_W
+    difference = sum(grid_readings) - expected_w
+    return bool(grid_readings) and (
+        difference >= GRID_DEVIATION_W or difference <= -GRID_DEVIATION_W - startup_allowance
+    )

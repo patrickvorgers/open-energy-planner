@@ -16,18 +16,31 @@ window.addEventListener(BROWSER_SIGN_IN_EVENT, () => {
 });
 const AUTO_PREVIEW_DELAY_MS = 600;
 const PREVIEW_TIMEOUT_MS = 10000;
+const TARIFF_SCRIPT_TEST_TIMEOUT_MS = 85000;
+const TARIFF_SCRIPT_TEST_POLL_MS = 750;
 const BONUS_HISTORY_REFRESH_MS = 3000;
 let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
+let savedTariffScript = null, testedTariffScript = null, tariffScripts = [], scriptTest = null;
+let scriptProofTimer = null;
+let haCurrency = null, marketCurrency = "EUR", savedCurrency = null;
+const marketMode = () => find("tariff-source").value === "market";
+const draftCurrency = () => marketMode() ? marketCurrency : haCurrency;
+const selectedTariffScript = () => find("tariff-source").value === "script" ? find("tariff-script").value : null;
+const scriptSelectionReady = () => selectedTariffScript() === null
+    || Boolean(haCurrency && selectedTariffScript() && (
+        selectedTariffScript() === savedTariffScript && savedCurrency === haCurrency
+        || (selectedTariffScript() === testedTariffScript?.entity && Date.now() < testedTariffScript.expires)
+    ));
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
 const monthlyEditors = new WeakMap();
 const locationEditors = new WeakMap();
 let installationPlace = {};
 const activeStarts = {};
-const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
+const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision && scriptSelectionReady(), canDiscard: () => editing, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select:not(#tariff-source, #tariff-script)"), find("tariff-source"), find("tariff-script")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
 async function api(path, method = "GET", body, signal) {
@@ -35,8 +48,18 @@ async function api(path, method = "GET", body, signal) {
         method, headers: {...(token ? {Authorization: `Bearer ${token}`} : {}), "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${message(await response.text())}`, {cause: response.status});
+    if (response.status === 401) throw new Error(message("The installation token was rejected."), {cause: response.status});
+    if (!response.ok) {
+        const description = contractErrorMessage(await response.text());
+        throw new Error(response.status === 400 ? description : `${response.status}: ${description}`, {cause: response.status});
+    }
     return response.json();
+}
+
+/** Translate indexed validation messages while retaining the position from the API. */
+function contractErrorMessage(text) {
+    const rule = /^(Price rule|Bonus rule) (\d+): (.+)$/.exec(text);
+    return rule ? message(`${rule[1]} {0}: ${rule[3]}`, rule[2]) : message(text);
 }
 
 function changed(event) {
@@ -128,6 +151,7 @@ function recordSavedRule(inputs, value, bonuses) {
 
 /** Refresh the saved-state snapshot only after load or an unchanged successful save. */
 function showSavedRules(result) {
+    loadTariffSource(result);
     const values = result.periods || [], title = "Price rule";
     activeStarts[title] = values.filter((value) => Date.parse(value.effective_from) <= Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1)?.effective_from;
     periods.forEach((inputs, index) => recordSavedRule(inputs, values[index], result.bonuses || []));
@@ -176,6 +200,8 @@ for (const list of document.querySelectorAll('.contract-help [role="tablist"]'))
 /** Keep the supplier's original start separate from the new price rule's start. */
 function addPriceRuleDates(box, inputs, value, previous) {
     const dates = fieldGroup(box, "Effective dates");
+    dates.classList.add("tariff-rule-dates");
+    dates.previousElementSibling.classList.add("tariff-rule-dates");
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
@@ -207,7 +233,9 @@ function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
     inputs.name = field(box, "Rule name (optional)", value.name, "Use up to 80 characters to recognize this rule in the list.");
     addPriceRuleDates(box, inputs, value, previous);
-    const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
+    const rates = fieldGroup(box, "Import and export");
+    rates.classList.add("market-tariff-fields");
+    rates.previousElementSibling.classList.add("market-tariff-fields"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
     inputs.export_formula = field(rates, "Export formula", source.export_formula ?? "market", "Export income per kWh before this rule's optional bonus.");
     attachBonusEditor(box, inputs, bonusValue, inherited);
@@ -428,9 +456,11 @@ function payload() {
     validatePriceRuleDates();
     const bonuses = bonusDrafts();
     return {
-        contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
+        contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase() || (!marketMode() ? installationPlace.country : ""),
+        currency: draftCurrency(), expected_version: version,
         periods: periods.map((inputs, index) => ({name: inputs.name.value.trim(), contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
         bonuses,
+        tariff_script: selectedTariffScript(),
     };
 }
 
@@ -533,7 +563,7 @@ function showPreviewFailure(error) {
     const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
     find("preview-contract").hidden = !retryable;
     const reason = timedOut ? message("The rate check timed out") : error.message;
-    say(message("{0}. Changes remain unsaved.", reason));
+    say(message("{0}. Changes remain unsaved.", reason.replace(/\.$/, "")));
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
@@ -775,20 +805,36 @@ async function budgets(refreshed = false) {
 
 /** Bind saved rules to the current installation before rebuilding the editor. */
 function prepareContractEditor(result, setup) {
+    const options = setup.market_area_options || [], automatic = setup.market_area_hint;
+    bindContractLocation(result, setup, options);
+    if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
+    haCurrency = result.home_assistant_currency || null;
+    marketCurrency = result.market_currency || "EUR";
+    contractId = result.contract_id;
+    version = result.version;
+    find("contract-periods").before(find("tariff-source-settings"));
+    periods.length = 0;
+    for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
+    renderMarketArea(result.market_area, options, automatic);
+    summarizeMarketArea(result.market_area, options, automatic);
+    find("contract-timezone").textContent = timezone;
+}
+
+/** Show the saved or detected market area, or explain when none is available. */
+function summarizeMarketArea(saved, options, automatic) {
+    find("contract-market-area").textContent = options.length
+        ? saved || automatic || message("Choose market area")
+        : message("Unavailable");
+}
+
+/** Bind the required Home Assistant calendar and check the saved market identity. */
+function bindContractLocation(result, setup, options) {
     timezone = setup.catalogue?.data?.timezone;
     installationPlace = {country: setup.catalogue?.data?.country};
     if (!timezone) throw new Error(message("Connect Home Assistant before editing contract dates: its installation timezone is required."));
     useHomeAssistantTimezone(timezone);
-    if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
-    const options = setup.market_area_options || [], automatic = setup.market_area_hint;
-    validateMarketArea(result.market_area, options);
-    contractId = result.contract_id;
-    version = result.version;
-    periods.length = 0;
-    for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
-    renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = result.market_area || automatic || message("Choose market area");
-    find("contract-timezone").textContent = timezone;
+    if (!installationPlace.country && !options.length) validateMarketArea(result.market_area, options);
+    if (!result.tariff_script && options.length) validateMarketArea(result.market_area, options);
 }
 
 /** Reject an absent market area or a saved area from another country. */
@@ -806,6 +852,13 @@ function validateMarketArea(saved, options) {
 /** Expose a selector only when the installation has more than one eligible area. */
 function renderMarketArea(saved, options, automatic) {
     const target = find("contract-identity");
+    if (!options.length && installationPlace.country) {
+        const area = document.createElement("input");
+        area.type = "hidden";
+        area.id = "market-area";
+        target.append(area);
+        return;
+    }
     if (automatic) {
         const area = document.createElement("input");
         area.type = "hidden";
@@ -966,7 +1019,7 @@ find("refresh-budget").onclick = () => budgets(true);
 find("bonus-budget-actions").onsubmit = event => event.preventDefault();
 find("contract-editor").onsubmit = async (event) => {
     event.preventDefault();
-    if (busy || previewed !== revision) return;
+    if (busy || previewed !== revision || !scriptSelectionReady()) return;
     busy = true;
     // The save attempt owns feedback once it starts.
     previewGeneration += 1;
@@ -979,7 +1032,10 @@ find("contract-editor").onsubmit = async (event) => {
         if (revision === savedRevision) { previewed = -1; showSavedRules(result); editing = false; saveState.loaded(); selectPeriod(selectedPeriod); say("Contract saved. New planning and affected cost evaluations use this revision. Original plans are preserved."); }
         else say("Previous draft saved. Your newer edits remain unsaved. Preview them before saving.");
         await budgets();
-    } catch (error) { say(message("{0}. Your edits are retained.", error.message)); }
+    } catch (error) {
+        if (error.message === message("Test the selected Home Assistant script before saving")) clearScriptTest();
+        say(message("{0}. Your edits are retained.", error.message.replace(/\.$/, "")));
+    }
     finally { busy = false; saveState.end(); syncEditor(); if (revision !== savedRevision) previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS); }
 };
 
@@ -1000,6 +1056,8 @@ function selectPeriod(index) {
         details.hidden = periodIndex !== index; details.open = true;
     });
     find("price-rule-select").value = String(index);
+    const nameLabel = periods[index]?.name.parentElement, sourceSettings = find("tariff-source-settings");
+    if (nameLabel && nameLabel.nextElementSibling !== sourceSettings) nameLabel.after(sourceSettings);
     for (const block of document.querySelectorAll(".rule-preview")) block.hidden = Number(block.dataset.periodIndex) !== index;
     syncEditor();
 }
@@ -1015,11 +1073,12 @@ function syncEditorFields(readOnly) {
 function syncEditor() {
     const locked = busy || saveState.busy || !saveState.ready;
     syncEditorFields(locked || !editing);
+    syncTariffSource(locked);
     find("contract-editor").classList.toggle("settings-readonly", !editing);
     find("contract-periods").hidden = !editing;
-    find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
+
     find("contract-summary").hidden = editing;
-    find("contract-example-links").hidden = editing;
+    find("contract-example-links").hidden = editing || Boolean(savedTariffScript);
     find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
     for (const block of document.querySelectorAll(".draft-budget-preview")) {
         block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
@@ -1035,14 +1094,14 @@ function syncEditorActions(locked) {
     for (const id of ["edit-period", "add-period"]) find(id).disabled = locked;
     find("price-rule-select").disabled = locked || editing;
     for (const id of ["duplicate-period", "delete-period"]) find(id).disabled = locked;
-    // Cancel also exits explicit edit mode when no values changed.
-    if (editing && !locked) find("reload-contract").disabled = false;
+    saveState.update();
 }
 
 find("reload-contract").textContent = message("Cancel");
 
 /** Delete a draft rule directly because read-only fieldsets cannot dispatch button clicks. */
 function removeRule(collection, inputs, title) {
+    find("contract-periods").before(find("tariff-source-settings"));
     collection.splice(collection.indexOf(inputs), 1); inputs.effective_from.closest("details").remove(); changed(); refreshRows(collection, title); selectPeriod(Math.min(selectedPeriod, collection.length - 1));
 }
 
@@ -1085,21 +1144,174 @@ function renderContractSummary() {
     summary.replaceChildren();
     if (!inputs) return;
     const editor = bonusEditors.get(inputs);
-    const facts = [
-        ["Contract starts", dateLabel(inputs.contract_start.value)],
-        ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Not set")],
-        ["Import formula", inputs.import_formula.value],
-        ["Export formula", inputs.export_formula.value],
-        ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
-    ];
     if (inputs.name.value.trim()) contractFact(summary, "Rule name", inputs.name.value.trim());
-    for (const [label, value] of facts) contractFact(summary, label, value);
-    if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
+    for (const [label, value] of savedContractFacts(inputs, editor)) contractFact(summary, label, value);
+    if (!savedTariffScript && editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
     find("selected-rule-until").textContent = selectedEnd ? message("Until {0}", dateLabel(selectedEnd)) : message("No end date");
 }
 
+/** Show the source and only the tariff terms relevant to it. */
+function savedContractFacts(inputs, editor) {
+    return [
+        ["Tariff source", savedTariffScript ? tariffScripts.find(script => script.entity_id === savedTariffScript)?.name || savedTariffScript : message("OEP price sources")],
+        ["Contract starts", dateLabel(inputs.contract_start.value)],
+        ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Not set")],
+        ...(!savedTariffScript ? [
+            ["Import formula", inputs.import_formula.value],
+            ["Export formula", inputs.export_formula.value],
+            ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
+        ] : []),
+    ];
+}
+
+/** Restore the persisted source before the SaveBar snapshots its baseline. */
+function loadTariffSource(result) {
+    savedTariffScript = result.tariff_script || null;
+    savedCurrency = result.currency || null;
+    tariffScripts = result.tariff_scripts || [];
+    find("tariff-source").value = savedTariffScript ? "script" : "market";
+    const choices = tariffScripts.map(({name, entity_id: entityId}) => new Option(name, entityId));
+    if (savedTariffScript && !tariffScripts.some(script => script.entity_id === savedTariffScript)) {
+        choices.push(new Option(savedTariffScript, savedTariffScript));
+    }
+    find("tariff-script").replaceChildren(new Option(message("Select a script"), ""), ...choices);
+    find("tariff-script").value = savedTariffScript || "";
+    clearScriptTest();
+}
+
+/** Display the currency used for this source and explain a market-feed fallback. */
+function syncTariffCurrency(scriptMode) {
+    const currency = editing ? draftCurrency() : savedCurrency;
+    find("tariff-currency").textContent = currency || message("Currency unavailable");
+    find("tariff-currency-unavailable").hidden = Boolean(haCurrency);
+    find("tariff-currency-preference").hidden = scriptMode || !haCurrency || currency === haCurrency;
+    find("tariff-currency-preference").textContent = haCurrency && currency
+        ? message("Home Assistant uses {0}. Your market price source uses {1}.", haCurrency, currency) : "";
+}
+
+/** Keep source editing and preview aligned with the existing contract edit session. */
+function syncTariffSource(locked = busy || saveState.busy) {
+    const scriptMode = !marketMode();
+    syncTariffCurrency(scriptMode);
+    const marketArea = find("market-area");
+    const showMarketArea = !scriptMode && marketArea.type !== "hidden";
+    find("contract-identity").hidden = !editing || !showMarketArea;
+    marketArea.required = showMarketArea;
+    find("contract-editor").classList.toggle("uses-script-tariffs", scriptMode);
+    find("tariff-source-settings").hidden = !editing;
+    find("tariff-source").disabled = locked || !editing;
+    find("tariff-script").disabled = locked || !editing || !scriptMode;
+    find("tariff-script-settings").hidden = !scriptMode;
+    find("test-tariff-script").disabled = !canTestScript(locked);
+    find("script-rate-preview").hidden = !scriptMode;
+    find("market-rate-preview").hidden = scriptMode;
+}
+
+/** Discard old test status when the source or script selection changes. */
+function clearScriptTest() {
+    scriptTest?.abort();
+    scriptTest = null;
+    clearTimeout(scriptProofTimer);
+    testedTariffScript = null;
+    const status = find("script-rate-status");
+    status.textContent = message("Test the selected script to preview its import and export rates.");
+    status.removeAttribute("data-state");
+    find("script-rate-table").replaceChildren();
+}
+
+/** Show compact times at the installation timezone, adding the date when it changes. */
+function scriptSlotLabel(row, firstDay) {
+    const startDay = dateLabel(row.start), endDay = dateLabel(row.end);
+    const startFormat = startDay === firstDay ? {timeStyle: "short"} : {};
+    const endFormat = endDay === startDay ? {timeStyle: "short"} : {};
+    return when(row.start, startFormat) + "\u2013" + when(row.end, endFormat);
+}
+
+/** Render the accepted rates and retire the test when its server proof expires. */
+function showTestedScript(entityId, result) {
+    const status = find("script-rate-status");
+    const expires = Date.parse(result.valid_until);
+    if (!(Date.now() < expires)) throw new Error(message("Test the selected script to preview its import and export rates."));
+    testedTariffScript = {entity: entityId, expires};
+    scriptProofTimer = setTimeout(() => {
+        clearScriptTest();
+        saveState.update();
+    }, expires - Date.now());
+    status.textContent = result.available_until
+        ? message("Rates available until {0}.", when(result.available_until))
+        : message("All requested rates received.");
+    const firstDay = dateLabel(result.prices[0].start);
+    find("script-rate-table").replaceChildren(table(
+        message("{0} ({1}/kWh)", firstDay, haCurrency),
+        ["Time slot", "Import", "Export"],
+        result.prices.map(row => [scriptSlotLabel(row, firstDay), money(row.import), money(row.export)]),
+    ));
+}
+
+/** A test requires a selected script, known currency and an idle editor. */
+function canTestScript(locked) {
+    return !locked && editing && Boolean(haCurrency && selectedTariffScript()) && scriptTest === null;
+}
+
+/** Poll until rates are accepted, or reject with the correlated script error. */
+async function requestScriptTest(entityId, signal) {
+    const {request_id: requestId} = await api("v1/contracts/script-test", "POST", {
+        entity_id: entityId, currency: haCurrency, expected_version: version,
+    }, signal);
+    let result;
+    do {
+        await new Promise(resolve => setTimeout(resolve, TARIFF_SCRIPT_TEST_POLL_MS));
+        result = await api("v1/contracts/script-test/" + encodeURIComponent(requestId), "GET", undefined, signal);
+    } while (result.pending);
+    if (result.error) throw new Error(result.error);
+    return result;
+}
+
+/** Follow a single peer test. A later selection never receives this test's prices. */
+async function testTariffScript() {
+    if (!canTestScript(busy || saveState.busy)) return;
+    const entityId = selectedTariffScript();
+    clearScriptTest();
+    const controller = new AbortController();
+    scriptTest = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TARIFF_SCRIPT_TEST_TIMEOUT_MS)]);
+    const status = find("script-rate-status");
+    status.textContent = message("Waiting for Home Assistant script rates.");
+    syncTariffSource();
+    try {
+        const result = await requestScriptTest(entityId, signal);
+        if (scriptTest !== controller) return;
+        showTestedScript(entityId, result);
+    } catch (error) {
+        if (scriptTest !== controller) return;
+        status.dataset.state = "error";
+        status.textContent = error.name === "TimeoutError" ? message("The Home Assistant script test timed out.") : error.message;
+    } finally {
+        if (scriptTest === controller) {
+            scriptTest = null;
+            syncTariffSource();
+            saveState.update();
+        }
+    }
+}
+
+for (const id of ["tariff-source", "tariff-script"]) find(id).addEventListener("change", () => {
+    if (id === "tariff-source" && !marketMode()) {
+        try { bonusDrafts(); }
+        catch (error) {
+            find("tariff-source").value = "market";
+            say(error.message);
+            return;
+        }
+    }
+    clearScriptTest();
+    syncTariffSource();
+    changed();
+});
+find("test-tariff-script").onclick = testTariffScript;
+
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();
 find("show-bonus-examples").onclick = () => find("export-bonus-help").showModal();
 
-window.addEventListener("pagehide", () => { clearTimeout(budgetTimer); clearTimeout(previewTimer); });
+window.addEventListener("pagehide", () => { clearTimeout(budgetTimer); clearTimeout(previewTimer); clearTimeout(scriptProofTimer); });

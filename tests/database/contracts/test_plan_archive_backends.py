@@ -13,6 +13,7 @@ from open_energy_planner.home_assistant.plan_api import register_acknowledgement
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     DOCUMENT_LINKS,
+    FORECAST_BLOCK_LINKS,
     META,
     PART_FIELDS,
     PLAN_CONTEXTS,
@@ -40,9 +41,11 @@ def archive_location(request, tmp_path):
     name, url = request.param
     engine = archive_engine(tmp_path) if name == "sqlite" else create_engine(url)
     try:
+        FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
         SCHEMA.drop_all(engine)
         yield url, engine, tmp_path
     finally:
+        FORECAST_BLOCK_LINKS.drop(engine, checkfirst=True)
         SCHEMA.drop_all(engine)
         engine.dispose()
 
