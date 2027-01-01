@@ -237,6 +237,8 @@ class MaintenanceHost:
         except BootstrapDurabilityError:
             return
         except OSError:
+            # A fresh storage failure replaces older startup advice in the status.
+            self.startup_error = None
             self.journal = {
                 **self.journal,
                 **changes,

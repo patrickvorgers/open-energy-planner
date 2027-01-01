@@ -408,10 +408,15 @@ def test_app_sigterm_writes_timestamped_start_and_stop(tmp_path):
     times = [datetime.fromisoformat(stamp) for stamp, _ in events]
     assert all(value.tzinfo == UTC for value in times)
     assert times == sorted(times)
-    assert re.search(
-        r"INFO \[open_energy_planner\.runtime\.diagnostics\.logging\] Application version: "
-        r"[^\n]+ Build number: [^\n]+ Source revision: [^\n]+",
-        output,
+    from open_energy_planner.build_info import BUILD_INFO
+
+    expected_identity = (
+        f"Application version: {BUILD_INFO['version']}. "
+        f"Build number: {BUILD_INFO.get('build') or 'unversioned'}. "
+        f"Source revision: {BUILD_INFO.get('revision') or 'unversioned'}."
+    )
+    assert (
+        f"INFO [open_energy_planner.runtime.diagnostics.logging] {expected_identity}" in output
     ), output
     assert environment["OEP_API_TOKEN"] not in output
     assert "GET /v1/snapshot" not in output
