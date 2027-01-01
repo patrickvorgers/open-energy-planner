@@ -265,6 +265,26 @@ def test_battery_power_limits_follow_the_schedule_and_use_the_soc_color(
         panel.screenshot(path=str(images / f"planning-{viewport['width']}.png"))
 
 
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_battery_power_limit_scale_uses_each_rating_once(app_page):
+    """The two sides of a quarter boundary represent one limit each."""
+    page, url = app_page
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    series = open_chart_series(page, "battery-plan-chart")
+    for name in ("Example home battery", "Example garage battery"):
+        series.get_by_role("checkbox", name=f"{name}: Power limits", exact=True).check()
+        series.get_by_role("checkbox", name=name, exact=True).uncheck()
+
+    bounds = page.evaluate("""() => {
+        const {min, max} = Chart.getChart('battery-plan-chart').scales.y;
+        return [min, max];
+    }""")
+    # Ratings are 1.5 kW; the left axis reserves 10% at each end.
+    assert bounds == pytest.approx([-1.875, 1.875])
+
+
 def _open_battery_plan(page, images):
     """Keep the chart lazy until a keyboard or touch action opens the Battery plan."""
     panel = page.locator(".optimizer-scenario #battery-plan-panel")
