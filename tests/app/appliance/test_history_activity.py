@@ -1,7 +1,7 @@
 """History activity distinguishes examined coverage from actual usable paired measurements."""
 
 import asyncio
-import builtins
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from threading import get_ident
@@ -188,18 +188,23 @@ def test_learning_round_request_uses_startup_import(service, monkeypatch):
         app[EVENTS] = events
         register_appliance_routes(app, service)
         main_thread = get_ident()
-        import_module = builtins.__import__
 
-        def prevent_route_import(name, *args, **kwargs):
-            if name.split(".")[-1] == "learning_round":
-                assert get_ident() != main_thread, "First learning report imported on the app loop"
-            return import_module(name, *args, **kwargs)
+        handler_module = "open_energy_planner.appliances.cycles.learning_round"
+
+        class CheckImportThread:
+            """Observe a cold lookup without interfering with normal module resolution."""
+
+            def find_spec(self, fullname, path=None, target=None):
+                """The first report must not load this module on the app loop."""
+                if fullname == handler_module:
+                    assert get_ident() != main_thread, "Cold learning import on the app loop"
 
         try:
             async with TestClient(TestServer(app)) as client:
                 report = {"id": "3" * 32, "results": {ENTITY: "completed"}}
                 with monkeypatch.context() as patched:
-                    patched.setattr(builtins, "__import__", prevent_route_import)
+                    patched.delitem(sys.modules, handler_module, raising=False)
+                    patched.setattr(sys, "meta_path", [CheckImportThread(), *sys.meta_path])
                     result = await _submit_history(client, "learning_round", report, events)
                 assert result["state"] == "completed"
         finally:
