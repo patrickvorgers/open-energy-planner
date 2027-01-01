@@ -10,6 +10,7 @@ from aiohttp import ClientSession
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
+from tests.app.history.support.http_bonus import annual_bonus_settings
 from tests.app.planning.test_live_app import wait_ready
 from tests.database.support.archive import read_current, read_plan
 from tests.ha_contract.test_observation_inputs import (
@@ -20,7 +21,7 @@ from tests.ha_contract.test_observation_inputs import (
 )
 
 
-async def _install_limited_bonus(session, url, now):
+async def _install_limited_bonus(session, url, contract):
     """Publish the physical export observation and save the previewed 100-kWh rule."""
     body = configuration_document(configuration())
     body["bindings"].append(
@@ -36,36 +37,22 @@ async def _install_limited_bonus(session, url, now):
     observation["readings"][-1].update(value=50, unit="kWh")
     async with session.post(url + "/v1/observations", json=observation) as response:
         assert response.status == 200
-    body = settings()
-    body["bonuses"] = [
-        {
-            "rule_id": "solar",
-            "effective_from": now.replace(
-                month=1, day=1, hour=0, minute=0, second=0, microsecond=0
-            ).isoformat(),
-            "rate_formula": "0.04",
-            "cap_kwh": 100,
-            "timezone": "UTC",
-        }
-    ]
-    async with session.post(url + "/v1/contracts/preview", json=body) as response:
+    async with session.post(url + "/v1/contracts/preview", json=contract) as response:
         preview = await response.json()
         assert preview["bonus_preview"][0]["samples"][0]["extra_rate"] == 0.04
-    async with session.put(url + "/v1/contracts", json=body) as response:
+    async with session.put(url + "/v1/contracts", json=contract) as response:
         assert response.status == 200
     return observation
 
 
-async def _confirm_limited_bonus(session, url, now):
+async def _confirm_limited_bonus(session, url, now, period_start):
     """Reject manual full statistics, then confirm Recorder's retained reference through HTTP."""
     seed = {
         "expected_version": None,
         "seeds": [
             {
                 "rule_id": "solar",
-                "period_start": now.replace(
-                    month=1, day=1, hour=0, minute=0, second=0, microsecond=0
-                ).isoformat(),
+                "period_start": period_start,
                 "used_kwh": 99.6,
                 "meter_kwh": 50,
                 "entity_id": "sensor.export",
@@ -160,7 +147,8 @@ def test_bonus_settings_counter_seed_and_plan_over_http(tmp_path):
         """Use a real local server and HiGHS without external prices, HA devices or provider control."""
         async with running(tmp_path, with_export=True) as (session, url):
             now = datetime.now(UTC)
-            observation = await _install_limited_bonus(session, url, now)
+            contract = annual_bonus_settings(now, cap_kwh=100)
+            observation = await _install_limited_bonus(session, url, contract)
             async with session.get(url + "/v1/contracts/budgets") as response:
                 pending_budget = await response.json()
                 assert pending_budget["history_pending"] is True
@@ -169,7 +157,9 @@ def test_bonus_settings_counter_seed_and_plan_over_http(tmp_path):
                 state = await response.json()
                 assert state["planning"]["reason"] == "bonus_counter_baseline_required"
                 assert state["plan"] is None
-            seed, saved = await _confirm_limited_bonus(session, url, now)
+            seed, saved = await _confirm_limited_bonus(
+                session, url, now, contract["bonuses"][0]["effective_from"]
+            )
             seed["seeds"][0].pop("statistics")
             async with session.get(url + "/v1/contracts/budgets") as response:
                 budgets = await response.json()
@@ -211,7 +201,7 @@ def test_budget_confirmation_uses_fixed_statistics_reference_despite_physical_up
     async def scenario():
         """Use the real authenticated app with two late sum endpoints and concurrent confirmation attempts."""
         async with running(tmp_path, with_export=True) as (session, url):
-            request, history = await prepare(session, url)
+            _contract, request, history = await prepare(session, url)
             rows = history["statistics"][0]["hours"][-2:]
             statistics = {
                 "request_version": request["version"],
@@ -374,9 +364,7 @@ def test_history_revalidation_failure_blocks_persisted_budget_and_recovers(
                 await refresh(live, force=force)
 
             monkeypatch.setattr(LiveInputs, "refresh_async", track_refresh)
-            # Keep this refresh within one annual period even across New Year's midnight.
-            reset = (datetime.now(UTC).month % 12 + 1, 15)
-            request, history = await prepare(session, url, reset=reset)
+            _contract, request, history = await prepare(session, url)
             if missing_prefix:
                 history["statistics"][0]["hours"] = history["statistics"][0]["hours"][-2:]
             body = {

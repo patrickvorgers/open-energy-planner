@@ -48,6 +48,58 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
         _assert_battery_source_evidence(page, point, images)
 
 
+@pytest.mark.parametrize("app_site", ["battery_reserve_recovery"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": width, "height": 900} for width in (1440, 390)],
+    indirect=True,
+)
+def test_reserve_recovery_labels_only_the_affected_charge(app_page):
+    """Show mandatory reserve charging on the optimizer and the affected battery's sources."""
+    page, url = app_page
+    open_plan(page, url)
+    images = Path("results/ci/battery-reserve-recovery")
+    images.mkdir(parents=True, exist_ok=True)
+    optimizer = page.locator("#plan-chart")
+    tooltip = _inspect_recovery_charge(page, optimizer, "Battery charge: DC")
+    expect(tooltip.get_by_text("Battery charge: DC (reserve recovery)", exact=True)).to_be_visible()
+    width = page.viewport_size["width"]
+    tooltip.screenshot(path=str(images / f"tooltip-{width}.png"))
+    page.locator(".optimizer-scenario").screenshot(path=str(images / f"optimizer-{width}.png"))
+
+    tooltip = _inspect_recovery_charge(page, optimizer, "Battery charge: DC", later=True)
+    expect(tooltip.get_by_text("Battery charge: DC", exact=True)).to_be_visible()
+    expect(tooltip).not_to_contain_text("reserve recovery")
+
+    _, _, canvas = _open_battery_plan(page, images)
+    tooltip = _inspect_recovery_charge(page, canvas, "Example home battery: Other")
+    expect(tooltip).to_contain_text("Example home battery: Other (reserve recovery)")
+    expect(tooltip.get_by_text("Example garage battery: Other", exact=True)).to_be_visible()
+
+
+def _inspect_recovery_charge(page, canvas, label, *, later=False):
+    """Hover or tap a known early or midday charging interval on the real chart."""
+    canvas.scroll_into_view_if_needed()
+    point = canvas.evaluate(
+        """(canvas, {label, later}) => {
+            const chart = Chart.getChart(canvas);
+            const index = chart.data.datasets.findIndex(dataset => dataset.label === label);
+            const points = chart.data.datasets[index].data;
+            const interval = points.findIndex(point => point.y < -0.1
+                && (!later || point.x - points[0].x > 6 * 3600000));
+            const bar = chart.getDatasetMeta(index).data[interval];
+            const rect = canvas.getBoundingClientRect();
+            return {x: rect.x + bar.x, y: rect.y + (bar.y + bar.base) / 2};
+        }""",
+        {"label": label, "later": later},
+    )
+    if page.viewport_size["width"] < 500:
+        page.touchscreen.tap(point["x"], point["y"])
+    else:
+        page.mouse.move(point["x"], point["y"])
+    return page.locator(f"#{canvas.get_attribute('id')}-tooltip")
+
+
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
 def test_retained_battery_chart_and_costs_use_one_saved_plan(app_page):
     """The historical chart keeps its original battery trajectories and reference costs when cropped."""
