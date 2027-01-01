@@ -69,6 +69,13 @@ class SourceReports:
                 if point["at"] not in self.rows.get(entity, {}):
                     self.append(entity, point)
 
+    def finish_recovery(self, recovered, recorder_available):
+        """Retain a failed bounded read without clearing a new gap that arrived during it."""
+        self.recovery_after = None
+        if recovered is None and recorder_available:
+            self.recover = True
+            self.recovery_after = dt_util.utcnow() + RECOVERY_RETRY_INTERVAL
+
     def report(self, coordinator, synthetic):
         """Prune to the bounded wire window with one genuine carry-in per source."""
         cutoff = (dt_util.utcnow() - timedelta(hours=RAW_WINDOW_HOURS)).isoformat()
@@ -167,11 +174,7 @@ class ApplianceLiveReports:
             except (ClientError, OSError, ValueError, RuntimeError):
                 _LOGGER.debug("Bounded appliance history recovery unavailable")
                 recovered = None
-            if recovered is None and "recorder" in self.hass.config.components:
-                source.recover = True
-                source.recovery_after = dt_util.utcnow() + RECOVERY_RETRY_INTERVAL
-            else:
-                source.recovery_after = None
+            source.finish_recovery(recovered, "recorder" in self.hass.config.components)
             if recovered is not None and self.sources.get(source.pair) is source:
                 source.merge(recovered)
                 self.pending.add(source.pair)

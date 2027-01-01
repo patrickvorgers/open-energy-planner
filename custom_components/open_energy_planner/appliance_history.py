@@ -200,8 +200,7 @@ def _due_sources(coordinator, consumers, state, now):
             return
         key = (entity, power)
         attempts = coordinator.appliance_history_attempts
-        deadline = attempts.get(key)
-        if deadline is not None and now < deadline:
+        if now < attempts.get(key, now):
             continue
         device = devices.get(entity, {})
         if device and device.get("power_entity") != power:

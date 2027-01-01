@@ -64,15 +64,9 @@ def public_context(value):
     """
     if not isinstance(value, dict):
         return {}
-    result = {}
-    if devices := _appliance_results(value.get("appliance_results")):
-        result["appliance_results"] = devices
+    result = _context_labels(value)
     if plan_id := _context_plan_id(value.get("plan_id")):
         result["plan_id"] = plan_id
-    if label := _context_label(value.get("label")):
-        result["label"] = label
-        if value.get("app_owned") is True:
-            result["app_owned"] = True
     for start_field, end_field in (("start", "end"), ("waiting_start", "waiting_end")):
         result.update(_context_range(value, start_field, end_field))
     generated = context_instant(value.get("plan_generated_at"))
@@ -82,6 +76,18 @@ def public_context(value):
     strategy = value.get("plan_strategy")
     if strategy in ("minimize cost", "minimize consumption"):
         result["plan_strategy"] = strategy
+    return result
+
+
+def _context_labels(value):
+    """Keep human display labels with their application ownership and device outcomes."""
+    result = {}
+    if label := _context_label(value.get("label")):
+        result["label"] = label
+        if value.get("app_owned") is True:
+            result["app_owned"] = True
+    if devices := _appliance_results(value.get("appliance_results")):
+        result["appliance_results"] = devices
     return result
 
 
