@@ -362,7 +362,8 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
                 self.calls += 1
                 if self.fail:
                     raise PricesUnavailable("fixture_outage")
-                forecast = series(self.name, start=now, receipt=now)
+                receipt = now + timedelta(seconds=8) if self.name == "alternative" else now
+                forecast = series(self.name, start=now, receipt=receipt)
                 if self.name == "primary" and self.calls == 1:
                     return replace(
                         forecast,
@@ -373,6 +374,7 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
 
         primary_source, alternative_source = Source("primary"), Source("alternative")
         selector = quality(tmp_path)
+        clock = [NOW + timedelta(seconds=8)]
         service = PriceService(
             "NL",
             None,
@@ -380,6 +382,7 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
             make_store(tmp_path, PriceStore),
             alternative=alternative_source,
             selection=selector,
+            clock=lambda: clock[0],
         )
         await service.refresh(NOW)
         await service.refresh(NOW + timedelta(minutes=30))
@@ -390,6 +393,7 @@ def test_hourly_refresh_collects_both_sources_and_does_not_repeat_requests(tmp_p
         assert (primary_source.calls, alternative_source.calls) == (2, 1)
         with closing(sqlite3.connect(selector.store.path)) as db:
             assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 72
+        clock[0] += timedelta(hours=1)
         await service.refresh(NOW + timedelta(hours=1))
         assert (primary_source.calls, alternative_source.calls) == (3, 2)
         with closing(sqlite3.connect(selector.store.path)) as db:

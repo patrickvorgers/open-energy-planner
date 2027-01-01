@@ -422,14 +422,16 @@ class LiveInputs:
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
-    async def refresh_async(self, *, force=False, boundary=None, commit_on_cancel=True):
+    async def refresh_async(
+        self, *, force=False, boundary=None, commit_on_cancel=True, price_cutoff=None
+    ):
         """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
 
         Coordinator mutation and submission remain on the event loop. The state
         lock protects the domain services borrowed by the preparation worker.
         Scheduled and recovery work skip installation when cancelled.
         """
-        captured = self._capture()
+        captured = self._capture(price_cutoff=price_cutoff)
         worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
         cancellation = None
         while True:
@@ -447,7 +449,7 @@ class LiveInputs:
             raise cancellation
         return retry_at
 
-    def _capture(self):
+    def _capture(self, *, price_cutoff=None):
         """Capture coherent nonblocking source views before yielding the event loop.
 
         Price caches publish outside the application state lock. Their versions,
@@ -466,7 +468,7 @@ class LiveInputs:
             self.assembler.expiry(
                 self.configuration, self.report, now, island_mode=self._in_island_mode
             )
-            basis = self._current_basis(now)
+            basis = self._current_basis(now, price_cutoff=price_cutoff)
             snapshot = self.assembler.build(
                 self.configuration, self.report, basis, now, island_mode=self._in_island_mode
             )
@@ -481,12 +483,14 @@ class LiveInputs:
             return error
         return now, basis, snapshot
 
-    def _current_basis(self, now):
-        """Pass the grid boundary to pricing before any export-bonus inputs are required."""
+    def _current_basis(self, now, *, price_cutoff=None):
+        """Pass grid authority and any frozen publication cutoff to the basis source."""
         if self.basis_source is None:
             return None
-        mode = {"island_mode": True} if self._in_island_mode else {}
-        return self.basis_source.current(self.configuration, now, report=self.report, **mode)
+        options = {"island_mode": True} if self._in_island_mode else {}
+        if price_cutoff is not None:
+            options["price_cutoff"] = price_cutoff
+        return self.basis_source.current(self.configuration, now, report=self.report, **options)
 
     @property
     def _in_island_mode(self):

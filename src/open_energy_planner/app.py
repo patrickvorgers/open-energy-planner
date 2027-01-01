@@ -852,7 +852,7 @@ async def _publish_candidate(
     """
     async with lock:
         if live:
-            await live.refresh_async()
+            await live.refresh_async(price_cutoff=planner.active.price_cutoff)
             error = planner.publication_error(document, datetime.now(UTC), live.current_snapshot)
             if error is not None:
                 live.replan_requested = True

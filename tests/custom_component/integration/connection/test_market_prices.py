@@ -271,6 +271,7 @@ def test_rate_limit_defers_ha_market_action():
     """A provider-directed retry delay applies to the actual HA action path."""
 
     async def scenario():
+        """Return a 40-minute HTTP 429 cooldown before the action returns prices."""
         instant = datetime(2026, 11, 1, 13, tzinfo=UTC)
         bridge = MarketPriceBridge(SimpleNamespace())
         day = instant.date()

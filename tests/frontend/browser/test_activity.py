@@ -156,7 +156,7 @@ def test_calculated_plan_title_shows_one_period_before_strategy(app_page):
                 "state": "running" if strategy is None else "completed",
                 "finished_at": None if strategy is None else original["started_at"],
                 "detail": (
-                    "A validated plan was published using alternative prices because the original prices were close to expiry."
+                    "A validated plan was published without prices that were close to expiry."
                     if index == 1
                     else "Synthetic energy planning example."
                 ),
@@ -189,7 +189,7 @@ def test_calculated_plan_title_shows_one_period_before_strategy(app_page):
         expect(heading).to_have_attribute("title", title)
     completed = page.locator('#activity-list [data-activity-id="00000000000000000000000000000001"]')
     completed.locator("summary").click()
-    expect(completed).to_contain_text("using alternative prices")
+    expect(completed).to_contain_text("without prices that were close to expiry")
     expect(completed.get_by_role("link", name="View this plan")).to_have_attribute(
         "href", f"{url}/overview?plan=synthetic-plan-1#planning"
     )

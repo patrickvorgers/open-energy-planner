@@ -102,6 +102,7 @@ class PlanningBasis:
     solar_evidence: tuple = ()
     expiry_source: str | None = None
     avoided_expiring_prices: tuple[str, ...] = ()
+    price_cutoff: datetime | None = None
 
     def __post_init__(self):
         """Require named input versions, aware validity and a validated physical problem."""
@@ -257,6 +258,7 @@ class SnapshotAssembler:
             contract_version=basis.contract_version,
             tariff_evidence=basis.tariff_evidence,
             avoided_expiring_prices=basis.avoided_expiring_prices,
+            price_cutoff=basis.price_cutoff,
             bonus_evidence=basis.bonus_evidence,
             demand_evidence=basis.demand_evidence,
             solar_evidence=basis.solar_evidence,

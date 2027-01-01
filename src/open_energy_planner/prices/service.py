@@ -218,6 +218,7 @@ class PriceService:
         alternative: PriceForecastSource | None = None,
         selection=None,
         extra_forecasts=(),
+        clock=None,
     ):
         """Restore typed prices and initialize source-specific retry/periodic state."""
         self.market_area, self.published, self.forecast, self.store = (
@@ -231,6 +232,7 @@ class PriceService:
         )
         self.alternative, self.selection = alternative, selection
         self.extra_forecasts = tuple(extra_forecasts)
+        self.clock = clock
         self.selection_input_version = None
         self._version_cache = None
         self.issues = {}
@@ -602,7 +604,7 @@ class PriceService:
             previous_coverage = self.last_coverage or self._coverage(previous_timeline)
             await self._refresh_published_prices(now)
             paired = await self._refresh_forecasts(now)
-            await self.assess(now, paired)
+            await self.assess(now, paired, received_through=self._response_time(now))
             current_timeline = self.timeline(now)
             current_coverage = self._coverage(current_timeline)
             if self.last_coverage is None or previous_coverage != current_coverage:
@@ -827,13 +829,21 @@ class PriceService:
             due = max(due, attempted_at + schedule.retry)
         return due
 
+    def _response_time(self, started):
+        """Use the current provider clock without going backwards from round start."""
+        return max(started, self.clock()) if self.clock else started
+
     def _record_backoff(self, key, now, error, rate_limit_delay):
-        """Respect server Retry-After and retain a minimum cooldown for rate limits."""
-        delay = getattr(error, "retry_after", None)
-        if str(error) == "price_http_429":
-            delay = max(delay or timedelta(0), rate_limit_delay)
-        if delay:
-            self.retry_at[key] = now + delay
+        """Respect representable Retry-After values from the time of the response."""
+        minimum = rate_limit_delay if str(error) == "price_http_429" else timedelta(0)
+        delay = max(getattr(error, "retry_after", None) or timedelta(0), minimum)
+        received = self._response_time(now)
+        try:
+            deadline = received + delay
+        except OverflowError:
+            deadline = received + minimum
+        if deadline > received:
+            self.retry_at[key] = deadline
 
     async def _refresh_forecast_source(self, key, source, now):
         """Capture one due source outcome and schedule its existing retry policy."""
@@ -879,7 +889,7 @@ class PriceService:
                     self._forecast_due(key, source, now),
                 )
 
-    async def assess(self, now, paired=()):
+    async def assess(self, now, paired=(), *, received_through=None):
         """Own the comparison writer through completion. Failed storage retains the previous preference."""
         if self.selection is not None:
             day = now.astimezone(UTC).date().isoformat()
@@ -893,7 +903,13 @@ class PriceService:
             ):
                 return
             writer = asyncio.create_task(
-                asyncio.to_thread(self.selection.update, self.series, now, tuple(paired))
+                asyncio.to_thread(
+                    self.selection.update,
+                    self.series,
+                    now,
+                    tuple(paired),
+                    received_through=received_through,
+                )
             )
             try:
                 self.selection.states = await asyncio.shield(writer)

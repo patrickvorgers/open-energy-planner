@@ -133,7 +133,7 @@ VALIDATION_MESSAGES = (
 def _published_activity_detail(avoided_expiring_prices):
     """Explain a validated plan that used other prices before the original expired."""
     if avoided_expiring_prices:
-        return "A validated plan was published using alternative prices because the original prices were close to expiry."
+        return "A validated plan was published without prices that were close to expiry."
     return "A validated plan was published."
 
 
@@ -181,6 +181,7 @@ class _SnapshotRecordMixin:
         record = asdict(self)
         record.pop("future_expiry_source")
         record.pop("avoided_expiring_prices")
+        record.pop("price_cutoff")
         _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
@@ -244,6 +245,7 @@ class InputSnapshot(_SnapshotRecordMixin):
     contract_version: str | None = None
     tariff_evidence: tuple = ()
     avoided_expiring_prices: tuple[str, ...] = ()
+    price_cutoff: datetime | None = None
     bonus_evidence: tuple = ()
     site_location: SiteLocation | None = None
     demand_evidence: tuple = ()

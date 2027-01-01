@@ -290,7 +290,7 @@ class SourceSelection:
             "comparisons": quality,
         }
 
-    def update(self, series, now, paired=()):
+    def update(self, series, now, paired=(), *, received_through=None):
         """Archive each independent pair and retain one global recommendation per UTC day.
 
         Raises:
@@ -304,7 +304,7 @@ class SourceSelection:
         if not self.comparisons:
             return self.states
         for pair in self.comparisons:
-            pair.states = pair.update(series, now, paired)
+            pair.states = pair.update(series, now, paired, received_through=received_through)
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         proposed = dict(self.states)
         for bucket in range(LEAD_BUCKET_COUNT):
