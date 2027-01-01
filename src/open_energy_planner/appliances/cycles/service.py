@@ -14,6 +14,7 @@ from open_energy_planner.appliances.cycles import (
     start_authority,
 )
 from open_energy_planner.appliances.cycles.learning import (
+    HOURLY_SAMPLE_SECONDS,
     MIN_COMPLETE_CYCLES,
     RECENCY_HALF_LIFE_DAYS,
     SAMPLE_SECONDS,
@@ -462,7 +463,6 @@ class ApplianceService:
         or at direct-call entry. Only observation admission adds elapsed work.
         """
         from .evidence import refine
-        from .learning import HOURLY_SAMPLE_SECONDS
         from .observed import HistoryObservation
 
         processing_started = monotonic() if processing_started is None else processing_started
@@ -495,14 +495,23 @@ class ApplianceService:
                 now,
                 processing_started=processing_started,
             )
-        summary = history_evidence(rows, len(cycles), sample_seconds=sample_seconds)
-        summary["power_entity"], summary["synthetic"] = power_entity, reading.synthetic
-        settings[
-            "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
-        ] = summary
+        summary = self._record_sampled_evidence(settings, reading, len(cycles))
         self._commit_sampled_history(data, (entity, power_entity), records, extra)
         if reading.daily_until is not None:
             return summary["usable_intervals"] > 0
+
+    @staticmethod
+    def _record_sampled_evidence(settings, reading, cycle_count):
+        """Store the source-bound coverage for the received statistic resolution."""
+        summary = history_evidence(reading.rows, cycle_count, sample_seconds=reading.sample_seconds)
+        summary.update(power_entity=reading.pair[1], synthetic=reading.synthetic)
+        field = (
+            "hourly_history"
+            if reading.sample_seconds == HOURLY_SAMPLE_SECONDS
+            else "learning_history"
+        )
+        settings[field] = summary
+        return summary
 
     @staticmethod
     def _validate_daily_boundary(reading, now):

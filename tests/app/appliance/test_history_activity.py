@@ -260,6 +260,7 @@ def test_daily_round_groups_imports_and_failure_into_one_activity(service):
                 }
                 async with client.post("/v1/appliances/history", json=payload) as response:
                     assert response.status == 200
+                    assert (await response.json())["result"] is False
             assert not [
                 event for event in events.changes(cursor)["events"] if event["topic"] == "activity"
             ]
@@ -282,6 +283,10 @@ def test_daily_round_groups_imports_and_failure_into_one_activity(service):
             skipped = await _submit_history(client, "learning_round", empty_round, events)
             assert skipped["state"] == "skipped"
             assert ("appliances", "history") in events.failed
+            async with client.post(
+                "/v1/appliances/learning_round", json={**empty_round, "id": "z" * 32}
+            ) as response:
+                assert response.status == 400
         await events.close()
 
     asyncio.run(scenario())
