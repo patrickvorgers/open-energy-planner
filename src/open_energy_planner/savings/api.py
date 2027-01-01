@@ -31,6 +31,7 @@ from .daily import (
 )
 from .evidence import evidence
 from .forecast import comparison
+from .meter_timing import TIMING_GAP, TIMING_ISSUE
 from .repricing import PlanValuations
 from .runtime import SETTLEMENT_RECORDER_DELAY, SavingsRuntime, SettlementRequest, quarter
 from .scenarios import ScenarioViews
@@ -382,6 +383,46 @@ def _cached_capture_current(cache, arguments):
     return monotonic() - completed < max_age
 
 
+def _report_recovered_balance_gaps(previous, gaps):
+    """Keep waiting if any current coverage gap overlaps the original interval."""
+    unresolved = set()
+    for start, end in sorted(previous):
+        if any(start < gap_end and gap_start < end for gap_start, gap_end in gaps):
+            unresolved.add((start, end))
+        else:
+            _LOGGER.info(
+                "Settlement evidence is usable again for %s to %s.",
+                start.isoformat(),
+                end.isoformat(),
+            )
+    return unresolved
+
+
+def _report_balance_gaps(report, pending_by_day):
+    """Keep balance messages tied to the measured intervals in the published day."""
+    day = report["day"]
+    previous = pending_by_day.pop(day, set())
+    gaps = {
+        (datetime.fromisoformat(gap["start"]), datetime.fromisoformat(gap["end"])): gap["reason"]
+        for gap in report["scenarios"]["without_battery"]["missing"]
+    }
+    unresolved = _report_recovered_balance_gaps(previous, gaps)
+    for (start, end), reason in gaps.items():
+        if reason != TIMING_GAP:
+            continue
+        if any(old_start <= start and end <= old_end for old_start, old_end in unresolved):
+            continue
+        _LOGGER.info(
+            "Settlement waiting: %s for %s to %s. Planning continues independently.",
+            TIMING_ISSUE,
+            start.isoformat(),
+            end.isoformat(),
+        )
+        unresolved.add((start, end))
+    if unresolved and not report["finalized_at"]:
+        pending_by_day[day] = unresolved
+
+
 def register(
     app,
     plans,
@@ -729,17 +770,18 @@ def register(
     async def process_daily_capture(contract, site):
         """Drain the day write and invalidate readers when the finalized boundary can move."""
         nonlocal daily_write_in_progress
-        finalized = False
+        report = None
 
         def process():
-            """Retain the finalized result for installation on the event loop."""
-            nonlocal finalized
+            """Retain the persisted report for the event loop."""
+            nonlocal report
             report = daily.process(contract, datetime.now(UTC), site)
-            finalized = bool(report and report["finalized_at"])
 
         daily_write_in_progress = True
         try:
-            return await complete_write(process)
+            cancelled = await complete_write(process)
+            if cancelled:
+                raise cancelled
         except (SavingsPrerequisiteMissing, SavingsTimezoneChanged):
             raise
         except Exception:
@@ -747,17 +789,18 @@ def register(
             raise
         finally:
             daily_write_in_progress = False
-            if finalized:
+            if report and report["finalized_at"]:
                 invalidate_capture()
+        return report
 
-    async def financial_round():
+    async def financial_round(pending_balance):
         """Capture configuration, then serialize one settlement day and its repricing."""
         async with lock:
             contract, book, site = contracts.current, counters.current, location()
         async with mutation_lock:
-            cancelled = await process_daily_capture(contract, site)
-            if cancelled:
-                raise cancelled
+            report = await process_daily_capture(contract, site)
+            if report is not None:
+                _report_balance_gaps(report, pending_balance)
             cancelled = await complete_write(valuations.process, contract, book, datetime.now(UTC))
             if cancelled:
                 raise cancelled
@@ -794,13 +837,14 @@ def register(
             _LOGGER.warning("Settlement %s: %s", verb, issue)
         return state
 
-    async def run_financial_round(last_state, settlement_logger):
+    async def run_financial_round(last_state, settlement_logger, pending_balance):
         """Return readiness for archive maintenance and the deduplicated settlement status."""
         site, ready = None, False
         try:
-            site = await financial_round()
+            site = await financial_round(pending_balance)
             ready = True
-            last_state = report_settlement_state(last_state, settlement_logger)
+            if runtime.issue != TIMING_ISSUE:
+                last_state = report_settlement_state(last_state, settlement_logger)
         except SavingsPrerequisiteMissing as error:
             last_state = report_financial_pause(last_state, error.issue, "needs attention")
         except SavingsTimezoneChanged:
@@ -820,12 +864,13 @@ def register(
     async def worker():
         """Advance at most one day per round. Keep errors visible without stopping planning."""
         settlement_logger = BackgroundLog(_LOGGER, "Settlement processing")
+        pending_balance = {}
         last_state = None
         last_maintenance_failure = None
         last_document_failure = None
         while True:
             financial_ready, site, last_state = await run_financial_round(
-                last_state, settlement_logger
+                last_state, settlement_logger, pending_balance
             )
             if financial_ready:
                 last_maintenance_failure = await maintain_financial_archive(

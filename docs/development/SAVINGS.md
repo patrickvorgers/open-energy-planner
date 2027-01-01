@@ -169,6 +169,9 @@ simulated battery continuation in these reports.
 created additively when an existing archive is opened. Older finalized
 records remain archived outside the displayed comparison. The normal worker
 recalculates provisional days from their retained quarter measurements.
+The worker logs negative household balances by affected interval and reports
+recovery only when that interval is covered on a later pass of the same day.
+An unresolved interval can remain in the finalized report as partial coverage.
 
 The overview also returns `cash.breakdown.actual` and
 `cash.breakdown.without_battery`, each containing `purchase`, `sale` and `bonus`,
