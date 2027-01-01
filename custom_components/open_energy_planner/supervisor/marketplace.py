@@ -266,10 +266,11 @@ def start(hass, entry):
         if progress["target"] != version:
             progress = await advance_attempt(app, progress, version)
         if progress is not None and current():
-            await update_or_verify_app(client, app, progress, version, current)
+            await update_or_verify_app(client, app, progress, current)
 
-    async def update_or_verify_app(client, app, progress, version, current):
+    async def update_or_verify_app(client, app, progress, current):
         """Follow the target only from the accepted transition baseline."""
+        version = progress["target"]
         installed = release_number(app.version)
         if installed not in (
             release_number(progress["baseline"]),
@@ -320,7 +321,7 @@ def start(hass, entry):
 
     async def install_integration(version, offer, progress, current):
         """Record one attempt. Reconciliation checks both installed components after dispatch."""
-        await store.async_save({**progress, "integration_target": version})
+        await store.async_save({"baseline": RELEASE, **progress, "integration_target": version})
         if not current() or integration_offer(version) != offer:
             await store.async_save(progress)
             return
@@ -346,7 +347,7 @@ def start(hass, entry):
         """Refresh Marketplace at most once per app release, then trust its actual offer."""
         if release_number(version) <= (release_number(progress.get("integration_refreshed")) or ()):
             return progress
-        updated = {**progress, "integration_refreshed": version}
+        updated = {"baseline": RELEASE, **progress, "integration_refreshed": version}
         await store.async_save(updated)
         if current():
             await _refresh_marketplace(hass)
@@ -405,13 +406,6 @@ def start(hass, entry):
         if app is not None and still_paired():
             await apply_integration_offer(app.version, progress, still_paired)
 
-    async def follow_current_release(client, version, stored, progress, current):
-        """Keep an unresolved integration-first transition ahead of app-first follow-up."""
-        if progress is not None:
-            await follow_release(client, progress, version, current)
-        elif version == RELEASE and not stored.get("target"):
-            await follow_app_first(client, stored, current)
-
     async def reconcile_installed_release(version, current):
         """Select the direction from the durable attempt and the actual installed files."""
         from aiohasupervisor import SupervisorError
@@ -421,10 +415,21 @@ def start(hass, entry):
         progress = await pending_progress(version, stored)
         if not current():
             return
+
+        async def follow_current_release():
+            """Keep an unresolved integration-first transition ahead of app-first follow-up."""
+            client = get_supervisor_client(hass)
+            if version == stored.get("integration_target"):
+                app = await official_app(client)
+                if app is not None and current():
+                    await verify_installation(app, version, current)
+            elif progress is not None:
+                await follow_release(client, progress, version, current)
+            elif version == RELEASE and not stored.get("target"):
+                await follow_app_first(client, stored, current)
+
         try:
-            await follow_current_release(
-                get_supervisor_client(hass), version, stored, progress, current
-            )
+            await follow_current_release()
         except (SupervisorError, TimeoutError, KeyError):
             if current() and progress is not None:
                 notice(

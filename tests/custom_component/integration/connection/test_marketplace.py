@@ -27,6 +27,7 @@ from homeassistant.components.persistent_notification.helpers import (
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import EntityPlatform
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.setup import async_setup_component
 
@@ -690,8 +691,14 @@ def test_app_first_uncertain_marketplace_attempt_is_not_repeated(monkeypatch):
             requests, refreshes, update = await marketplace_install_fixture(
                 flow, monkeypatch, offered="v0.3.0", install=False
             )
+            store = Store(flow.hass, 1, f"open_energy_planner.{flow.entry.entry_id}.marketplace")
+            await store.async_remove()
             async with app_first_probe(flow, "0.3.0"):
                 await flow.checks[-1]()
+                assert await store.async_load() == {
+                    "baseline": "0.2.0",
+                    "integration_target": "0.3.0",
+                }
                 marketplace.start(flow.hass, flow.entry)
                 await flow.settle()
                 await flow.checks[-1]()
