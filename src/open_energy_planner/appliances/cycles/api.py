@@ -215,7 +215,7 @@ def _public_operation_error(error):
 def _learning_action(mutation, service):
     """Decode current or explicit completed-cycle evidence at its original timing."""
     operation, body, now = mutation.operation, mutation.body, mutation.now
-    if operation == "raw_history" and set(body) - {"observer_session"} == {
+    if operation == "raw_history" and set(body) - {"observer_session", "observation_only"} == {
         "entity_id",
         "power_entity",
         "start",
@@ -227,8 +227,10 @@ def _learning_action(mutation, service):
         "limited",
         "synthetic",
     }:
+        if type(body.get("observation_only", False)) is not bool:
+            raise ValueError("Unsupported appliance operation or fields")
         return partial(service.learn_raw_history, body, now, processing_started=mutation.started)
-    if operation == "history" and set(body) - {"resolution"} == {
+    if operation == "history" and set(body) - {"resolution", "daily_until"} == {
         "entity_id",
         "power_entity",
         "rows",
@@ -245,6 +247,7 @@ def _learning_action(mutation, service):
                 body.get("resolution", "5minute")
             ],
             processing_started=mutation.started,
+            daily_until=instant(body["daily_until"]) if "daily_until" in body else None,
         )
     if operation == "cycles" and set(body) == {
         "entity_id",
@@ -285,7 +288,7 @@ def _scan_action(mutation, service):
             body.get("resolution", "hour"),
         )
         return partial(historical.scan, service, update, now)
-    if operation in ("hourly_history", "fine_history") and set(body) == {
+    if operation in ("hourly_history", "fine_history") and set(body) - {"daily"} == {
         "entity_id",
         "power_entity",
         "rows",
@@ -295,6 +298,8 @@ def _scan_action(mutation, service):
         "read_start",
         "read_end",
     }:
+        if type(body.get("daily", False)) is not bool:
+            raise ValueError("Unsupported appliance operation or fields")
         reading = historical.SampledRead(
             (body["entity_id"], body["power_entity"]),
             body["rows"],
@@ -394,6 +399,8 @@ class LearningActivity:
 
 def _learning_activity(operation, body):
     """Identify the resulting evidence owned by this admitted operation."""
+    if "daily_until" in body or body.get("daily") is True:
+        return None
     if operation == "history":
         field = (
             "hourly_history" if body.get("resolution", "5minute") == "hour" else "learning_history"
@@ -583,6 +590,16 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
+    async def learning_round(request):
+        """Publish one result from the sequential Home Assistant learning round."""
+        from .learning_round import record
+
+        try:
+            await record(app, service, await request.json())
+        except (ValueError, KeyError, TypeError) as error:
+            raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
+        return web.json_response({"accepted": True})
+
     async def mutate(request):
         """Validate exact operation schemas and finish each durable mutation before refreshing planning."""
         try:
@@ -615,6 +632,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                     await live.refresh_async(force=operation in SETTINGS_OPERATIONS)
                 if cancellation:
                     raise cancellation
+                if operation == "raw_history" and body.get("observation_only") is True:
+                    return web.json_response({"accepted": True})
                 response = {
                     "result": result[0],
                     "appliances": service.document(
@@ -626,6 +645,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
     app[CYCLE_STATUS] = read_status
+    app.router.add_post("/v1/appliances/learning_round", learning_round)
     app.router.add_get("/v1/appliances", state)
     app.router.add_post("/v1/appliances/settings", save_settings)
     app.router.add_post("/v1/appliances/{operation}", mutate)

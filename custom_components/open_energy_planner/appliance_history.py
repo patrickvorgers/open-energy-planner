@@ -16,7 +16,8 @@ from .client import AuthenticationError, InstallationMismatchError, ReleaseMisma
 HISTORY_DAYS = 7
 SAMPLE_MINUTES = 5
 SAMPLE_SECONDS = SAMPLE_MINUTES * 60
-REFRESH_SECONDS = 300
+DAILY_INTERVAL = timedelta(days=1)
+DAILY_READ_OVERLAP = timedelta(hours=26)
 RETRY_SECONDS = 60
 HISTORY_TIMEOUT_SECONDS = 20
 HISTORY_DISCOVERY_TIMEOUT_SECONDS = 60
@@ -154,16 +155,14 @@ async def synchronize(coordinator, _now=None):
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
         except (ClientError, OSError, ValueError, RuntimeError):
-            _LOGGER.warning(
-                "Appliance history refresh failed. Retained profiles remain available. Retrying in one minute"
-            )
+            _LOGGER.warning("Appliance history refresh failed. Retained profiles remain available.")
     coordinator.appliance_history_task = coordinator.hass.async_create_background_task(
         process(coordinator), "OEP appliance history learning"
     )
 
 
 async def process(coordinator):
-    """Refresh recent evidence first, then one bounded batch per source and resolution fairly."""
+    """Run one sequential learning round and report its per-source outcomes."""
     if coordinator.closed:
         return
     now = dt_util.utcnow()
@@ -171,12 +170,15 @@ async def process(coordinator):
     state = await coordinator.client.request("GET", "/v1/appliances")
     if state.get("background_paused"):
         return
+    results = {}
     for index, (key, device) in enumerate(_due_sources(coordinator, consumers, state, now)):
         if index:
             current = await coordinator.client.request("GET", "/v1/appliances")
             if coordinator.closed or current.get("background_paused"):
-                return
-        await _refresh_source(coordinator, key, device, now)
+                break
+        results[key[0]] = await _refresh_source(coordinator, key, device, now)
+    if results and not coordinator.closed:
+        await coordinator.client.request("POST", "/v1/appliances/learning_round", results)
 
 
 def _due_sources(coordinator, consumers, state, now):
@@ -193,7 +195,8 @@ def _due_sources(coordinator, consumers, state, now):
         device = devices.get(entity, {})
         if device and device.get("power_entity") != power:
             continue
-        yield key, device
+        if _daily_windows(device, now):
+            yield key, device
 
 
 def _selected_source_pairs(consumers):
@@ -211,92 +214,74 @@ def _selected_source_pairs(consumers):
 
 
 async def _refresh_source(coordinator, key, device, now):
-    """Refresh an eligible source, retaining its retry deadline if the scan fails."""
+    """Advance the daily read and one resumable historical batch per resolution."""
     entity, power = key
-    attempts = coordinator.appliance_history_attempts
+    coordinator.appliance_history_attempts[key] = now + DAILY_INTERVAL
     states = (coordinator.hass.states.get(entity), coordinator.hass.states.get(power))
     synthetic = any(
         item is not None and item.attributes.get("synthetic") is True for item in states
     )
-    attempts[key] = now + timedelta(seconds=RETRY_SECONDS)
+    results = []
+    for window in _daily_windows(device, now):
+        results.append(
+            await _learning_step(_refresh_statistics(coordinator, key, synthetic, window))
+        )
+    source = HistorySource(key, synthetic, _hourly_end(now))
+    results.append(await _learning_step(historical(coordinator, device, source, daily=True)))
+    if not all(results):
+        await _report_scan_failure(coordinator, entity, power)
+        return "failed"
+    return "completed"
+
+
+async def _learning_step(operation):
+    """Continue other reads after one transient Recorder or app write failure."""
     try:
-        await _refresh_recent_statistics(coordinator, key, synthetic, now)
-        await _refresh_raw_states(coordinator, key, synthetic, now)
-        source = HistorySource(key, synthetic, _hourly_end(now))
-        pending = await historical(coordinator, device, source)
-        attempts[key] = now + timedelta(seconds=RETRY_SECONDS if pending else REFRESH_SECONDS)
+        await operation
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
     except (ClientError, OSError, ValueError, RuntimeError):
-        await _report_scan_failure(coordinator, entity, power)
+        return False
+    return True
 
 
-async def _refresh_recent_statistics(coordinator, key, synthetic, now):
-    """Refresh available recent hourly and fine Recorder statistics independently."""
-    attempts = coordinator.appliance_history_attempts
-    entity, power = key
-    # Recent hourly evidence is useful before years of older batches finish.
-    hourly_end = now.replace(minute=0, second=0, microsecond=0)
-    fine_end = now.replace(
-        minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES, second=0, microsecond=0
-    )
-    for period, start, end in (
-        ("hour", hourly_end - timedelta(days=HISTORY_DAYS), hourly_end),
-        ("5minute", fine_end - timedelta(days=HISTORY_DAYS), fine_end),
-    ):
-        recent_key = (*key, period)
-        if recent_key in attempts and now < attempts[recent_key]:
+def _daily_windows(device, now):
+    """Derive due windows from durable per-resolution coverage including a cycle-length overlap."""
+    progress = device.get("daily_learning", {})
+    windows = []
+    for period, step in (("hour", HOUR_SECONDS), ("5minute", SAMPLE_SECONDS)):
+        end = datetime.fromtimestamp(int(now.timestamp()) // step * step, UTC)
+        previous = progress.get(str(step))
+        last = datetime.fromisoformat(previous) if previous else None
+        if last is not None and end - last < DAILY_INTERVAL:
             continue
-        try:
-            rows = await capture_range(coordinator.hass, key, RecorderWindow(start, end, period))
-            await coordinator.client.request(
-                "POST",
-                "/v1/appliances/history",
-                {
-                    "entity_id": entity,
-                    "power_entity": power,
-                    "rows": rows,
-                    "synthetic": synthetic,
-                    "resolution": period,
-                },
-            )
-            attempts[recent_key] = now + timedelta(seconds=REFRESH_SECONDS)
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, OSError, ValueError, RuntimeError):
-            _LOGGER.debug(
-                "Recent %s appliance history unavailable for %s. Retaining accepted evidence and continuing historical scan",
-                period,
-                entity,
-            )
+        earliest = end - timedelta(days=HISTORY_DAYS)
+        start = earliest if last is None else max(earliest, last - DAILY_READ_OVERLAP)
+        windows.append(RecorderWindow(start, end, period))
+    return windows
 
 
-async def _refresh_raw_states(coordinator, key, synthetic, now):
-    """Attempt one due raw-state refresh without blocking paired history on transient errors."""
-    attempts = coordinator.appliance_history_attempts
-    entity, power = key
-    raw_key = (*key, "raw_states")
-    if raw_key not in attempts or now >= attempts[raw_key]:
-        from .appliance_raw_history import capture as capture_raw
-
-        attempts[raw_key] = now + timedelta(seconds=REFRESH_SECONDS)
-        try:
-            raw = await capture_raw(coordinator, entity, power, synthetic)
-            if raw is not None and not coordinator.closed:
-                await coordinator.client.request("POST", "/v1/appliances/raw_history", raw)
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, OSError, ValueError, RuntimeError):
-            _LOGGER.debug(
-                "Raw appliance state history unavailable for %s. Retaining statistics and continuing historical scan",
-                entity,
-            )
+async def _refresh_statistics(coordinator, key, synthetic, window):
+    """Store the completed query and its cycle evidence under the selected sensor pair."""
+    rows = await capture_range(coordinator.hass, key, window)
+    await coordinator.client.request(
+        "POST",
+        "/v1/appliances/history",
+        {
+            "entity_id": key[0],
+            "power_entity": key[1],
+            "rows": rows,
+            "synthetic": synthetic,
+            "resolution": window.period,
+            "daily_until": window.end.isoformat(),
+        },
+    )
 
 
 async def _report_scan_failure(coordinator, entity, power):
     """Best-effort report of a failed scan while keeping authentication failures visible."""
     _LOGGER.warning(
-        "Appliance history import failed for %s. Retained profiles remain available. Check its Energy sensor pair. Retrying in one minute",
+        "Appliance history import failed for %s. Retained profiles remain available. Check its Energy sensor pair.",
         entity,
     )
     try:
@@ -322,7 +307,7 @@ def _hourly_end(now):
     return now.replace(minute=0, second=0, microsecond=0)
 
 
-async def historical(coordinator, device, source):
+async def historical(coordinator, device, source, *, daily=False):
     """Discover paired coverage and scan hourly forward and fine backward without assuming retention."""
     progress = device.get("history_import") or {}
     entity, power = source.pair
@@ -346,7 +331,7 @@ async def historical(coordinator, device, source):
             end=target.isoformat(),
             resolution=scan.resolution,
         )
-        pending_work |= await _scan_pending_range(coordinator, source, scan, response)
+        pending_work |= await _scan_pending_range(coordinator, source, scan, response, daily=daily)
     return pending_work
 
 
@@ -368,7 +353,7 @@ async def _report_history_scan(client, pair, phase, **progress):
     )
 
 
-async def _scan_pending_range(coordinator, source, scan, response):
+async def _scan_pending_range(coordinator, source, scan, response, *, daily=False):
     """Submit one valid pending range and mark a transient Recorder or upload failure."""
     entity, power = source.pair
     pending = _device_pending_request(response, entity, scan)
@@ -386,16 +371,19 @@ async def _scan_pending_range(coordinator, source, scan, response):
                 "power_entity": power,
                 "rows": rows,
                 "synthetic": source.synthetic,
+                **({"daily": True} if daily else {}),
                 **pending,
             },
         )
         return bool(_device_pending_request(updated, entity, scan))
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
-    except (ClientError, OSError, ValueError, RuntimeError):
+    except (ClientError, OSError, ValueError, RuntimeError, TimeoutError):
         await _report_history_scan(
             coordinator.client, source.pair, "failed", resolution=scan.resolution
         )
+        if daily:
+            raise
         return True
 
 

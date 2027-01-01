@@ -428,9 +428,18 @@ async def assert_hourly_backlog_admitted(coordinator, fine_fault, reads):
     assert sum(row["profile"]["power_w"]) / 4000 == pytest.approx(0.75, abs=0.001)
     assert row["history_import"]["phase"] == "processing"
     # Each pass handles one week fairly. A second pass finishes this twelve-day backlog.
-    coordinator.appliance_history_attempts.clear()
-    await synchronize(coordinator)
-    await coordinator.appliance_history_task
+    from custom_components.open_energy_planner.appliance_history import HistorySource, historical
+
+    await historical(
+        coordinator,
+        row,
+        HistorySource(
+            (row["entity_id"], row["power_entity"]),
+            True,
+            dt_util.utcnow().replace(minute=0, second=0, microsecond=0),
+        ),
+        daily=True,
+    )
     row = (await coordinator.client.request("GET", "/v1/appliances"))["devices"][0]
     assert row["history_import"]["phase"] == "complete"
     assert row["history_import"]["usable_intervals"] == 6

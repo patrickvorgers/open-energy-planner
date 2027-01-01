@@ -8,7 +8,12 @@ import pytest
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import analyze
 from open_energy_planner.appliances.cycles.service import ApplianceService, profile
-from tests.app.appliance.raw_support import follow_raw_trace, raw_trace, start_observing
+from tests.app.appliance.raw_support import (
+    follow_raw_trace,
+    raw_captures,
+    raw_trace,
+    start_observing,
+)
 from tests.app.appliance.support import ENTITY, POWER
 
 
@@ -362,3 +367,23 @@ def test_global_phase_budget_counts_retained_models_and_frozen_tasks(service):
     assert service.state["tasks"][ENTITY]["profile"] == frozen
     [record] = list(service.documents.iter_prefix("appliance-raw-"))
     assert record["training_usable"] is False
+
+
+def test_live_report_preserves_running_and_completed_evidence_until_daily_learning(service):
+    """A pulse does not replace the learned profile, which daily fitting updates once after restart."""
+    body = {**raw_trace(), "observation_only": True}
+    for frame in raw_captures(body):
+        service.learn_raw_history(frame, instant(frame["end"]))
+    settings = service.state["devices"][ENTITY]
+    assert "profile" not in settings
+    assert settings["observed_run"]["status"] == "complete"
+    [record] = list(service.documents.iter_prefix("appliance-raw-"))
+    assert record["training_usable"]
+    restarted = ApplianceService(service.documents, service.consumers)
+    end = instant(body["end"])
+    for _ in range(2):
+        restarted.learn_history(ENTITY, POWER, [], True, end, daily_until=end)
+    settings = restarted.state["devices"][ENTITY]
+    assert settings["profile"]["samples"] == 1
+    assert profile(settings["profile"]).energy_kwh == pytest.approx(23 / 45)
+    assert settings["daily_learning"] == {"power_entity": POWER, "300": end.isoformat()}

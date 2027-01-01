@@ -2450,6 +2450,7 @@ export const dutch = {
     "In progress": "Bezig",
     "Installation location": "Installatielocatie",
     "Learn appliance cycles": "Apparaatcycli leren",
+    "Learn appliance profiles": "Apparaatprofielen leren",
     "Live updates unavailable. Displayed information may be out of date.": "Live updates zijn niet beschikbaar. De getoonde informatie is mogelijk verouderd.",
     "Loading activities.": "Activiteiten laden.",
     "Loading activity history.": "Activiteitshistorie laden.",

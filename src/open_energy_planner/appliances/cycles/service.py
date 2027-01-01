@@ -43,6 +43,7 @@ STATE_KEY = "appliance-state.json"
 PROGRESS_KEY = "appliance-progress.json"
 PROGRESS_FIELDS = (
     "learning_history",
+    "daily_learning",
     "history_import",
     "fine_import",
     "raw_history",
@@ -276,7 +277,8 @@ class ApplianceService:
 
     def _discard_stale_source_progress(self, settings, power_entity):
         """Clear progress and provisional estimates from an obsolete sensor."""
-        for field in ("fine_import", "observed_run", "raw_history", "report_coverage"):
+        fields = ("fine_import", "observed_run", "raw_history", "report_coverage", "daily_learning")
+        for field in fields:
             if settings.get(field, {}).get("power_entity") not in (None, power_entity):
                 settings.pop(field)
         progress = settings.get("history_import")
@@ -432,6 +434,7 @@ class ApplianceService:
         *,
         sample_seconds=SAMPLE_SECONDS,
         processing_started=None,
+        daily_until=None,
     ):
         """Use the first complete cycle and refine all distinct source-bound observations.
 
@@ -449,6 +452,8 @@ class ApplianceService:
 
         processing_started = monotonic() if processing_started is None else processing_started
         self._require_sampled_history_source(entity, power_entity, synthetic)
+        if daily_until is not None and not now - timedelta(days=1) <= daily_until <= now:
+            raise ValueError("Invalid daily appliance history boundary")
         activity = {}
         cycles = detect_cycles(rows, now, sample_seconds=sample_seconds, activity=activity)
         self.sync_sources()
@@ -462,9 +467,14 @@ class ApplianceService:
         )
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
-        if changed:
+        if daily_until is not None:
+            self._apply_daily_learning(
+                data, entity, (power_entity, sample_seconds), records, daily_until
+            )
+            settings = data["devices"][entity]
+        elif changed:
             refine(settings, list(records.values()))
-        if sample_seconds == SAMPLE_SECONDS:
+        if daily_until is None and sample_seconds == SAMPLE_SECONDS:
             self.observe_history(
                 data,
                 HistoryObservation((entity, power_entity), rows, cycles, activity),
@@ -477,6 +487,19 @@ class ApplianceService:
             "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
         ] = summary
         self._commit_sampled_history(data, (entity, power_entity), records, extra)
+
+    def _apply_daily_learning(self, data, entity, source, records, deadline):
+        """Refit both archived and newly sampled cycles and advance the queried boundary."""
+        power_entity, sample_seconds = source
+        settings = data["devices"][entity]
+        progress = settings.get("daily_learning", {"power_entity": power_entity})
+        key = str(sample_seconds)
+        if key in progress and instant(progress[key]) >= deadline:
+            return
+        candidate = self._raw_profile_candidate(data, entity, settings, records)
+        if candidate is not None:
+            data["devices"][entity] = candidate
+        data["devices"][entity]["daily_learning"] = {**progress, key: deadline.isoformat()}
 
     def observe_history(self, data, evidence, now, *, processing_started=None):
         """Admit recent running evidence and refine its remaining curve without changing accepted work."""
@@ -788,10 +811,13 @@ class ApplianceService:
         )
         settings["report_coverage"] = coverage
         result = analyze(body, pause_history=pause_history, coverage=coverage)
-        if changed:
+        if changed and not body.get("observation_only"):
             refine(settings, list(records.values()))
         archive = cycle_archive.RecorderArchive.from_capture(body, result, coverage)
         records, extra = self._collect_raw_records(data, records, archive, result)
+        if body.get("observation_only"):
+            # Admit and archive the evidence now. The daily task installs the new model.
+            data["devices"][entity] = settings
         settings = data["devices"][entity]
         self._filter_raw_observations(result, coverage)
         self._project_raw_history(settings, power_entity, body, result)

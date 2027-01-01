@@ -54,7 +54,7 @@ existing authenticated notification endpoint.
 | Household forecast | Captured forecast/training job | Next quarter or earlier retry |
 | Solar forecast | Captured forecast/calibration job | Next quarter or earlier retry when usable inputs are established |
 | Temperature and solar weather | Provider reads | Hourly refresh or 30-minute retry |
-| Appliance learning | History batches and measured-cycle learning operations | Event-driven |
+| Appliance learning | One daily history round with the result for each appliance. Explicit legacy learning operations retain their original feedback. | Daily and on initial import |
 | Model comparison | Actual numerical workers | Event-driven |
 | Forecast quality | Daily baseline archive writes | Next installation-local midnight |
 | Savings | Measured settlement and contract-correction calculations | Evidence-driven |

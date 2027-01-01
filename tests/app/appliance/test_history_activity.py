@@ -236,3 +236,37 @@ def test_history_activity_skips_replayed_checkpoint_without_batch_metadata(
             await events.close()
 
     asyncio.run(scenario())
+
+
+def test_daily_round_groups_imports_and_failure_into_one_activity(service):
+    """Suppress individual uploads and publish the failed source once through Activity."""
+
+    async def scenario():
+        events = Events(ActivityStore(service.documents.engine))
+        app = web.Application()
+        app[EVENTS] = events
+        register_appliance_routes(app, service)
+        async with TestClient(TestServer(app)) as client:
+            now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+            cursor = events.cursor
+            for resolution in ("hour", "5minute"):
+                payload = {
+                    "entity_id": ENTITY,
+                    "power_entity": POWER,
+                    "rows": [],
+                    "synthetic": True,
+                    "resolution": resolution,
+                    "daily_until": now.isoformat(),
+                }
+                async with client.post("/v1/appliances/history", json=payload) as response:
+                    assert response.status == 200
+            assert not [
+                event for event in events.changes(cursor)["events"] if event["topic"] == "activity"
+            ]
+            result = await _submit_history(client, "learning_round", {ENTITY: "failed"}, events)
+            assert result["title"] == "Learn appliance profiles"
+            assert result["state"] == "failed"
+            assert result["detail"] == "Washer: failed"
+        await events.close()
+
+    asyncio.run(scenario())

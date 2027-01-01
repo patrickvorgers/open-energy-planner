@@ -182,6 +182,7 @@ class PlanCoordinator:
         self.appliance_raw_history_future = None
         self.appliance_observer_session = str(uuid4())
         self.appliance_history_cancel = None
+        self.appliance_live = None
         self.solar_feedback_task = None
         self.solar_feedback_attempts = {}
         self.solar_feedback_reads = {}
@@ -1465,6 +1466,10 @@ class PlanCoordinator:
             self.hass, refresh_history, timedelta(seconds=RETRY_SECONDS)
         )
         self.hass.async_create_background_task(synchronize(self), "OEP appliance history startup")
+        from .appliance_live import ApplianceLiveReports
+
+        self.appliance_live = ApplianceLiveReports(self)
+        self.appliance_live.start()
         self.plan_watch_task = self.hass.async_create_background_task(
             watch_plan_status(
                 self._wait_for_plan_status,
@@ -1499,6 +1504,8 @@ class PlanCoordinator:
         for task in pending_feedback_reads:
             task.cancel()
         await asyncio.gather(*pending_feedback_reads, return_exceptions=True)
+        if self.appliance_live is not None:
+            await self.appliance_live.close()
         if self.appliance_history_cancel:
             self.appliance_history_cancel()
         try:
