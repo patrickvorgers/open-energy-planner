@@ -9,3 +9,12 @@
 #vehicle-controls .ev-request-weekdays label { display: flex; align-items: center; gap: .35rem; }
 .ev-request-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
 .ev-request-actions > button { flex: 1; min-width: 10rem; }
+#vehicle-controls .ev-request-planning-status {
+    width: fit-content;
+    padding: .55rem .75rem;
+    border-inline-start: 3px solid var(--oep-blue);
+    border-radius: 0 .45rem .45rem 0;
+    background: color-mix(in srgb, var(--oep-blue) 9%, transparent);
+    font-size: .9rem;
+    font-weight: 600;
+}

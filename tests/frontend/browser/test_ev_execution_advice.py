@@ -34,7 +34,7 @@ def test_ev_execution_advice_names_the_device_and_preserves_measured_soc(
     original_document = EVService.document
     recovered = [False]
 
-    def observed_document(service, now, timezone, catalogue=None, plan=None):
+    def observed_document(service, now, timezone, catalogue=None, plan=None, *, calculating=()):
         """Supply confirmed post-startup evidence through the real API projection."""
         if service.state["points"]:
             before = now - timedelta(seconds=61)
@@ -64,7 +64,7 @@ def test_ev_execution_advice_names_the_device_and_preserves_measured_soc(
             body["points"][0]["power_w"] = 2300 if recovered[0] else measured_w
             service.receive(body, now)
             service.execution_deviated(expected, now)
-        return original_document(service, now, timezone, catalogue, plan)
+        return original_document(service, now, timezone, catalogue, plan, calculating=calculating)
 
     monkeypatch.setattr(EVService, "document", observed_document)
     discovery = discover(page, url)

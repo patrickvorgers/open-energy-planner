@@ -52,6 +52,7 @@ def test_complete_charging_request_keeps_defaults_and_retains_cancelled_history(
     expect(target).to_have_value("65")
     card.get_by_role("button", name="Plan charging request", exact=True).click()
     expect(card).to_contain_text("Planned charging request: Target: 65.0%")
+    expect(card.locator(".ev-request-planning-status")).to_have_text("Saved. Waiting for planning.")
     saved = page.request.get(url + "/v1/ev", headers=headers).json()
     request = saved["vehicles"][0]["charging_request"]
     assert saved["vehicles"][0]["target_soc"] == 80
@@ -88,6 +89,99 @@ def test_complete_charging_request_keeps_defaults_and_retains_cancelled_history(
         == "cancelled"
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_saved_request_planning_status_tracks_events_without_replacing_controls(app_page):
+    """Refresh the saved version through the real subscription without disturbing an edit."""
+    page, url = app_page
+    headers, _ = configure_ev(page, url)
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    pending = []
+    page.route("**/v1/events**", pending.append)
+    page.goto(url + "/ev")
+    with page.expect_request("**/v1/events"):
+        page.locator("#token").fill(TOKEN)
+        page.locator("#connect button").click()
+    card = page.locator("#vehicle-controls > article").first
+    create = card.get_by_role("button", name="Laadverzoek plannen", exact=True)
+    create.click()
+    target = card.get_by_label("Doel laadniveau (%)", exact=True)
+    target.fill("80")
+    create.click()
+    planning = card.locator(".ev-request-planning-status")
+    expect(planning).to_have_text("Opgeslagen. Wacht op herplanning.")
+    expect(page.locator("#refresh-evidence")).to_be_enabled()
+
+    output = Path("results/ci")
+    output.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    card.screenshot(path=output / f"ev-request-planning-waiting-{width}.png", animations="disabled")
+    document = page.request.get(url + "/v1/ev", headers=headers).json()
+    request = document["vehicles"][0]["charging_request"]
+    original = page.request.get(url + "/v1/events", headers=headers).json()
+
+    def emit(batch):
+        """Release one long poll and wait until the subscription advances its cursor."""
+        with page.expect_request("**/v1/events?cursor=*"):
+            pending.pop(0).fulfill(json=batch)
+
+    def advance(state):
+        """Deliver a planning event and wait for its evidence read to complete."""
+        with page.expect_response("**/v1/ev"):
+            emit(
+                {
+                    "cursor": state,
+                    "events": [
+                        {
+                            "topic": "activity",
+                            "value": {"id": "test-plan", "kind": "planning", "state": state},
+                        },
+                    ],
+                }
+            )
+        page.evaluate("window.__oepProductReadsIdle()")
+
+    request["planning_status"] = "calculating"
+    page.route("**/v1/ev", lambda route: route.fulfill(json=document))
+    emit(original)
+    expect(planning).to_have_text("Nieuw plan wordt berekend.")
+    card.screenshot(
+        path=output / f"ev-request-planning-calculating-{width}.png", animations="disabled"
+    )
+
+    edit = card.get_by_role("button", name="Laadverzoek bewerken", exact=True)
+    edit.click()
+    target.fill("71")
+    request["planning_status"] = "applied"
+    advance("completed")
+    expect(target).to_have_value("71")
+    expect(target).to_be_focused()
+    card.get_by_role("button", name="Wijzigingen annuleren", exact=True).click()
+    expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
+    card.screenshot(path=output / f"ev-request-planning-applied-{width}.png", animations="disabled")
+
+    saved_version = request["version"]
+    page.route("**/v1/ev", lambda route: route.fulfill(status=503), times=1)
+    advance("interrupted")
+    expect(planning).to_have_text("De planningsstatus kon niet worden vernieuwd.")
+    expect(card).to_contain_text("Doel: 80.0%")
+    advance("completed")
+    expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
+
+    request.update(version="superseded-version", planning_status="waiting")
+    advance("failed")
+    expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
+
+    request["version"] = saved_version
+    emit(
+        {
+            "cursor": "unavailable",
+            "events": [
+                {"topic": "health", "value": {"owner": "planning", "state": "unavailable"}},
+            ],
+        }
+    )
+    expect(planning).to_have_text("Opgeslagen. Wacht op herplanning.")
 
 
 def test_repeat_is_explicit_and_a_rejected_complete_request_retains_all_edits(app_page):
