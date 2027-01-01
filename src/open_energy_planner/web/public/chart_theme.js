@@ -32,8 +32,7 @@ function includeLineEdges(previous, point, {lower, upper}, include) {
     }
 }
 /** Scan one series, keeping missing points as line breaks and bars anchored at zero. */
-function includeDataset(chartType, dataset, window, includePoint, include) {
-    const bars = (dataset.type || chartType) === "bar";
+function includeDataset(dataset, bars, window, includePoint, include) {
     let previous = null;
     dataset.data.forEach((raw, index) => {
         const point = finiteDatasetPoint(raw, index);
@@ -70,15 +69,16 @@ function visibleRange(chart, axis) {
     return {minimum, maximum};
 }
 
-/** Include in-window values and signed stack totals from visible series on this axis only. */
+/** Include visible lines individually and sum only the signed bar stacks. */
 function scanVisibleAxis(chart, axis, window, include) {
     const stacks = new Map();
     chart.data.datasets.forEach((dataset, index) => {
         if (!chart.isDatasetVisible(index) || (dataset.yAxisID || "y") !== axis) return;
-        const includePoint = chart.options.scales[axis].stacked
+        const bars = (dataset.type || chart.config.type) === "bar";
+        const includePoint = bars && chart.options.scales[axis].stacked
             ? point => includeStackedPoint(stacks, dataset.stack, point)
             : point => include(point.y);
-        includeDataset(chart.config.type, dataset, window, includePoint, include);
+        includeDataset(dataset, bars, window, includePoint, include);
     });
     for (const value of stacks.values()) include(value);
 }
