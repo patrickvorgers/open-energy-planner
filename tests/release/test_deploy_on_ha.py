@@ -492,29 +492,9 @@ curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
         assert not completed.stdout
 
 
-@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
-@pytest.mark.parametrize(
-    ("manager", "running", "dev", "failure", "architecture"),
-    [
-        ("supervisor", "true", True, "", "amd64"),
-        ("supervisor", "false", False, "", "arm64"),
-        ("compose", "true", False, "", "amd64"),
-        ("compose", "false", True, "", "amd64"),
-        ("direct", "true", True, "", "amd64"),
-        ("direct", "false", False, "", "amd64"),
-        ("supervisor", "true", False, "build", "amd64"),
-        ("supervisor", "true", False, "wrong-build", "amd64"),
-        ("supervisor", "false", False, "no-mount", "amd64"),
-        ("supervisor", "false", False, "wrong-image", "amd64"),
-        ("compose", "true", False, "changed-mount", "amd64"),
-        ("compose", "true", False, "changed-config", "amd64"),
-        ("direct", "true", False, "no-recipe", "amd64"),
-    ],
-)
-def test_deploy_builds_before_switching_and_verifies_before_installing(
-    tmp_path, manager, running, dev, failure, architecture
-):
-    """Exercise bundling and each switch through the operator entry point."""
+@pytest.fixture
+def deploy_entrypoint(tmp_path):
+    """Run the real deploy script against a disposable simulated Docker host."""
     mocks = tmp_path / "deploy.sh"
     mocks.write_text(
         """\
@@ -617,46 +597,64 @@ cp() {
         encoding="utf-8",
     )
     recipe.chmod(0o700)
-    trace = tmp_path / "trace"
-    script = Path(__file__).resolve().parents[2] / "tools" / "deploy_on_ha.sh"
-    completed = subprocess.run(
-        ["bash", str(script)],
-        env={
-            **os.environ,
-            "BASH_ENV": str(mocks),
-            "CONTAINER": "app_35c3ba25_open_energy_planner" if manager == "supervisor" else "oep",
-            "DOCKER_RUNNING": running,
-            "FAILURE": failure,
-            "ARCHITECTURE": architecture,
-            "MANAGER": manager,
-            "OEP_RECREATE": "" if failure == "no-recipe" else str(recipe),
-            "GITHUB_TOKEN": "fixture-only" if dev else "",
-            "RUN_ID": "42",
-            "TEST_TEMP_DIR": str(tmp_path),
-            "TRACE": str(trace),
-            "SWITCHED": str(tmp_path / "switched"),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
+
+    def run(manager, running, *, dev=False, failure="", architecture="amd64"):
+        """Return the process result and sequence of host operations."""
+        trace = tmp_path / "trace"
+        container = "app_35c3ba25_open_energy_planner" if manager == "supervisor" else "oep"
+        script = Path(__file__).resolve().parents[2] / "tools" / "deploy_on_ha.sh"
+        completed = subprocess.run(
+            ["bash", str(script)],
+            env={
+                **os.environ,
+                "BASH_ENV": str(mocks),
+                "CONTAINER": container,
+                "DOCKER_RUNNING": running,
+                "FAILURE": failure,
+                "ARCHITECTURE": architecture,
+                "MANAGER": manager,
+                "OEP_RECREATE": "" if failure == "no-recipe" else str(recipe),
+                "GITHUB_TOKEN": "fixture-only" if dev else "",
+                "RUN_ID": "42",
+                "TEST_TEMP_DIR": str(tmp_path),
+                "TRACE": str(trace),
+                "SWITCHED": str(tmp_path / "switched"),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        commands = trace.read_text(encoding="utf-8")
+        return completed, commands
+
+    return run
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize(
+    ("manager", "running", "architecture", "mode"),
+    [
+        ("supervisor", "true", "amd64", "Dev mode"),
+        ("supervisor", "false", "arm64", "Release mode"),
+        ("compose", "true", "amd64", "Release mode"),
+        ("compose", "false", "amd64", "Dev mode"),
+        ("direct", "true", "amd64", "Dev mode"),
+        ("direct", "false", "amd64", "Release mode"),
+    ],
+)
+def test_deploy_recreates_target_before_integration(
+    deploy_entrypoint, manager, running, architecture, mode
+):
+    """Both downloads build once and verify the replacement before integration install."""
+    completed, commands = deploy_entrypoint(
+        manager, running, dev=mode == "Dev mode", architecture=architecture
     )
-    commands = trace.read_text(encoding="utf-8")
     assert "\ncp " not in commands
     assert "restart oep" not in commands
-    if failure:
-        assert completed.returncode != 0, completed
-        assert "Installing integration" not in completed.stdout
-        if failure in {"no-mount", "no-recipe", "changed-config"}:
-            assert "build --iidfile" not in commands
-        if failure not in {"wrong-image", "changed-mount"}:
-            assert not (tmp_path / "switched").exists()
-            assert "ha apps stop" not in commands
-        return
-
     assert completed.returncode == 0, completed
     assert "DEPLOY_DONE" in completed.stdout
-    assert ("Dev mode" if dev else "Release mode") in completed.stdout
+    assert mode in completed.stdout
     assert f"--platform linux/{architecture}" in commands
     assert commands.index("build --iidfile") < commands.index("tag sha256:new test/oep:2026.12.5")
     assert commands.index("exec -w /app") < commands.index("integration installed")
@@ -669,3 +667,29 @@ cp() {
         assert "up --detach --no-deps --force-recreate --no-build --pull never app" in commands
     else:
         assert "recipe oep test/oep:2026.12.5" in commands
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize(
+    ("manager", "failure", "message", "builds", "switches"),
+    [
+        ("supervisor", "build", "Building replacement image", True, False),
+        ("supervisor", "wrong-build", "does not load the expected build", True, False),
+        ("supervisor", "no-mount", "persistent, writable /data", False, False),
+        ("supervisor", "wrong-image", "expected a running replacement", True, True),
+        ("compose", "changed-mount", "expected a running replacement", True, True),
+        ("compose", "changed-config", "original configuration", False, False),
+        ("direct", "no-recipe", "Set OEP_RECREATE", False, False),
+    ],
+)
+def test_deploy_rejects_unsafe_replacements(
+    tmp_path, deploy_entrypoint, manager, failure, message, builds, switches
+):
+    """A missing prerequisite or mismatched replacement prevents integration install."""
+    completed, commands = deploy_entrypoint(manager, "true", failure=failure)
+    assert completed.returncode != 0, completed
+    assert message in completed.stdout
+    assert "Installing integration" not in completed.stdout
+    assert ("build --iidfile" in commands) == builds
+    assert (tmp_path / "switched").exists() == switches
+    assert ("ha apps stop" in commands) == (manager == "supervisor" and switches)
