@@ -322,28 +322,35 @@ Python installation, Dev Container or synthetic demonstration.
 
 ## Updates and existing installations
 
-On Home Assistant OS, the usual **Update** button on the Marketplace integration
-also starts the matching update for the officially paired planner app. This
-requires a running integration that already supports coordinated updates.
+On Home Assistant OS, a running integration that supports coordinated updates can
+follow an update of either component when the planner app is paired from the
+official app store. Keep independent app auto-updates off. Back up Home
+Assistant and the planner data before updating. Back up any external database
+separately.
 
-1. Back up Home Assistant and the planner data, including the active database.
-   Back up an external database separately.
-2. Open **Settings > Marketplace > Open Energy Planner Integration** and install
-   the desired release. Leave the planner running.
-3. Wait for the Home Assistant notification confirming the installed app version.
-   If the app store is behind, the integration refreshes the store once for that
-   release and checks again. If a newer or different version is offered, check
-   the official app page. Supervisor can only install its current offer.
-4. Restart Home Assistant yourself and [verify the connection and loaded versions](#4-open-the-app-and-check-the-connection).
-   An early restart resumes verification. If the update outcome is uncertain,
-   check **Settings > Apps** before taking manual action.
+| What you update first | What happens next |
+| --- | --- |
+| **Open Energy Planner Integration** in Marketplace | After Marketplace installs the integration files, OEP looks for the same app version in Supervisor and requests it when offered. If the app store is behind or offers a different version, OEP refreshes it once for this release. Supervisor can only install its current offer. |
+| **Open Energy Planner App** in Settings > Apps | The integration waits for the updated app to respond after startup. If the official Marketplace entry offers the exact newer release, OEP requests that version of the integration. If the offer is absent or different, OEP refreshes its Marketplace information once for this release. If the exact release is still missing, the repair notice explains how to check for it manually. |
+| An older integration without coordinated updates, a standalone Docker app or an administrator-managed installation | Update both components to the same release and build through their original channels. No automatic follow-up is started. |
 
-When upgrading from an integration without this feature, update both components
-manually to the same release before restarting. Keep independent app auto-updates
-off. If the app was updated first, install the matching integration release
-through Marketplace and restart Home Assistant. For standalone Docker, update the
-container through its original deployment and install the matching integration
-manually. A release or build mismatch withdraws integration commands.
+Watch the Home Assistant notification for installation status. After the new
+integration files are installed, **restart Home Assistant Core** yourself to
+load them. If you restart before Marketplace finishes installing the files,
+check the installed version and restart again if the old integration is still
+loaded. OEP checks the result of earlier update requests before taking further
+action. If installation is uncertain, check **Settings > Marketplace** for the
+integration or **Settings > Apps** for the app.
+
+A release without a database schema change can resume after normal startup.
+An app schema upgrade can continue while Core restarts if the planner app and
+its database stay running. The app shows upgrade progress and keeps its normal
+planning API unavailable until startup succeeds. Leave the host, app and
+database running until the conversion ends. If startup fails, use the app's
+database upgrade recovery guidance. OEP only resumes the Home Assistant
+exchange after the app is ready and the loaded release and build agree. A
+confirmed mismatch withdraws integration commands. A same-version build
+mismatch requires the matching pair from the original update channel.
 
 These steps apply to the planner installed from the public app repository. An
 administrator-managed app can have a separate Supervisor identity and update

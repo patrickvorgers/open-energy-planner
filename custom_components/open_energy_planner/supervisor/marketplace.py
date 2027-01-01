@@ -1,22 +1,28 @@
-"""Follow an installed Marketplace release through Core's authenticated Supervisor client."""
+"""Coordinate official planner and Marketplace releases through Home Assistant."""
 
 import asyncio
 import re
 from datetime import timedelta
 
+from aiohttp import ClientError
 from homeassistant.components import persistent_notification
+from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 
+from ..client import ReleaseMismatchError
 from ..const import DOMAIN, RELEASE, release_number
 
 MARKETPLACE_ID = "1444075572"
+MARKETPLACE_REPOSITORY = "patrickvorgers/open-energy-planner"
 OFFICIAL_SOURCE = re.compile(
     r"(?i:https://github\.com/patrickvorgers/open-energy-planner(?:\.git)?/?)#ha-app-store"
 )
 APP_SLUG = re.compile(rf"/app/([0-9a-f]{{8}}_{DOMAIN})")
+NUMBERED_BUILD = re.compile(r"[1-9][0-9]*\.[1-9][0-9]*")
 RECHECK = timedelta(minutes=1)
 
 
@@ -30,6 +36,36 @@ def paired_app_slug(entry):
     return None
 
 
+async def _planner_release_ready(client, version):
+    """Require a fresh authenticated response from the app after storage recovery."""
+    try:
+        await client.plan_status()
+    except ReleaseMismatchError as error:
+        return (
+            release_number(error.app_version) == release_number(version)
+            and NUMBERED_BUILD.fullmatch(error.app_build or "") is not None
+        )
+    except (ClientError, TimeoutError, ValueError):
+        return False
+    return False
+
+
+async def _refresh_marketplace(hass):
+    """Use the same single-repository refresh as Marketplace's information command."""
+    try:
+        # The generic homeassistant.update_entity action is a no-op for Marketplace.
+        from homeassistant.components.marketplace.base import async_get_marketplace
+
+        marketplace = async_get_marketplace(hass)
+        repository = marketplace.repositories.get_by_id(MARKETPLACE_ID)
+        if repository is not None and repository.data.full_name.lower() == MARKETPLACE_REPOSITORY:
+            await repository.update_repository(ignore_issues=True, force=True)
+            await marketplace.data.async_write()
+    except (ImportError, HomeAssistantError, TimeoutError):
+        # The installed entity remains the source of truth when the refresh is unavailable.
+        return
+
+
 def start(hass, entry):
     """Watch renamed Marketplace entities and reconcile persisted attempts after Core starts."""
     if not (app_slug := paired_app_slug(entry)):
@@ -41,10 +77,14 @@ def start(hass, entry):
     lock = asyncio.Lock()
     notice_id = f"{DOMAIN}.{entry.entry_id}.marketplace"
 
+    def marketplace_state():
+        """Resolve the current entity even when the user has renamed it."""
+        entity_id = registry.async_get_entity_id("update", "marketplace", MARKETPLACE_ID)
+        return hass.states.get(entity_id) if entity_id else None
+
     def target():
         """Read the currently installed version only from the registered repository entity."""
-        entity_id = registry.async_get_entity_id("update", "marketplace", MARKETPLACE_ID)
-        state = hass.states.get(entity_id) if entity_id else None
+        state = marketplace_state()
         if state and state.state in ("on", "off") and not state.attributes.get("in_progress"):
             value = state.attributes.get("installed_version")
             if release_number(value):
@@ -80,6 +120,8 @@ def start(hass, entry):
 
     async def record_baseline(version, progress):
         """Keep the original baseline or close a verified transition once Core loads it."""
+        if progress.get("integration_target") or progress.get("integration_refreshed"):
+            return
         if progress.get("verified"):
             if RELEASE != version:
                 coordinator.show_marketplace_update_for(version)
@@ -89,9 +131,8 @@ def start(hass, entry):
             return
         await store.async_save({"baseline": version})
 
-    async def pending_progress(version):
-        """Load a fresh target or resume its durable attempt after Core restarts."""
-        progress = await store.async_load() or {}
+    async def pending_progress(version, progress):
+        """Find a fresh integration target or resume its durable attempt after Core restarts."""
         baseline_version = progress.get("baseline", RELEASE)
         candidate = release_number(version)
         baseline = release_number(baseline_version)
@@ -250,15 +291,108 @@ def start(hass, entry):
             return
         if RELEASE != version:
             notice(
-                f"Planner app {version} is installed. Planning commands are unavailable until Home Assistant loads the matching integration. "
-                "Restart Home Assistant to finish the update.",
+                f"Planner app and integration {version} are installed. Restart Home Assistant Core to load the integration. "
+                "If the app is updating its database, it will continue while Core restarts. "
+                "Planning commands resume after the app is ready and the loaded builds match.",
                 app_version=version,
             )
         else:
             clear_notice()
 
+    def integration_offer(version):
+        """Accept only the matching release currently offered by the official update entity."""
+        state = marketplace_state()
+        features = UpdateEntityFeature.INSTALL | UpdateEntityFeature.SPECIFIC_VERSION
+        if not state or state.state != "on" or target() != RELEASE:
+            return None
+        offered = state.attributes.get("latest_version")
+        supported = state.attributes.get("supported_features", 0)
+        if release_number(offered) == release_number(version) and supported & features == features:
+            return state.entity_id, offered
+        return None
+
+    async def install_integration(version, offer, progress, current):
+        """Record one attempt. Reconciliation checks both installed components after dispatch."""
+        await store.async_save({**progress, "integration_target": version})
+        if not current() or integration_offer(version) != offer:
+            await store.async_save(progress)
+            return
+        entity_id, offered = offer
+        notice(
+            f"Installing Open Energy Planner integration {version} from Marketplace.",
+            app_version=version,
+        )
+        try:
+            await hass.services.async_call(
+                "update", "install", {"entity_id": entity_id, "version": offered}, blocking=True
+            )
+        except (HomeAssistantError, TimeoutError):
+            if current():
+                notice(
+                    f"Marketplace could not confirm installation of integration {version}. "
+                    "Check the installed version in Settings > Marketplace.",
+                    app_version=version,
+                )
+            return
+
+    async def refresh_integration_offer(version, progress, current):
+        """Refresh Marketplace at most once per app release, then trust its actual offer."""
+        if release_number(version) <= (release_number(progress.get("integration_refreshed")) or ()):
+            return progress
+        updated = {**progress, "integration_refreshed": version}
+        await store.async_save(updated)
+        if current():
+            await _refresh_marketplace(hass)
+        return updated
+
+    async def follow_app_first(client, progress, current):
+        """Follow an official app only once its new runtime is ready and Marketplace offers its release."""
+        version = coordinator.release_mismatch_app_version
+        loaded = release_number(RELEASE)
+        candidate = release_number(version)
+        if (
+            coordinator.issue != "release_mismatch"
+            or not loaded
+            or not candidate
+            or candidate <= loaded
+        ):
+            return
+        if progress.get("integration_target"):
+            notice(
+                f"Check the installation of integration {progress['integration_target']} in Settings > Marketplace. "
+                "The earlier automatic request will not be repeated.",
+                app_version=version,
+            )
+            return
+        app = await official_app(client)
+        if (
+            app is None
+            or app.state != "started"
+            or app.build
+            or app.version != version.removeprefix("v")
+            or not await _planner_release_ready(coordinator.client, version)
+            or not current()
+        ):
+            return
+
+        def still_paired():
+            """Ignore a changed diagnosis or revoked installation while persisting the attempt."""
+            return (
+                current()
+                and coordinator.release_mismatch_app_version == version
+                and coordinator.issue == "release_mismatch"
+                and not coordinator.client.instance_mismatch
+            )
+
+        offer = integration_offer(version)
+        if not offer:
+            progress = await refresh_integration_offer(app.version, progress, still_paired)
+            offer = integration_offer(version)
+        if offer and still_paired():
+            await install_integration(app.version, offer, progress, still_paired)
+
     async def reconcile():
-        """Serialize checks and report Supervisor failures without leaking its responses."""
+        """Serialize both directions and recover an interrupted attempt without repeating it."""
         if not enabled() or lock.locked() or not (version := target()):
             return
         from aiohasupervisor import SupervisorError
@@ -269,13 +403,18 @@ def start(hass, entry):
             return enabled() and target() == version
 
         async with lock:
-            progress = await pending_progress(version)
-            if progress is None or not current():
+            stored = await store.async_load() or {}
+            progress = await pending_progress(version, stored)
+            if not current():
                 return
             try:
-                await follow_release(get_supervisor_client(hass), progress, version, current)
+                client = get_supervisor_client(hass)
+                if progress is not None:
+                    await follow_release(client, progress, version, current)
+                elif version == RELEASE and not stored.get("target"):
+                    await follow_app_first(client, stored, current)
             except (SupervisorError, TimeoutError, KeyError):
-                if current():
+                if current() and progress is not None:
                     notice(
                         f"Supervisor could not confirm the planner app update to {version}. Check the official app in Settings > Apps."
                     )

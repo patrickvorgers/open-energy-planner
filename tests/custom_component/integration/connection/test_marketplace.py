@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,7 +18,17 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 from homeassistant.components import persistent_notification
 from homeassistant.components.hassio import handler
+from homeassistant.components.marketplace import base as marketplace_base
+from homeassistant.components.marketplace.enums import RepositoryCategory
+from homeassistant.components.marketplace.update import RepositoryUpdateEntity
+from homeassistant.components.persistent_notification.helpers import (
+    _async_get_or_create_notifications,
+)
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import EntityPlatform
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.setup import async_setup_component
 
 from custom_components.open_energy_planner.client import ReleaseMismatchError
 from custom_components.open_energy_planner.supervisor import marketplace
@@ -192,6 +204,7 @@ async def running_marketplace(
             yield SimpleNamespace(
                 hass=hass,
                 entry=entry,
+                entity_id=entity.entity_id,
                 app=app,
                 requests=requests,
                 update_path=f"/store/addons/{app_slug}/update",
@@ -470,5 +483,238 @@ def test_unloading_entry_cancels_running_periodic_update_check():
                     await periodic_check
             assert flow.update_path not in flow.requests
             assert flow.app["version"] == "0.2.0"
+
+    asyncio.run(scenario())
+
+
+async def marketplace_install_fixture(flow, monkeypatch, *, offered, refreshed=None, install=True):
+    """Use Core's install service and Marketplace entity, with synthetic repository I/O."""
+    hass = flow.hass
+    assert await async_setup_component(hass, "update", {})
+    logger = logging.getLogger(__name__)
+    category = RepositoryCategory.INTEGRATION
+    requests = []
+    refreshes = []
+    repository = SimpleNamespace(
+        data=SimpleNamespace(
+            id="1444075572",
+            category=category,
+            last_fetched=None,
+            full_name="patrickvorgers/open-energy-planner",
+            domain="open_energy_planner",
+            authors=[],
+        ),
+        display_name="Open Energy Planner",
+        display_installed_version="v0.2.0",
+        display_available_version=offered,
+        display_version_or_commit="version",
+        pending_restart=False,
+    )
+    manager = SimpleNamespace(
+        coordinators={
+            category: DataUpdateCoordinator(
+                hass, logger, name="Fixture catalog", config_entry=flow.entry
+            )
+        },
+        repositories=SimpleNamespace(
+            is_installed=lambda **_: True,
+            get_by_id=lambda repository_id: repository if repository_id == "1444075572" else None,
+        ),
+        is_unreachable=lambda _: False,
+        warning_acceptances={"accepted-by-fixture-admin"},
+    )
+    update = RepositoryUpdateEntity(manager, repository)
+
+    async def install_release(*, ref):
+        """Record the exact reference or return an uncertain installation failure."""
+        requests.append(ref)
+        if not install:
+            raise HomeAssistantError("Synthetic installation failure")
+        repository.display_installed_version = ref
+        repository.pending_restart = True
+        update.async_write_ha_state()
+
+    async def refresh_release(*, ignore_issues, force):
+        """Publish the new offer through the real entity after a targeted refresh."""
+        refreshes.append((ignore_issues, force))
+        if refreshed is not None:
+            repository.display_available_version = refreshed
+            update.async_write_ha_state()
+
+    async def save_catalog():
+        """Model Marketplace's catalog cache write after a refresh."""
+
+    repository.async_install_repository = install_release
+    repository.update_repository = refresh_release
+    manager.data = SimpleNamespace(async_write=save_catalog)
+    monkeypatch.setattr(marketplace_base, "async_get_marketplace", lambda _: manager)
+    platform = EntityPlatform(
+        hass=hass,
+        logger=logger,
+        domain="update",
+        platform_name="marketplace",
+        platform=None,
+        scan_interval=timedelta(days=1),
+        entity_namespace=None,
+    )
+    platform.config_entry = flow.entry
+    hass.states.async_remove(flow.entity_id)
+    await platform.async_add_entities([update])
+    assert update.entity_id == flow.entity_id
+    await flow.settle()
+    return requests, refreshes, update
+
+
+@asynccontextmanager
+async def app_first_probe(flow, version, *, ready=True):
+    """Serve the authenticated mismatch response only once the synthetic app is ready."""
+    runtime = SimpleNamespace(ready=ready, calls=0, version=version, build="142.2")
+
+    async def status(request):
+        """Model the real API's storage pause and authenticated build rejection."""
+        runtime.calls += 1
+        assert request.headers.get("Authorization", "").startswith("Bearer ")
+        if not runtime.ready:
+            raise web.HTTPServiceUnavailable
+        return web.json_response(
+            {},
+            status=409,
+            headers={
+                "X-OEP-Mismatch": "true",
+                "X-OEP-Release": runtime.version,
+                "X-OEP-Build": runtime.build,
+            },
+        )
+
+    api = web.Application()
+    api.router.add_get("/v1/ha/plan-status", status)
+    coordinator = flow.entry.runtime_data
+    async with TestServer(api) as server:
+        with patch.object(coordinator.client, "url", str(server.make_url("/")).rstrip("/")):
+            coordinator._connection_failure(
+                ReleaseMismatchError("Different release", app_version=version)
+            )
+            yield runtime
+
+
+def test_app_first_waits_for_storage_and_stages_only_the_exact_marketplace_release(monkeypatch):
+    """A running app is insufficient until its authenticated runtime responds after migration."""
+
+    async def scenario():
+        """Keep the original files while the app returns 503, then install and confirm once."""
+        async with running_marketplace(installed="0.3.0") as flow:
+            requests, refreshes, update = await marketplace_install_fixture(
+                flow, monkeypatch, offered="v0.3.0"
+            )
+            async with app_first_probe(flow, "0.3.0", ready=False) as runtime:
+                await flow.checks[-1]()
+                assert runtime.calls == 1
+                assert not requests
+                runtime.ready = True
+                runtime.version = "0.2.0"
+                await flow.checks[-1]()
+                assert not requests
+                runtime.version = "0.3.0"
+                runtime.build = ""
+                await flow.checks[-1]()
+                assert not requests
+                runtime.build = "142.2"
+                await flow.checks[-1]()
+                await flow.checks[-1]()
+                assert requests == ["v0.3.0"]
+                assert not refreshes
+                assert update.installed_version == "v0.3.0"
+                assert not any(
+                    path in flow.requests for path in ("/store/reload", flow.update_path)
+                )
+                update_notice = _async_get_or_create_notifications(flow.hass)[
+                    f"open_energy_planner.{flow.entry.entry_id}.marketplace"
+                ]
+                assert "Restart Home Assistant Core" in update_notice["message"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("app_version", "offered", "source", "local_build"),
+    [
+        ("0.3.0", "v0.4.0", APP_STORE, False),
+        ("0.2.0", "v0.3.0", APP_STORE, False),
+        ("0.1.0", "v0.3.0", APP_STORE, False),
+        ("0.3.0", "v0.3.0", "https://github.com/other/example#ha-app-store", False),
+        ("0.3.0", "v0.3.0", APP_STORE, True),
+    ],
+)
+def test_app_first_keeps_manual_recovery_without_an_exact_official_upgrade(
+    monkeypatch, app_version, offered, source, local_build
+):
+    """A differing tag, build-only mismatch, downgrade or unofficial source must not mutate anything."""
+
+    async def scenario():
+        """Keep the installed Marketplace files and the existing diagnostic."""
+        async with running_marketplace(installed=app_version, source=source) as flow:
+            flow.app["build"] = local_build
+            requests, refreshes, _ = await marketplace_install_fixture(
+                flow, monkeypatch, offered=offered
+            )
+            async with app_first_probe(flow, app_version):
+                await flow.checks[-1]()
+                assert not requests
+                if app_version == "0.3.0" and source == APP_STORE and not local_build:
+                    assert refreshes == [(True, True)]
+                else:
+                    assert not refreshes
+                assert f"open_energy_planner.{flow.entry.entry_id}" in (
+                    _async_get_or_create_notifications(flow.hass)
+                )
+
+    asyncio.run(scenario())
+
+
+def test_app_first_uncertain_marketplace_attempt_is_not_repeated(monkeypatch):
+    """A failed or ambiguous service call is recorded and survives recreation of the watcher."""
+
+    async def scenario():
+        """Keep the original files and direct the operator to Marketplace after one request."""
+        async with running_marketplace(installed="0.3.0") as flow:
+            requests, refreshes, update = await marketplace_install_fixture(
+                flow, monkeypatch, offered="v0.3.0", install=False
+            )
+            async with app_first_probe(flow, "0.3.0"):
+                await flow.checks[-1]()
+                marketplace.start(flow.hass, flow.entry)
+                await flow.settle()
+                await flow.checks[-1]()
+                assert requests == ["v0.3.0"]
+                assert not refreshes
+                assert update.installed_version == "v0.2.0"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("refreshed", "expected"), [("v0.3.0", ["v0.3.0"]), ("v0.4.0", [])])
+def test_app_first_refreshes_marketplace_only_once_and_rechecks_the_offer(
+    monkeypatch, refreshed, expected
+):
+    """Refresh stale Marketplace information once, then install only the exact app release."""
+
+    async def scenario():
+        """Read the real entity's changed state and keep the refresh record across reload."""
+        async with running_marketplace(installed="0.3.0") as flow:
+            requests, refreshes, _ = await marketplace_install_fixture(
+                flow, monkeypatch, offered="v0.2.0", refreshed=refreshed
+            )
+            async with app_first_probe(flow, "0.3.0"):
+                await flow.checks[-1]()
+                assert refreshes == [(True, True)]
+                assert requests == expected
+                marketplace.start(flow.hass, flow.entry)
+                await flow.settle()
+                await flow.checks[-1]()
+                assert refreshes == [(True, True)]
+                assert requests == expected
+                assert not any(
+                    path in flow.requests for path in ("/store/reload", flow.update_path)
+                )
 
     asyncio.run(scenario())
