@@ -1,8 +1,10 @@
 """History activity distinguishes examined coverage from actual usable paired measurements."""
 
 import asyncio
+import builtins
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from threading import get_ident
 
 import pytest
 from aiohttp import web
@@ -171,6 +173,35 @@ def test_history_activity_recovers_only_for_real_usable_intervals(service, opera
                     terminal = await _submit_history(client, endpoint, recovery, events)
                     _assert_activity(terminal, True)
                     assert ("appliances", "history") not in events.failed
+        finally:
+            await events.close()
+
+    asyncio.run(scenario())
+
+
+def test_learning_round_request_uses_startup_import(service, monkeypatch):
+    """An authenticated report must never trigger the feature import on the app loop."""
+
+    async def scenario():
+        events = Events(ActivityStore(service.documents.engine))
+        app = web.Application()
+        app[EVENTS] = events
+        register_appliance_routes(app, service)
+        main_thread = get_ident()
+        import_module = builtins.__import__
+
+        def prevent_route_import(name, *args, **kwargs):
+            if name.split(".")[-1] == "learning_round":
+                assert get_ident() != main_thread, "First learning report imported on the app loop"
+            return import_module(name, *args, **kwargs)
+
+        try:
+            async with TestClient(TestServer(app)) as client:
+                report = {"id": "3" * 32, "results": {ENTITY: "completed"}}
+                with monkeypatch.context() as patched:
+                    patched.setattr(builtins, "__import__", prevent_route_import)
+                    result = await _submit_history(client, "learning_round", report, events)
+                assert result["state"] == "completed"
         finally:
             await events.close()
 

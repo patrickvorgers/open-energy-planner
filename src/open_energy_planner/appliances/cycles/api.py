@@ -12,6 +12,7 @@ from aiohttp import web
 
 from open_energy_planner.appliances.cycles import history as historical
 from open_energy_planner.appliances.cycles.learning import HOURLY_SAMPLE_SECONDS, SAMPLE_SECONDS
+from open_energy_planner.appliances.cycles.learning_round import record as record_learning_round
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import MAX_RAW_BODY_BYTES
 from open_energy_planner.appliances.cycles.start_authority import StartAuthority
@@ -613,12 +614,10 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
 
     async def learning_round(request):
         """Publish one result from the sequential Home Assistant learning round."""
-        from .learning_round import record
-
         try:
             report = await request.json()
             async with learning_round_lock:
-                await record(app, service, report)
+                await record_learning_round(app, service, report)
         except OSError:
             raise web.HTTPServiceUnavailable(
                 text="Appliance learning result could not be saved"
