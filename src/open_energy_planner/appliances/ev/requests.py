@@ -75,6 +75,19 @@ def request_document(request):
     }
 
 
+def planning_request_states(now, plan, calculating):
+    """Match saved request versions to current calculation and publication evidence."""
+    states = {
+        row["request_version"]: "calculating" for row in calculating if "request_version" in row
+    }
+    if plan and instant(plan["valid_until"]) > now:
+        evidence = (plan.get("input_snapshot") or {}).get("ev_evidence", ())
+        states.update(
+            (row["request_version"], "applied") for row in evidence if "request_version" in row
+        )
+    return states
+
+
 def _creation_digest(body):
     """Validate the request envelope and identify a creation independently of its edit version."""
     allowed = {

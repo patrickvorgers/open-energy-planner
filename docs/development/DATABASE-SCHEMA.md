@@ -1496,6 +1496,9 @@ Optional `startup_delay_s` is the remaining unconfirmed startup time in seconds
 from `ready_at`. An absent value means zero. The solver reserves full AC capacity
 and records useful energy only after this delay, while the independent target
 check still uses the maximum that the vehicle could receive.
+Each new EV evidence row records the optional `request_version` string, the
+canonical digest of the saved charging request admitted as that row's work.
+Older rows without this field cannot establish request inclusion.
 EV evidence also freezes the SoC source entity, optional device timestamp
 attribute, original sample/report timestamps and the versioned delivered-power
 loss curve. It also retains the labelled SoC estimate, recognition decision and

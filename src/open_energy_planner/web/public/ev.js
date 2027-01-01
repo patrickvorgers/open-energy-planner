@@ -1,6 +1,7 @@
 /** Complete charging requests share one app-owned lifecycle with native HA controls. */
 import {onBrowserSignOut} from "./browser-session-events.js";
 import {message} from "./app-language.js";
+import {observeEvents} from "./events.js";
 import {when, percentage, percentageInput, inputNumber, localInstant, localDateTime, useHomeAssistantTimezone} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {confirmAction} from "./confirmation.js";
@@ -39,7 +40,15 @@ function requestMessage(error) { return message(error instanceof EVRequestError 
 function abortReads() { for (const controller of activeReads) controller.abort(); }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 let generation = 0, token = "", current = null, busy = false, loading = null;
-onBrowserSignOut(() => { token = ""; });
+let statusPending = false, statusReading = false;
+onBrowserSignOut(() => {
+    token = ""; current = null; statusPending = false; generation += 1; abortReads();
+});
+const planningStatusMessages = {
+    waiting: "Saved. Waiting for planning.",
+    calculating: "Calculating a new plan.",
+    applied: "Included in the new plan.",
+};
 /** Admit only the established HTTP diagnostics and consume the response body. */
 async function requestPayload(path, options) {
     const response = await fetch(base + path, {
@@ -108,8 +117,8 @@ async function mutate(path, body, status, afterSave) {
         const result = await api(path, body); accepted = true; afterSave();
         find("request-history").replaceChildren(node("p", message("Refreshing charging request history."))); find("more-history").hidden = true;
         current = result; useHomeAssistantTimezone(current.timezone); renderSessions(); renderControls();
-        find("status").textContent = confirmation;
-        await load(true); find("status").textContent = confirmation;
+        await load(true);
+        if (path.endsWith("/cancel")) find("status").textContent = confirmation;
     } catch (error) {
         if (accepted) {
             find("status").textContent = message("{0} Refresh charging evidence to reload the latest status and history.", confirmation);
@@ -119,6 +128,7 @@ async function mutate(path, body, status, afterSave) {
     } finally {
         find("ev-language-wait").hidden = true;
         busy = false; find("refresh-evidence").disabled = Boolean(loading); setRequestControlsDisabled(false);
+        refreshRequestStatuses();
     }
 }
 /** Submit all overrides together without changing configuration defaults. */
@@ -186,8 +196,52 @@ function appendSavedRequest(card, vehicle) {
     const status = node("p"); status.setAttribute("role", "status");
     const actions = node("div"); actions.className = "ev-request-actions";
     actions.append(button(message("Edit charging request"), () => edit(vehicle), true), button(message("Cancel charging request"), () => cancel(vehicle, status), true));
-    card.append(node("p", message("Planned charging request: Target: {0}: Ready by: {1}", percentage(request.target_soc), when(request.departure))), node("p", repeatText(request.repeat_weekdays)), actions, status);
+    const planning = node("p", planningStatusLabel(request));
+    planning.className = "ev-request-planning-status";
+    planning.setAttribute("role", "status");
+    card.append(node("p", message("Planned charging request: Target: {0}: Ready by: {1}", percentage(request.target_soc), when(request.departure))), planning, node("p", repeatText(request.repeat_weekdays)), actions, status);
 }
+
+/** Translate the lifecycle of the saved version independently of charging telemetry. */
+function planningStatusLabel(request) {
+    return message(planningStatusMessages[request.planning_status] || planningStatusMessages.waiting);
+}
+
+/** Change only the matching saved version and leave controls and drafts in place. */
+function showRequestStatuses(vehicles) {
+    const byId = new Map(vehicles.map(vehicle => [vehicle.id, vehicle.charging_request]));
+    const cards = find("vehicle-controls").children;
+    for (const card of cards) {
+        const saved = current.vehicles.find(vehicle => vehicle.id === card.dataset.vehicle)?.charging_request;
+        const refreshed = byId.get(card.dataset.vehicle);
+        if (!saved || saved.version !== refreshed?.version) continue;
+        saved.planning_status = refreshed.planning_status;
+        const status = card.querySelector(".ev-request-planning-status");
+        const label = planningStatusLabel(saved);
+        if (status && status.textContent !== label) status.textContent = label;
+    }
+}
+
+/** Coalesce planning events and discard results overtaken by a manual read or write. */
+async function refreshRequestStatuses() {
+    if (!statusPending || statusReading || busy || loading) return;
+    statusPending = false;
+    if (!current?.vehicles.some(vehicle => vehicle.charging_request)) return;
+    const requested = generation;
+    statusReading = true;
+    try {
+        const data = await api("v1/ev");
+        if (requested === generation) showRequestStatuses(data.vehicles);
+    } catch { /* The next event or an explicit refresh can recover the card. */ }
+    finally { statusReading = false; refreshRequestStatuses(); }
+}
+
+observeEvents(batch => {
+    if (batch.reset || batch.events?.some(event => event.topic === "activity" && event.value.kind === "planning")) {
+        statusPending = true;
+        refreshRequestStatuses();
+    }
+});
 
 /** Freeze request controls while a potentially durable write is unsettled. */
 function setRequestControlsDisabled(disabled) {
@@ -246,6 +300,7 @@ function load(replace = false) {
     abortReads(); historyPages.clear(); loading = owner; find("refresh-evidence").disabled = true;
     owner.promise = readCohort(previous, requested).catch(error => { if (requested === generation) throw error; }).finally(() => {
         if (loading === owner) { loading = null; find("refresh-evidence").disabled = busy; }
+        refreshRequestStatuses();
     });
     return owner.promise;
 }

@@ -408,6 +408,11 @@ Under **Energy > EV charging**, choose **Plan charging request** for the vehicle
 OEP prefills its saved target SoC and next departure. Change either value for this
 request, then choose **Plan charging request** to save the complete request.
 These overrides never change the vehicle defaults in Appliances settings.
+The request card says **Saved. Waiting for planning.** after you save. A car that
+is disconnected or lacks the measurements required for planning can stay in this
+state. **Calculating a new plan.** means a running calculation includes your
+saved request. **Included in the new plan.** means a published plan includes that
+exact version. Check **Charging sessions** for measured charging activity.
 Choose **Edit charging request** to change it or **Cancel charging request** to
 stop it. Cancelled, completed and expired requests remain in **Request history**.
 If OEP confirms a saved or cancelled request but cannot reload its latest status,
