@@ -748,3 +748,32 @@ def test_app_first_refreshes_marketplace_only_once_and_rechecks_the_offer(
                 )
 
     asyncio.run(scenario())
+
+
+def test_app_first_restart_closes_installed_request_before_following_newer_app(monkeypatch):
+    """Loaded integration files settle their own request even if the app has advanced again."""
+
+    async def scenario():
+        """Restore the interrupted request, then stage the next exact Marketplace release."""
+        async with running_marketplace(installed="0.4.0") as flow:
+            requests, refreshes, update = await marketplace_install_fixture(
+                flow, monkeypatch, offered="v0.4.0"
+            )
+            assert await flow.hass.config_entries.async_unload(flow.entry.entry_id)
+            store = Store(flow.hass, 1, f"open_energy_planner.{flow.entry.entry_id}.marketplace")
+            await store.async_save({"baseline": "0.2.0", "integration_target": "0.3.0"})
+            update.repository.display_installed_version = "v0.3.0"
+            update.async_write_ha_state()
+            with patch.object(marketplace, "RELEASE", "0.3.0"):
+                assert await flow.hass.config_entries.async_setup(flow.entry.entry_id)
+                await flow.settle()
+                assert await store.async_load() == {"baseline": "0.3.0"}
+                async with app_first_probe(flow, "0.4.0"):
+                    await flow.checks[-1]()
+                    await flow.checks[-1]()
+                    assert requests == ["v0.4.0"]
+                    assert update.installed_version == "v0.4.0"
+                    assert not refreshes
+                    assert flow.update_path not in flow.requests
+
+    asyncio.run(scenario())

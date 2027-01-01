@@ -387,7 +387,7 @@ def start(hass, entry):
             notice(
                 f"Marketplace does not yet offer integration {version} after the automatic refresh attempt. "
                 "Open Open Energy Planner in Settings > Marketplace to check the release. "
-                "OEP will check again for the matching version.",
+                "The matching version will be checked again.",
                 app_version=version,
             )
 
@@ -415,12 +415,22 @@ def start(hass, entry):
         if app is not None and still_paired():
             await apply_integration_offer(app.version, progress, still_paired)
 
+    async def load_update_progress(version, current):
+        """Close a staged integration request once Core has loaded its installed files."""
+        stored = await store.async_load() or {}
+        if version == RELEASE == stored.get("integration_target") and current():
+            stored = {"baseline": version}
+            await store.async_save(stored)
+            if current():
+                clear_notice()
+        return stored
+
     async def reconcile_installed_release(version, current):
         """Select the direction from the durable attempt and the actual installed files."""
         from aiohasupervisor import SupervisorError
         from homeassistant.components.hassio.handler import get_supervisor_client
 
-        stored = await store.async_load() or {}
+        stored = await load_update_progress(version, current)
         progress = await pending_progress(version, stored)
         if not current():
             return

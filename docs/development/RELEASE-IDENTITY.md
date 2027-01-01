@@ -350,9 +350,11 @@ Refresh information command. It then reads the actual update entity again.
 The Marketplace warning must already have been accepted in HA. The integration
 records the request before dispatch. A previously requested installation is
 observed through Marketplace state and is never automatically repeated if the
-outcome is uncertain. Same-release build mismatches and older releases do not
-initiate an update. The normal paired exchange verifies the loaded build after
-Core restarts.
+outcome is uncertain. Once Marketplace and Core agree that the requested
+integration release is installed and loaded, the request is closed. If the
+official app has advanced again, the next matching release can proceed.
+Same-release build mismatches and older releases do not initiate an update.
+The normal paired exchange verifies the loaded build after Core restarts.
 
 Planner and database availability are separate from Supervisor's installed
 version. A Core-only restart loads the installed integration without stopping
