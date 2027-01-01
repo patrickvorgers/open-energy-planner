@@ -12,6 +12,7 @@ from aiohttp import web
 
 from open_energy_planner.appliances.cycles import history as historical
 from open_energy_planner.appliances.cycles.learning import HOURLY_SAMPLE_SECONDS, SAMPLE_SECONDS
+from open_energy_planner.appliances.cycles.learning_round import record as record_learning_round
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import MAX_RAW_BODY_BYTES
 from open_energy_planner.appliances.cycles.start_authority import StartAuthority
@@ -215,7 +216,7 @@ def _public_operation_error(error):
 def _learning_action(mutation, service):
     """Decode current or explicit completed-cycle evidence at its original timing."""
     operation, body, now = mutation.operation, mutation.body, mutation.now
-    if operation == "raw_history" and set(body) - {"observer_session"} == {
+    if operation == "raw_history" and set(body) - {"observer_session", "observation_only"} == {
         "entity_id",
         "power_entity",
         "start",
@@ -227,25 +228,27 @@ def _learning_action(mutation, service):
         "limited",
         "synthetic",
     }:
+        if type(body.get("observation_only", False)) is not bool:
+            raise ValueError("Unsupported appliance operation or fields")
         return partial(service.learn_raw_history, body, now, processing_started=mutation.started)
-    if operation == "history" and set(body) - {"resolution"} == {
+    if operation == "history" and set(body) - {"resolution", "daily_until"} == {
         "entity_id",
         "power_entity",
         "rows",
         "synthetic",
     }:
-        return partial(
-            service.learn_history,
-            body["entity_id"],
-            body["power_entity"],
+        from .service import SampledLearning
+
+        reading = SampledLearning(
+            (body["entity_id"], body["power_entity"]),
             body["rows"],
             body["synthetic"],
-            now,
-            sample_seconds={"hour": HOURLY_SAMPLE_SECONDS, "5minute": SAMPLE_SECONDS}[
+            {"hour": HOURLY_SAMPLE_SECONDS, "5minute": SAMPLE_SECONDS}[
                 body.get("resolution", "5minute")
             ],
-            processing_started=mutation.started,
+            instant(body["daily_until"]) if "daily_until" in body else None,
         )
+        return partial(service.learn_sampled, reading, now, processing_started=mutation.started)
     if operation == "cycles" and set(body) == {
         "entity_id",
         "cycle_id",
@@ -285,7 +288,7 @@ def _scan_action(mutation, service):
             body.get("resolution", "hour"),
         )
         return partial(historical.scan, service, update, now)
-    if operation in ("hourly_history", "fine_history") and set(body) == {
+    if operation in ("hourly_history", "fine_history") and set(body) - {"daily"} == {
         "entity_id",
         "power_entity",
         "rows",
@@ -295,6 +298,8 @@ def _scan_action(mutation, service):
         "read_start",
         "read_end",
     }:
+        if type(body.get("daily", False)) is not bool:
+            raise ValueError("Unsupported appliance operation or fields")
         reading = historical.SampledRead(
             (body["entity_id"], body["power_entity"]),
             body["rows"],
@@ -394,6 +399,8 @@ class LearningActivity:
 
 def _learning_activity(operation, body):
     """Identify the resulting evidence owned by this admitted operation."""
+    if "daily_until" in body or body.get("daily") is True:
+        return None
     if operation == "history":
         field = (
             "hourly_history" if body.get("resolution", "5minute") == "hour" else "learning_history"
@@ -472,6 +479,26 @@ def _learning_outcome(devices, learning, previous_checkpoint):
     if previous_checkpoint == _history_frontier(evidence):
         return False, False
     return True, evidence["last_batch"]["usable_intervals"] > 0
+
+
+async def _refresh_after_mutation(live, operation):
+    """Refresh planning only for mutations that can affect current work."""
+    if operation not in ("claim", "deadline", "deadline_field"):
+        await live.refresh_async(force=operation in SETTINGS_OPERATIONS)
+
+
+def _mutation_response(service, repository, mutation, result):
+    """Acknowledge live observations without sending the full appliance projection."""
+    if mutation.operation == "raw_history" and mutation.body.get("observation_only") is True:
+        return web.json_response({"accepted": True})
+    return web.json_response(
+        {
+            "result": result,
+            "appliances": service.document(
+                mutation.now, repository.state["enabled"], repository.state["plan"]
+            ),
+        }
+    )
 
 
 def register(app, service, repository, live, lock, ev, thermal, *, mark_command_free):
@@ -583,6 +610,22 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
+    learning_round_lock = asyncio.Lock()
+
+    async def learning_round(request):
+        """Publish one result from the sequential Home Assistant learning round."""
+        try:
+            report = await request.json()
+            async with learning_round_lock:
+                await record_learning_round(app, service, report)
+        except OSError:
+            raise web.HTTPServiceUnavailable(
+                text="Appliance learning result could not be saved"
+            ) from None
+        except (ValueError, KeyError, TypeError) as error:
+            raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
+        return web.json_response({"accepted": True})
+
     async def mutate(request):
         """Validate exact operation schemas and finish each durable mutation before refreshing planning."""
         try:
@@ -607,25 +650,16 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
 
                 learning = _learning_activity(operation, body)
                 cancellation = await _write_action(app, service, learning, apply)
-                if (
-                    live
-                    and service.revision != previous_revision
-                    and operation not in ("claim", "deadline", "deadline_field")
-                ):
-                    await live.refresh_async(force=operation in SETTINGS_OPERATIONS)
+                if live and service.revision != previous_revision:
+                    await _refresh_after_mutation(live, operation)
                 if cancellation:
                     raise cancellation
-                response = {
-                    "result": result[0],
-                    "appliances": service.document(
-                        mutation.now, repository.state["enabled"], repository.state["plan"]
-                    ),
-                }
-                return web.json_response(response)
+                return _mutation_response(service, repository, mutation, result[0])
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
     app[CYCLE_STATUS] = read_status
+    app.router.add_post("/v1/appliances/learning_round", learning_round)
     app.router.add_get("/v1/appliances", state)
     app.router.add_post("/v1/appliances/settings", save_settings)
     app.router.add_post("/v1/appliances/{operation}", mutate)

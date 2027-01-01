@@ -54,7 +54,7 @@ existing authenticated notification endpoint.
 | Household forecast | Captured forecast/training job | Next quarter or earlier retry |
 | Solar forecast | Captured forecast/calibration job | Next quarter or earlier retry when usable inputs are established |
 | Temperature and solar weather | Provider reads | Hourly refresh or 30-minute retry |
-| Appliance learning | History batches and measured-cycle learning operations | Event-driven |
+| Appliance learning | One daily history round with the result for each appliance. Explicit legacy learning operations retain their original feedback. | Daily and on initial import |
 | Model comparison | Actual numerical workers | Event-driven |
 | Forecast quality | Daily baseline archive writes | Next installation-local midnight |
 | Savings | Measured settlement and contract-correction calculations | Evidence-driven |
@@ -103,6 +103,7 @@ remain unchanged. Storage uses the existing payload JSON, without extra columns.
 | Solar forecast | All available human source names in the captured configuration, otherwise Solar production. |
 | Solar weather | Solar production. The weather request serves the whole installation. |
 | Appliance learning | The selected appliance's admitted display name, otherwise Appliance. |
+| Daily appliance learning | `appliance_results` carries the known device labels with a completed, failed or skipped outcome. Activity translates the outcome and preserves the label. |
 | Model comparison | Household consumption or the solar display name captured with the original plan, otherwise Solar production. |
 | Planning | The actual captured problem horizon. A published plan shows `Plan <start> to <end>: <strategy>` without repeating its creation time. Running attempts retain the horizon without a plan caption. No guessed upcoming ad-hoc horizon. |
 | Forecast quality archive | The pending archive's captured start/end. Scheduled work uses its installation-local day, including DST. |

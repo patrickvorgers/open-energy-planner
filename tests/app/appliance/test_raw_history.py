@@ -7,8 +7,13 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import analyze
-from open_energy_planner.appliances.cycles.service import ApplianceService, profile
-from tests.app.appliance.raw_support import follow_raw_trace, raw_trace, start_observing
+from open_energy_planner.appliances.cycles.service import ApplianceService, SampledLearning, profile
+from tests.app.appliance.raw_support import (
+    follow_raw_trace,
+    raw_captures,
+    raw_trace,
+    start_observing,
+)
 from tests.app.appliance.support import ENTITY, POWER
 
 
@@ -158,12 +163,15 @@ def test_raw_refines_same_five_minute_cycle_without_adding_a_second_sample(servi
     assert len(list(service.documents.iter_prefix("appliance-raw-"))) == 1
 
 
-def test_partial_raw_run_intercepts_readiness_and_completion_never_rewrites_frozen_task(service):
+@pytest.mark.parametrize("observation_only", (False, True))
+def test_partial_raw_run_intercepts_readiness_and_completion_never_rewrites_frozen_task(
+    service, observation_only
+):
     """Current raw evidence fixes the measured start without training or creating authenticated execution feedback."""
     from open_energy_planner.appliances.cycles.observed import work
     from tests.app.appliance.support import readings
 
-    body = raw_trace(completed=False)
+    body = {**raw_trace(completed=False), "observation_only": observation_only}
     start, now = instant(body["power_states"][1]["at"]), instant(body["end"])
     service.learn_history(ENTITY, POWER, readings(cycles=1), False, start - timedelta(hours=1))
     service.configure(ENTITY, True)
@@ -187,7 +195,7 @@ def test_partial_raw_run_intercepts_readiness_and_completion_never_rewrites_froz
     assert service.state["tasks"][ENTITY]["status"] == "execution_observed"
     assert service.state["tasks"][ENTITY]["attempt"] is None
     assert service.state["tasks"][ENTITY]["events"] == []
-    complete = raw_trace()
+    complete = {**raw_trace(), "observation_only": observation_only}
     follow_raw_trace(service, complete)
     assert service.state["devices"][ENTITY]["observed_run"]["status"] == "complete"
     assert service.state["tasks"][ENTITY]["profile"] == frozen
@@ -362,3 +370,23 @@ def test_global_phase_budget_counts_retained_models_and_frozen_tasks(service):
     assert service.state["tasks"][ENTITY]["profile"] == frozen
     [record] = list(service.documents.iter_prefix("appliance-raw-"))
     assert record["training_usable"] is False
+
+
+def test_live_report_preserves_running_and_completed_evidence_until_daily_learning(service):
+    """A pulse does not replace the learned profile, which daily fitting updates once after restart."""
+    body = {**raw_trace(), "observation_only": True}
+    for frame in raw_captures(body):
+        service.learn_raw_history(frame, instant(frame["end"]))
+    settings = service.state["devices"][ENTITY]
+    assert "profile" not in settings
+    assert settings["observed_run"]["status"] == "complete"
+    [record] = list(service.documents.iter_prefix("appliance-raw-"))
+    assert record["training_usable"]
+    restarted = ApplianceService(service.documents, service.consumers)
+    end = instant(body["end"])
+    for _ in range(2):
+        restarted.learn_sampled(SampledLearning((ENTITY, POWER), [], True, 300, end), end)
+    settings = restarted.state["devices"][ENTITY]
+    assert settings["profile"]["samples"] == 1
+    assert profile(settings["profile"]).energy_kwh == pytest.approx(23 / 45)
+    assert settings["daily_learning"] == {"power_entity": POWER, "300": end.isoformat()}

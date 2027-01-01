@@ -17,18 +17,35 @@ Missing, negative-power and nonfinite readings remain unknown. Gaps, resets and
 invalid numeric measurements break a candidate without blocking later valid runs.
 Malformed types, chronology or source identities reject the upload.
 
-Learning has its own cancellable background timer, independent of successful
-forecast or command synchronization. Membership comes from the small authenticated
-consumer settings projection. EV, thermal and weather-sensitive consumers are
-excluded. A source refreshes recent evidence every five minutes. Each pass also
-handles at most one seven-day historical batch per device and resolution. Pending
-backlogs and failed imports retry after one minute. This keeps other devices and
-recent measurements eligible while older data loads. Unload cancels the worker.
-Fine failures do not block hourly processing. Connection and release failures
-retain the existing recovery and unload safeguards.
+Learning has its own cancellable background worker. It processes the selected
+non-specialist Energy sensor pairs in order and reports a single result in
+Activity with an outcome per device. The initial paired read uses up to seven
+days. Subsequent reads use the durable per-resolution query end, overlap by 26
+hours and run once a day after a successful read. This allows complete cycles
+and late statistics to appear on both sides of the boundary. An older gap is
+still admitted through the app-owned resumable hourly and fine scan checkpoints.
+One run advances at most one bounded hourly range and two bounded five-minute
+ranges per device. The second five-minute range lets older backfill advance
+after a forward catch-up. A transport retry resends the same Activity result
+until its stored record is acknowledged, without rerunning successful reads.
+Fine failures preserve hourly progress and a device failure leaves other
+devices eligible. A source that fails may retry after six hours while the
+integration stays connected. Its completed recent reads retain their own daily
+boundaries, so a failed backfill can resume without rereading them. A round
+without usable paired measurements leaves earlier learning failures open.
 
-The authenticated peer gateway explicitly permits profile/membership reads and
-validated history uploads. Complete appliance projections use the existing bounded 4-MiB snapshot budget in both the HTTP reader and native receiver, allowing long five-minute profiles across many devices. Oversized declared or streamed responses are still rejected. Ordinary small API routes retain their 256-KiB limit. It continues to reject configuration and permission
+The integration separately subscribes to state changes on current energy and
+power pairs. It coalesces them into a bounded original-time frame at most once
+per three-second batch. A five-minute idle heartbeat carries authentic report
+timestamps, including unchanged readings. Startup, source replacement and
+recovery after a long connection gap can seed the frame with a single bounded
+Recorder read per source. Recovery and live uploads run separately. Buffered
+live reports retain observed motion and completed evidence without replacing the
+learned profile. Daily fitting admits the archived runs with the existing
+overlap and energy validation before updating the profile. A freshness gap
+still ends continuous observation coverage.
+
+The authenticated peer gateway permits profile and membership reads, validated history uploads and a bounded learning-round result. Complete appliance projections use the existing bounded 4-MiB snapshot budget in both the HTTP reader and native receiver, allowing long five-minute profiles across many devices. Oversized declared or streamed responses are still rejected. Ordinary small API routes retain their 256-KiB limit. It continues to reject configuration and permission
 writes. The app owns cycle segmentation and planning. HA only transports evidence.
 
 The application recognizes activity above the larger of 10 W and the observed
@@ -175,8 +192,9 @@ source changes or new cycle evidence. Failed commits do not publish a new cache.
 
 ## Original Recorder states
 
-The same independent history worker also reads the selected Energy meter and
-power sensor through HA's native row-limited Recorder API. It requests at most
+The live observer's recovery task reads the selected Energy meter and power
+sensor through HA's native row-limited Recorder API. Unavailable recovery is
+retried at most every five minutes while live reports continue. It requests at most
 2,049 original states per sensor, including one overflow witness, and never
 paginates around this limit. The recent window is at most fourteen hours. It is
 not a raw-history backfill. Five-minute and hourly statistics remain available

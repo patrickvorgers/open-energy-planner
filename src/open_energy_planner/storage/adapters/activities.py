@@ -23,6 +23,20 @@ class ActivityStore:
         """Keep connection ownership with the app."""
         self.engine = engine
 
+    def finished(self, identity, owner, kind):
+        """Check the durable receipt for an already delivered result."""
+        query = select(ACTIVITIES.c.id).where(
+            ACTIVITIES.c.id == identity,
+            ACTIVITIES.c.owner == owner,
+            ACTIVITIES.c.kind == kind,
+            ACTIVITIES.c.state.in_(("completed", "failed", "skipped")),
+        )
+        try:
+            with self.engine.connect() as connection:
+                return connection.scalar(query) is not None
+        except SQLAlchemyError:
+            raise OSError("Activity history could not be read") from None
+
     def write(self, row, now):
         """Atomically upsert an execution and expire old history."""
         values = {key: row[key] for key in ("id", "started_at", "owner", "kind", "state")}

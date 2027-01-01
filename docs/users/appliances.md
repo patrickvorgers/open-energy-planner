@@ -208,8 +208,14 @@ measurement stream, including a restart during a cycle,
 can cause this status even while the appliance continues running. The previously
 observed start is retained, and new starts remain blocked until fresh evidence
 confirms an idle appliance. Only complete accepted cycles refine the model.
-The page refreshes automatically every five
-minutes while visible. Live activity can therefore lag by up to five minutes.
+Home Assistant sends recent power and energy updates in small batches so OEP
+can recognize a running cycle independently of learning. OEP updates learned
+profiles in a daily background round, starting with an initial import when you
+add or change a source. Activity shows one learning summary with per-device
+results. A successful round keeps its place across restarts.
+
+The page refreshes automatically every five minutes while visible. A new
+observation can therefore appear later on an already open page.
 The list reflects recent evidence, rather than every cycle ever used to train
 the retained model. Limiting the display does not discard saved evidence.
 
