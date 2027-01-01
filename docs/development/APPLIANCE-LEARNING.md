@@ -25,8 +25,10 @@ hours and run once a day after a successful read. This allows complete cycles
 and late statistics to appear on both sides of the boundary. An older gap is
 still admitted through the app-owned resumable hourly and fine scan checkpoints.
 One run advances at most one bounded historical range per device and resolution.
-Fine failures leave hourly reads available and a device failure leaves other
-devices eligible.
+Fine failures preserve hourly progress and a device failure leaves other
+devices eligible. A source that fails may retry after six hours while the
+integration stays connected. Its completed recent reads retain their own daily
+boundaries, so a failed backfill can resume without rereading them.
 
 The integration separately subscribes to state changes on current energy and
 power pairs. It coalesces them into a bounded original-time frame at most once
@@ -186,8 +188,9 @@ source changes or new cycle evidence. Failed commits do not publish a new cache.
 
 ## Original Recorder states
 
-The same independent history worker also reads the selected Energy meter and
-power sensor through HA's native row-limited Recorder API. It requests at most
+The live observer's recovery task reads the selected Energy meter and power
+sensor through HA's native row-limited Recorder API. Unavailable recovery is
+retried at most every five minutes while live reports continue. It requests at most
 2,049 original states per sensor, including one overflow witness, and never
 paginates around this limit. The recent window is at most fourteen hours. It is
 not a raw-history backfill. Five-minute and hourly statistics remain available

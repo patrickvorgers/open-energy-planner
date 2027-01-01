@@ -263,10 +263,18 @@ def test_daily_round_groups_imports_and_failure_into_one_activity(service):
             assert not [
                 event for event in events.changes(cursor)["events"] if event["topic"] == "activity"
             ]
-            result = await _submit_history(client, "learning_round", {ENTITY: "failed"}, events)
+            result = await _submit_history(
+                client,
+                "learning_round",
+                {"sensor.removed_energy": "completed", ENTITY: "failed"},
+                events,
+            )
             assert result["title"] == "Learn appliance profiles"
             assert result["state"] == "failed"
             assert result["detail"] == "Washer: failed"
+            assert result["context"]["appliance_results"] == [
+                {"label": "Washer", "outcome": "failed"}
+            ]
         await events.close()
 
     asyncio.run(scenario())

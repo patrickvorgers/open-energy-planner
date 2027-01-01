@@ -655,6 +655,9 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
             reports = appliance_live.ApplianceLiveReports(coordinator)
             reports._bind({(ENTITY, POWER), (other, POWER)})
             await reports._recover([reports.sources[(entity, POWER)] for entity in (ENTITY, other)])
+            retrying = reports.sources[(ENTITY, POWER)]
+            assert retrying.recover and retrying.recovery_after > dt_util.utcnow()
+            assert not reports.sources[(other, POWER)].recover
             await reports.close()
             assert steps == [(ENTITY, "raw"), (other, "raw")]
             steps.clear()
@@ -899,6 +902,15 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
                     summaries.append(body)
                 return {}
 
+            native_capture = appliance_history.capture_range
+
+            def failing_metadata(_hass, *, statistic_ids):
+                """Raise the storage exception produced by the native Recorder query."""
+                assert statistic_ids == set(pairs[1])
+                raise OperationalError("read synthetic appliance statistics", {}, OSError())
+
+            monkeypatch.setattr(appliance_history, "get_metadata", failing_metadata)
+
             async def range_read(_hass, pair, window):
                 """Block one Recorder lane, fail the next, then record the third."""
                 reads.append((pair, window))
@@ -906,7 +918,7 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
                     started.set()
                     await release.wait()
                 if pair == pairs[1]:
-                    raise OSError("synthetic read failure")
+                    return await native_capture(_hass, pair, window)
                 return []
 
             async def lookup(_coordinator, _device, _source, *, daily=False):
@@ -927,6 +939,7 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
             async def recover(_coordinator, entity, power, synthetic):
                 """Count bounded recoveries independently of the ordinary state-driven uploader."""
                 recoveries.append((entity, power))
+                return {"limited": False, "energy_states": [], "power_states": []}
 
             monkeypatch.setattr(appliance_live, "capture", recover)
             reports = appliance_live.ApplianceLiveReports(coordinator)
@@ -970,3 +983,21 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
             ]
 
     asyncio.run(scenario())
+
+
+def test_failed_backfill_is_eligible_without_rereading_daily_windows():
+    """Keep durable history failures eligible after restart without repeating recent work."""
+    now = datetime.fromisoformat("2027-01-01T10:00:00+00:00")
+    pair = {"entity_id": ENTITY, "power_entity": POWER}
+    device = {
+        **pair,
+        "daily_learning": {"300": now.isoformat(), "3600": now.isoformat()},
+        "history_import": {"phase": "completed"},
+        "fine_import": {"phase": "failed"},
+    }
+    consumers = {"options": [pair], "selected": [pair]}
+    coordinator = SimpleNamespace(closed=False, appliance_history_attempts={})
+    assert not appliance_history._daily_windows(device, now)
+    assert list(
+        appliance_history._due_sources(coordinator, consumers, {"devices": [device]}, now)
+    ) == [((ENTITY, POWER), device)]

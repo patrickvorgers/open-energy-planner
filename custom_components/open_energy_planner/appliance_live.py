@@ -15,6 +15,7 @@ from .appliance_raw_history import MAX_RAW_STATES, RAW_WINDOW_HOURS, _bounded_hi
 
 SOURCE_REFRESH_INTERVAL = timedelta(minutes=1)
 HEARTBEAT_INTERVAL = timedelta(minutes=5)
+RECOVERY_RETRY_INTERVAL = timedelta(minutes=5)
 REPORT_DELAY_SECONDS = 3
 _LOGGER = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class SourceReports:
     pair: tuple[str, str]
     rows: dict = field(default_factory=dict)
     recover: bool = True
+    recovery_after: datetime | None = None
     omitted_through: str = ""
     last_sent: datetime | None = None
 
@@ -142,7 +144,13 @@ class ApplianceLiveReports:
     def _schedule_recovery(self):
         """Admit one owner for Recorder gap recovery across the selected sources."""
         if self.recovery_task is None or self.recovery_task.done():
-            candidates = [source for source in self.sources.values() if source.recover]
+            now = dt_util.utcnow()
+            candidates = [
+                source
+                for source in self.sources.values()
+                if source.recover
+                and (source.recovery_after is None or source.recovery_after <= now)
+            ]
             if candidates:
                 self.recovery_task = self.hass.async_create_background_task(
                     self._recover(candidates), "OEP bounded appliance recovery"
@@ -158,7 +166,12 @@ class ApplianceLiveReports:
                 recovered = await capture(self.coordinator, *source.pair, self._synthetic(source))
             except (ClientError, OSError, ValueError, RuntimeError):
                 _LOGGER.debug("Bounded appliance history recovery unavailable")
-                continue
+                recovered = None
+            if recovered is None and "recorder" in self.hass.config.components:
+                source.recover = True
+                source.recovery_after = dt_util.utcnow() + RECOVERY_RETRY_INTERVAL
+            else:
+                source.recovery_after = None
             if recovered is not None and self.sources.get(source.pair) is source:
                 source.merge(recovered)
                 self.pending.add(source.pair)

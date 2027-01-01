@@ -65,6 +65,8 @@ def public_context(value):
     if not isinstance(value, dict):
         return {}
     result = {}
+    if devices := _appliance_results(value.get("appliance_results")):
+        result["appliance_results"] = devices
     if plan_id := _context_plan_id(value.get("plan_id")):
         result["plan_id"] = plan_id
     if label := _context_label(value.get("label")):
@@ -81,6 +83,17 @@ def public_context(value):
     if strategy in ("minimize cost", "minimize consumption"):
         result["plan_strategy"] = strategy
     return result
+
+
+def _appliance_results(value):
+    """Keep only producer-owned display names and recognized learning outcomes."""
+    if not isinstance(value, list):
+        return []
+    return [
+        {"label": _context_label(device.get("label")), "outcome": device["outcome"]}
+        for device in value
+        if isinstance(device, dict) and device.get("outcome") in ("completed", "failed")
+    ]
 
 
 class Outcome(StrEnum):

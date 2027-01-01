@@ -11,6 +11,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
+from .appliance_raw_history import recorder_result
 from .client import AuthenticationError, InstallationMismatchError, ReleaseMismatchError
 
 HISTORY_DAYS = 7
@@ -18,6 +19,7 @@ SAMPLE_MINUTES = 5
 SAMPLE_SECONDS = SAMPLE_MINUTES * 60
 DAILY_INTERVAL = timedelta(days=1)
 DAILY_READ_OVERLAP = timedelta(hours=26)
+FAILED_LEARNING_RETRY = timedelta(hours=6)
 RETRY_SECONDS = 60
 HISTORY_TIMEOUT_SECONDS = 20
 HISTORY_DISCOVERY_TIMEOUT_SECONDS = 60
@@ -140,7 +142,9 @@ async def capture_range(hass, pair, window, *, timeout_seconds=HISTORY_TIMEOUT_S
             sample_seconds,
         )
 
-    return await asyncio.wait_for(get_instance(hass).async_add_executor_job(read), timeout_seconds)
+    return await recorder_result(
+        asyncio.wait_for(get_instance(hass).async_add_executor_job(read), timeout_seconds)
+    )
 
 
 async def synchronize(coordinator, _now=None):
@@ -202,7 +206,7 @@ def _due_sources(coordinator, consumers, state, now):
         device = devices.get(entity, {})
         if device and device.get("power_entity") != power:
             continue
-        if _daily_windows(device, now):
+        if _daily_windows(device, now) or _historical_failed(device):
             yield key, device
 
 
@@ -223,7 +227,6 @@ def _selected_source_pairs(consumers):
 async def _refresh_source(coordinator, key, device, now):
     """Advance the daily read and one resumable historical batch per resolution."""
     entity, power = key
-    coordinator.appliance_history_attempts[key] = now + DAILY_INTERVAL
     states = (coordinator.hass.states.get(entity), coordinator.hass.states.get(power))
     synthetic = any(
         item is not None and item.attributes.get("synthetic") is True for item in states
@@ -235,10 +238,23 @@ async def _refresh_source(coordinator, key, device, now):
         )
     source = HistorySource(key, synthetic, _hourly_end(now))
     results.append(await _learning_step(historical(coordinator, device, source, daily=True)))
-    if not all(results):
-        await _report_scan_failure(coordinator, entity, power)
-        return "failed"
-    return "completed"
+    completed = all(results)
+    coordinator.appliance_history_attempts[key] = now + (
+        DAILY_INTERVAL if completed else FAILED_LEARNING_RETRY
+    )
+    if not completed:
+        _LOGGER.warning(
+            "Appliance history import failed for %s. Retained profiles remain available.", entity
+        )
+    return "completed" if completed else "failed"
+
+
+def _historical_failed(device):
+    """Keep durable backfill failures eligible when the recent checkpoints are current."""
+    return any(
+        device.get(field, {}).get("phase") == "failed"
+        for field in ("history_import", "fine_import")
+    )
 
 
 async def _learning_step(operation):
@@ -285,30 +301,6 @@ async def _refresh_statistics(coordinator, key, synthetic, window):
     )
 
 
-async def _report_scan_failure(coordinator, entity, power):
-    """Best-effort report of a failed scan while keeping authentication failures visible."""
-    _LOGGER.warning(
-        "Appliance history import failed for %s. Retained profiles remain available. Check its Energy sensor pair.",
-        entity,
-    )
-    try:
-        await coordinator.client.request(
-            "POST",
-            "/v1/appliances/history_scan",
-            {
-                "entity_id": entity,
-                "power_entity": power,
-                "phase": "failed",
-                "start": None,
-                "end": None,
-            },
-        )
-    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-        raise
-    except (ClientError, OSError, ValueError, RuntimeError):
-        _LOGGER.debug("Unable to report appliance history failure for %s", entity)
-
-
 def _hourly_end(now):
     """Align the Recorder ceiling to the last completed hour."""
     return now.replace(minute=0, second=0, microsecond=0)
@@ -322,7 +314,11 @@ async def historical(coordinator, device, source, *, daily=False):
     first = progress.get("start")
     if not first:
         await _report_history_scan(coordinator.client, source.pair, "discovering")
-        first = await _first_paired_hour(coordinator.hass, entity, power, target)
+        try:
+            first = await _first_paired_hour(coordinator.hass, entity, power, target)
+        except (OSError, ValueError, RuntimeError):
+            await _report_history_scan(coordinator.client, source.pair, "failed")
+            raise
         if first is None:
             await _report_history_scan(coordinator.client, source.pair, "unavailable")
             return False

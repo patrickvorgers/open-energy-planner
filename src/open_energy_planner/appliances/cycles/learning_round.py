@@ -7,18 +7,24 @@ from open_energy_planner.activities.events import Outcome
 async def record(app, service, results):
     """Use owned device labels and fixed outcomes for one completed learning round."""
     labels = {row["entity_id"]: row["name"] for row in service.consumers.options}
-    if not isinstance(results, dict) or not 1 <= len(results) <= len(labels):
+    if not isinstance(results, dict) or not results:
         raise ValueError("Unsupported appliance operation or fields")
-    if any(
-        entity not in labels or status not in ("completed", "failed")
+    if any(status not in ("completed", "failed") for status in results.values()):
+        raise ValueError("Unsupported appliance operation or fields")
+    devices = [
+        {"label": labels.get(entity, entity), "outcome": status}
         for entity, status in results.items()
-    ):
-        raise ValueError("Unsupported appliance operation or fields")
-    if not (events := app.get(EVENTS)):
+        if entity in labels or entity in service.state["devices"]
+    ]
+    if not devices or not (events := app.get(EVENTS)):
         return
-    failed = "failed" in results.values()
-    detail = " • ".join(f"{labels[entity]}: {status}" for entity, status in results.items())
+    failed = any(device["outcome"] == "failed" for device in devices)
+    detail = " • ".join(f"{device['label']}: {device['outcome']}" for device in devices)
     activity = await events.start("appliances", "history", "Learn appliance profiles")
     await events.finish(
-        activity, Outcome.FAILED if failed else Outcome.COMPLETED, detail, usable=not failed
+        activity,
+        Outcome.FAILED if failed else Outcome.COMPLETED,
+        detail,
+        usable=not failed,
+        context={"appliance_results": devices},
     )

@@ -100,7 +100,7 @@ function activityRow(row) {
     state.className = "activity-state"; state.dataset.state = row.state;
     state.textContent = row.recovered ? message("Recovered") : message(label(row.state));
     summary.append(time, title, type, state); item.append(summary);
-    for (const text of [title.textContent, message(row.detail), message("Module: {0}", moduleName(row.owner)), row.finished_at ? message("Finished: {0}", when(row.finished_at)) : message("In progress")]) {
+    for (const text of [title.textContent, activityDetail(row), message("Module: {0}", moduleName(row.owner)), row.finished_at ? message("Finished: {0}", when(row.finished_at)) : message("In progress")]) {
         const paragraph = document.createElement("p"); paragraph.textContent = text; item.append(paragraph);
     }
     if (row.context?.waiting_start && row.context.waiting_end) {
@@ -109,6 +109,13 @@ function activityRow(row) {
     const link = activityLink(row);
     if (link) { const paragraph = document.createElement("p"); paragraph.append(link); item.append(paragraph); }
     return item;
+}
+
+/** Translate learning outcomes individually while leaving user-owned appliance names intact. */
+function activityDetail(row) {
+    const devices = row.context?.appliance_results;
+    if (!devices?.length) return message(row.detail);
+    return devices.map(device => message("{0}: {1}", device.label, message(label(device.outcome)).toLocaleLowerCase())).join(" • ");
 }
 
 /** Keep each source's own state and safe explanation available inside its group. */
