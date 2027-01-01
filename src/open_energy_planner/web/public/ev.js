@@ -237,7 +237,10 @@ async function refreshRequestStatuses() {
 }
 
 observeEvents(batch => {
-    if (batch.reset || batch.events?.some(event => event.topic === "activity" && event.value.kind === "planning")) {
+    if (batch.reset || batch.events?.some(({topic, value}) =>
+        (topic === "activity" && value.kind === "planning") ||
+        (topic === "health" && value.owner === "planning")
+    )) {
         statusPending = true;
         refreshRequestStatuses();
     }

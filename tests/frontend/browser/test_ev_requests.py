@@ -160,9 +160,21 @@ def test_saved_request_planning_status_tracks_events_without_replacing_controls(
     expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
     card.screenshot(path=output / f"ev-request-planning-applied-{width}.png", animations="disabled")
 
+    saved_version = request["version"]
     request.update(version="superseded-version", planning_status="waiting")
     advance("failed")
     expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
+
+    request["version"] = saved_version
+    emit(
+        {
+            "cursor": "unavailable",
+            "events": [
+                {"topic": "health", "value": {"owner": "planning", "state": "unavailable"}},
+            ],
+        }
+    )
+    expect(planning).to_have_text("Opgeslagen. Wacht op herplanning.")
 
 
 def test_repeat_is_explicit_and_a_rejected_complete_request_retains_all_edits(app_page):

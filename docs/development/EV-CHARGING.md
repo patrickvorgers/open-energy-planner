@@ -164,8 +164,8 @@ Measurement-only points never create automatic charging requests.
 
 The request card projects each saved version against EV evidence from the active
 calculation and current published plan. An EV-free fallback or a plan that used
-an earlier version does not confirm inclusion. Planning activity events refresh
-the card status independently of request edits and history.
+an earlier version does not confirm inclusion. Planning activity and availability
+events refresh the card status independently of request edits and history.
 
 Native vehicle buttons are **Plan charging request** and **Cancel charging request**.
 The former creates a one-off request from defaults. Target, departure date and
