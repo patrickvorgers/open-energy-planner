@@ -5,7 +5,13 @@ OEP needs an expectation of household use, solar production and prices before it
 ## Household consumption
 
 Models normally train once per Home Assistant local day when new usable history
-exists. OEP uses one shared live weather forecast for household consumption and solar production. Planning
+exists. OEP uses one shared live weather forecast for household consumption and solar production.
+It tries to refresh weather and market-price forecasts before they expire.
+If a market-price forecast expires, the planner can use current prices from
+another provider. An older accepted market forecast can fill missing intervals
+for up to 24 hours after expiry. Notifications shows which providers are involved.
+A source that stays unavailable for a day gets its own warning. The active
+Home Assistant plan keeps its original execution window. Planning
 reuses the household forecast while its inputs and coverage remain valid. Restart
 reuses the stored model. Changed source settings require a matching new model.
 Missing or failed new training retains the last usable matching model. An

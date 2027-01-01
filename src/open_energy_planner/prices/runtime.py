@@ -25,6 +25,7 @@ class ConfiguredPrices:
         self.lock = asyncio.Lock()
         self._persistence_lock = asyncio.Lock()
         self.events = None
+        self.forecasts_for_planning = lambda: True
 
     @property
     def persistence_lock(self):
@@ -130,6 +131,7 @@ class ConfiguredPrices:
                     )
                 return changed
             self.service.events = self.events
+            self.service.forecasts_for_planning = self.forecasts_for_planning
             return await self.service.refresh(now) or changed
 
     def timeline(self, now, **options):
@@ -137,6 +139,14 @@ class ConfiguredPrices:
         if self.service is None or self.configuration_issue:
             raise PricesUnavailable("market_prices_not_configured")
         return self.service.timeline(now, **options)
+
+    def forecast_notices(self, now, **options):
+        """Only report warnings for the currently admitted market configuration."""
+        return (
+            self.service.forecast_notices(now, **options)
+            if self.service and not self.configuration_issue
+            else ()
+        )
 
     def document(self, now):
         """Publish setup readiness even before the first contract has been entered."""

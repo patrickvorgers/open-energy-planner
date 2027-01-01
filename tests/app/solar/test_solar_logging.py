@@ -398,8 +398,9 @@ def test_empty_current_weather_never_reports_recovery_and_keeps_hourly_cadence(
     assert calls == [START, START + timedelta(hours=1), START + timedelta(hours=2)]
 
 
+@pytest.mark.parametrize("empty", [False, True])
 def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidence(
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch, caplog, empty
 ):
     """Drive one admitted run through provider failure, backoff, and recovery with the same values."""
     from open_energy_planner.activities.api import EVENTS
@@ -417,6 +418,8 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
         assert location == SITE
         calls.append(now)
         if len(calls) in {2, 3}:
+            if empty:
+                return ()
             raise ValueError("Synthetic invalid provider data")
         return tuple(replace(row, received_at=now) for row in original)
 
@@ -456,7 +459,7 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
             assert events.schedules[schedule]["due_at"] == (START + timedelta(hours=1)).isoformat()
 
             failure = START + timedelta(hours=1)
-            retry = failure + timedelta(minutes=30)
+            retry = failure + timedelta(minutes=10)
             await poll_at(failure)
             assert events.health["solar-weather"]["state"] == "degraded"
             assert events.schedules[schedule]["due_at"] == retry.isoformat()
@@ -468,7 +471,7 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
 
             await poll_at(retry)
             assert calls == [START, failure, retry]
-            retry_again = retry + timedelta(minutes=30)
+            retry_again = retry + timedelta(minutes=10)
             assert events.health["solar-weather"]["state"] == "degraded"
             assert events.schedules[schedule]["due_at"] == retry_again.isoformat()
             assert runtime.weather == original and runtime.weather_received_at == START
@@ -504,11 +507,9 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
     failures = [
         record
         for record in caplog.records
-        if record.name == weather_service.__name__
-        and "Live weather refresh failed" in record.message
+        if record.name == weather_service.__name__ and "Retrying in 10 minutes." in record.message
     ]
     assert [record.levelno for record in failures] == [logging.WARNING, logging.DEBUG]
-    assert all("Retrying in 30 minutes." in record.message for record in failures)
     assert all(record.exc_info is None for record in failures)
     assert "Synthetic invalid provider data" not in caplog.text
 

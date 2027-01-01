@@ -76,8 +76,11 @@ Each provider has its own source module in `prices/adapters/`: `nord_pool.py`, `
 
 ## Matched evidence
 
-All configured forecast sources refresh hourly, independently of replanning. A failed source retries after 30 minutes without re-fetching a healthy source. Epex responses remain usable for two hours, leaving a normal refresh and a failure retry before expiry. Receipt age is not a model-issue timestamp. Record only forecasts
-actually received in the same successful refresh. Never reconstruct old forecasts
+Configured forecast sources refresh independently of replanning. Twice-daily comparison
+rounds keep paired receipts from healthy providers even when their independent
+[expiry-aware refreshes](EXTERNAL-INPUT-REFRESH.md) are staggered. A failed source
+keeps its own retry schedule. Receipt age is not a model-issue timestamp. Record
+only forecasts actually received in the same successful refresh. Never reconstruct old forecasts
 with today's model or realized weather. Normalize complete UTC delivery hours to
 time-weighted mean EUR/kWh. Incomplete hours are excluded. Both sources must cover
 the same target hour. Exclude hours already published, including actuals retained

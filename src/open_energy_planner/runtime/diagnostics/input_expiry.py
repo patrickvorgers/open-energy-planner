@@ -9,6 +9,10 @@ class PlanningIntervalElapsed(NoticeText):
     """Identify timing-only expiry independently of the notification wording."""
 
 
+class ExternalForecastExpired(NoticeText):
+    """Distinguish provider deadlines from physical measurement failures."""
+
+
 def expired_input_notice(snapshot, now):
     """Explain the first expired deadline without reclassifying the rejection."""
     if snapshot.source != "home_assistant":
@@ -60,7 +64,7 @@ def _future_report_notice():
 
 def future_input_notice(source, deadline):
     """Name the forecast or market-price input that supplied the limiting deadline."""
-    return NoticeText(
+    return ExternalForecastExpired(
         "Forecast or price input expired",
         f"{source or 'The forecast and price data used for this calculation'} expired before "
         "the plan could be published. Planning retries automatically. If this keeps "
