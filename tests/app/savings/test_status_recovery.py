@@ -191,7 +191,10 @@ def test_capture_request_recovery_clears_only_its_own_failure(tmp_path, monkeypa
         asyncio.run(scenario(repository))
 
 
-def test_settlement_balance_recovery_requires_the_same_interval(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("repricing_fails", [False, True])
+def test_settlement_balance_recovery_requires_the_same_interval(
+    tmp_path, monkeypatch, caplog, repricing_fails
+):
     """The worker should only report recovery for a previously blocked interval that is covered."""
     start = START.isoformat()
     end = END.isoformat()
@@ -221,27 +224,34 @@ def test_settlement_balance_recovery_requires_the_same_interval(tmp_path, monkey
             (report(other_day, []), None),
             (report(day, [gap]), negative),
             (report(day, [{**gap, "reason": "Measured energy is missing."}]), None),
-            (report(day, []), None),
-            (report(day, []), None),
+            ({**report(day, []), "finalized_at": end}, None),
+            (report(other_day, []), None),
         ]
     )
     finished = False
     recovered_early = None
+    finalized = False
 
     def process(daily, *args):
         """Feed successive persisted day results through the normal background worker."""
-        nonlocal finished, recovered_early
+        nonlocal finished, recovered_early, finalized
         outcome = next(rounds, None)
         if outcome is None:
             finished = True
             return None
         index, (result, daily.runtime.issue) = outcome
+        finalized = bool(result["finalized_at"])
         if index == 4:
             recovered_early = any("usable again" in record.message for record in caplog.records)
         return result
 
+    def reprice(*_arguments):
+        """Fail independently after the daily writer has returned a finalized report."""
+        if finalized and repricing_fails:
+            raise OSError("Synthetic repricing failure")
+
     monkeypatch.setattr(DailySavings, "process", process)
-    monkeypatch.setattr(savings_api.PlanValuations, "process", lambda *_arguments: None)
+    monkeypatch.setattr(savings_api.PlanValuations, "process", reprice)
     monkeypatch.setattr(savings_api, "SAVINGS_WORKER_SECONDS", 0.01)
 
     async def scenario(repository):
@@ -255,7 +265,10 @@ def test_settlement_balance_recovery_requires_the_same_interval(tmp_path, monkey
             record.getMessage()
             for record in caplog.records
             if record.name == savings_api.__name__
-            and ("Measured household balance" in record.message or "usable again" in record.message)
+            and (
+                "Measured household balance" in record.message
+                or "usable again for" in record.message
+            )
         ]
         assert messages == [
             f"Settlement waiting: {negative} for {start} to {end}. Planning continues independently.",

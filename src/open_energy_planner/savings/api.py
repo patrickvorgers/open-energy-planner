@@ -793,16 +793,18 @@ def register(
                 invalidate_capture()
         return report
 
-    async def financial_round():
+    async def financial_round(pending_balance):
         """Capture configuration, then serialize one settlement day and its repricing."""
         async with lock:
             contract, book, site = contracts.current, counters.current, location()
         async with mutation_lock:
             report = await process_daily_capture(contract, site)
+            if report is not None:
+                _report_balance_gaps(report, pending_balance)
             cancelled = await complete_write(valuations.process, contract, book, datetime.now(UTC))
             if cancelled:
                 raise cancelled
-        return site, report
+        return site
 
     def report_settlement_state(last_state, settlement_logger):
         """Report actual changes in settlement state without repeating identical alerts."""
@@ -839,10 +841,8 @@ def register(
         """Return readiness for archive maintenance and the deduplicated settlement status."""
         site, ready = None, False
         try:
-            site, report = await financial_round()
+            site = await financial_round(pending_balance)
             ready = True
-            if report is not None:
-                _report_balance_gaps(report, pending_balance)
             if runtime.issue != TIMING_ISSUE:
                 last_state = report_settlement_state(last_state, settlement_logger)
         except SavingsPrerequisiteMissing as error:
