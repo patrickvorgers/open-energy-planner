@@ -230,12 +230,10 @@ async function refreshRequestStatuses() {
     if (!current?.vehicles.some(vehicle => vehicle.charging_request)) return;
     const requested = generation;
     statusReading = true;
-    try {
-        const data = await api("v1/ev");
-        if (requested === generation) showRequestStatuses(data.vehicles);
-    } catch {
-        if (requested === generation) showRequestStatuses(null);
-    } finally { statusReading = false; refreshRequestStatuses(); }
+    const vehicles = await api("v1/ev").then(data => data?.vehicles, () => null);
+    statusReading = false;
+    if (requested === generation) showRequestStatuses(vehicles);
+    refreshRequestStatuses();
 }
 
 observeEvents(batch => {
