@@ -330,25 +330,16 @@ def _hourly_end(now):
 async def historical(coordinator, device, source, *, daily=False):
     """Discover paired coverage and scan hourly forward and fine backward without assuming retention."""
     progress = device.get("history_import") or {}
-    entity, power = source.pair
     target = source.available_end - timedelta(hours=HOURLY_COMPILATION_DELAY_HOURS)
-    first = progress.get("start")
+    first = progress.get("start") or await _discover_scan_start(coordinator, source, target)
     if not first:
-        await _report_history_scan(coordinator.client, source.pair, "discovering")
-        try:
-            first = await _first_paired_hour(coordinator.hass, entity, power, target)
-        except (OSError, ValueError, RuntimeError):
-            await _report_history_scan(coordinator.client, source.pair, "failed")
-            raise
-        if first is None:
-            await _report_history_scan(coordinator.client, source.pair, "unavailable")
-            return False
+        return False
     pending_work, usable, failed = False, False, False
     for scan in HISTORY_SCAN_PASSES:
         if coordinator.closed:
             break
         pending, evidence, scan_failed = await _historical_pass(
-            coordinator, source, scan, first, target, daily=daily
+            coordinator, source, scan, (first, target.isoformat()), daily=daily
         )
         pending_work |= pending
         usable |= evidence
@@ -360,15 +351,29 @@ async def historical(coordinator, device, source, *, daily=False):
     return usable
 
 
-async def _historical_pass(coordinator, source, scan, first, target, *, daily):
+async def _discover_scan_start(coordinator, source, target):
+    """Find the initial paired coverage and publish only verified discovery outcomes."""
+    await _report_history_scan(coordinator.client, source.pair, "discovering")
+    try:
+        first = await _first_paired_hour(coordinator.hass, *source.pair, target)
+    except (OSError, ValueError, RuntimeError):
+        await _report_history_scan(coordinator.client, source.pair, "failed")
+        raise
+    if first is None:
+        await _report_history_scan(coordinator.client, source.pair, "unavailable")
+    return first
+
+
+async def _historical_pass(coordinator, source, scan, bounds, *, daily):
     """Keep transient failures local to one Recorder resolution."""
+    start, end = bounds
     try:
         response = await _report_history_scan(
             coordinator.client,
             source.pair,
             "processing",
-            start=first,
-            end=target.isoformat(),
+            start=start,
+            end=end,
             resolution=scan.resolution,
         )
         return await _scan_batches(coordinator, source, scan, response, daily=daily)
