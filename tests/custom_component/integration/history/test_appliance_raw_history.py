@@ -1010,7 +1010,8 @@ def test_failed_backfill_is_eligible_without_rereading_daily_windows():
     ) == [((ENTITY, POWER), device)]
 
 
-def test_daily_fine_scan_advances_older_cursor_after_forward_catchup(monkeypatch):
+@pytest.mark.parametrize("hour_failed", [False, True])
+def test_daily_fine_scan_advances_older_cursor_after_forward_catchup(monkeypatch, hour_failed):
     """Run one round through the native adapter and the app's two real scan cursors."""
     from tests.custom_component.integration.history import recorder_appliance_evidence as fixtures
 
@@ -1042,17 +1043,74 @@ def test_daily_fine_scan_advances_older_cursor_after_forward_catchup(monkeypatch
 
             async def read(_hass, _pair, window):
                 reads.append(window.period)
+                if hour_failed and window.period == "hour":
+                    raise TimeoutError("Synthetic hourly batch timeout")
                 return []
 
             monkeypatch.setattr(appliance_history, "capture_range", read)
             [device] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
-            await appliance_history.historical(
+            work = appliance_history.historical(
                 coordinator, device, appliance_history.HistorySource(pair, False, now), daily=True
             )
+            result = await appliance_history._learning_step(work)
+            assert (result is None) is hour_failed
             [updated] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
             fine = updated["fine_import"]
             assert reads == ["hour", "5minute", "5minute"]
+            if hour_failed:
+                assert updated["history_import"]["phase"] == "failed"
             assert instant(fine["forward_cursor"]) == now - timedelta(hours=1)
             assert instant(fine["cursor"]) == previous_end - timedelta(days=7)
 
     asyncio.run(scenario())
+
+
+def test_completed_source_survives_inter_source_status_error(monkeypatch):
+    """Keep the original partial result from a failed round for the next delivery."""
+    pair = {"entity_id": ENTITY, "power_entity": POWER}
+    second = {"entity_id": "sensor.second_energy", "power_entity": POWER}
+    reports = []
+    status_reads = 0
+
+    async def request(_method, path, body=None):
+        nonlocal status_reads
+        if path.startswith("/v1/consumers"):
+            return {"options": [pair, second], "selected": [pair, second]}
+        if path == "/v1/appliances":
+            status_reads += 1
+            if status_reads == 2:
+                raise OSError("Synthetic inter-source status read failure")
+            return {"devices": [], "background_paused": status_reads > 2}
+        reports.append(body)
+        return {"accepted": True}
+
+    async def complete(_coordinator, source, _device, _now):
+        assert source == (ENTITY, POWER)
+        return "completed"
+
+    monkeypatch.setattr(appliance_history, "_refresh_source", complete)
+    coordinator = SimpleNamespace(
+        closed=False, client=SimpleNamespace(request=request), appliance_history_attempts={}
+    )
+    with pytest.raises(OSError, match="Synthetic inter-source"):
+        asyncio.run(appliance_history.process(coordinator))
+    pending = coordinator.pending_appliance_learning
+    assert pending["results"] == {ENTITY: "completed"}
+    asyncio.run(appliance_history.process(coordinator))
+    assert reports == [pending]
+    assert coordinator.pending_appliance_learning is None
+
+
+def test_live_frame_byte_limit_includes_observation_flag(monkeypatch):
+    """Reject the same payload when the live transport flag would exceed its byte limit."""
+    now = datetime.fromisoformat("2027-01-01T10:00:00+00:00")
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(states={}), appliance_observer_session="byte-limit"
+    )
+    reports = appliance_live.SourceReports((ENTITY, POWER))
+    frame = appliance_raw_history._bounded_history(
+        coordinator, reports.pair, False, {ENTITY: [], POWER: []}
+    )
+    monkeypatch.setattr(appliance_raw_history, "MAX_RAW_BYTES", len(json.dumps(frame).encode()))
+    assert reports.report(coordinator, False) is None

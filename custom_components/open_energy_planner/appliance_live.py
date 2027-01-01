@@ -87,11 +87,9 @@ class SourceReports:
             result[entity] = list(rows.values())
         for entity in self.pair:
             result.setdefault(entity, [])
-        body = _bounded_history(coordinator, self.pair, synthetic, result)
+        body = _bounded_history(coordinator, self.pair, synthetic, result, observation_only=True)
         if body is not None:
-            body.update(
-                observation_only=True, limited=body["limited"] or self.omitted_through >= cutoff
-            )
+            body["limited"] |= self.omitted_through >= cutoff
         return body
 
 

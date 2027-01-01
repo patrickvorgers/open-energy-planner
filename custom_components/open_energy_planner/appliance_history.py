@@ -179,10 +179,13 @@ async def process(coordinator):
     if state.get("background_paused"):
         return
     due = _due_sources(coordinator, consumers, state, now)
-    results = await _learn_due_sources(coordinator, due, now)
-    if results and not coordinator.closed:
-        coordinator.pending_appliance_learning = {"id": uuid4().hex, "results": results}
-        await _send_learning_summary(coordinator)
+    results = {}
+    try:
+        await _learn_due_sources(coordinator, due, now, results)
+    finally:
+        if results and not coordinator.closed:
+            coordinator.pending_appliance_learning = {"id": uuid4().hex, "results": results}
+    await _send_learning_summary(coordinator)
 
 
 async def _send_learning_summary(coordinator):
@@ -200,16 +203,14 @@ async def _send_learning_summary(coordinator):
     return True
 
 
-async def _learn_due_sources(coordinator, due, now):
+async def _learn_due_sources(coordinator, due, now, results):
     """Allow other work between durable per-device history writes."""
-    results = {}
     for index, (key, device) in enumerate(due):
         if index:
             current = await coordinator.client.request("GET", "/v1/appliances")
             if coordinator.closed or current.get("background_paused"):
                 break
         results[key[0]] = await _refresh_source(coordinator, key, device, now)
-    return results
 
 
 def _due_sources(coordinator, consumers, state, now):
@@ -342,10 +343,26 @@ async def historical(coordinator, device, source, *, daily=False):
         if first is None:
             await _report_history_scan(coordinator.client, source.pair, "unavailable")
             return False
-    pending_work, usable = False, False
+    pending_work, usable, failed = False, False, False
     for scan in HISTORY_SCAN_PASSES:
         if coordinator.closed:
             break
+        pending, evidence, scan_failed = await _historical_pass(
+            coordinator, source, scan, first, target, daily=daily
+        )
+        pending_work |= pending
+        usable |= evidence
+        failed |= scan_failed
+    if not daily:
+        return pending_work
+    if failed:
+        raise RuntimeError("Appliance historical batch failed")
+    return usable
+
+
+async def _historical_pass(coordinator, source, scan, first, target, *, daily):
+    """Keep transient failures local to one Recorder resolution."""
+    try:
         response = await _report_history_scan(
             coordinator.client,
             source.pair,
@@ -354,10 +371,13 @@ async def historical(coordinator, device, source, *, daily=False):
             end=target.isoformat(),
             resolution=scan.resolution,
         )
-        pending, evidence = await _scan_batches(coordinator, source, scan, response, daily=daily)
-        pending_work |= pending
-        usable |= evidence
-    return usable if daily else pending_work
+        return await _scan_batches(coordinator, source, scan, response, daily=daily)
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, OSError, ValueError, RuntimeError):
+        if not daily:
+            raise
+        return True, False, True
 
 
 async def _report_history_scan(client, pair, phase, **progress):
@@ -387,12 +407,12 @@ async def _scan_batches(coordinator, source, scan, response, *, daily):
             break
         response = await _scan_pending_range(coordinator, source, scan, pending, daily=daily)
         if response is None:
-            break
+            return True, usable, True
         device = _response_device(response, source.pair[0])
         batch = device.get(SCAN_PROGRESS[scan.resolution], {}).get("last_batch", {})
         usable |= batch.get("usable_intervals", 0) > 0
         pending = device.get(scan.request_field)
-    return bool(pending), usable
+    return bool(pending), usable, False
 
 
 async def _scan_pending_range(coordinator, source, scan, pending, *, daily):
@@ -420,8 +440,6 @@ async def _scan_pending_range(coordinator, source, scan, pending, *, daily):
         await _report_history_scan(
             coordinator.client, source.pair, "failed", resolution=scan.resolution
         )
-        if daily:
-            raise
         return None
 
 
