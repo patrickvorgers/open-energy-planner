@@ -144,8 +144,12 @@ def start(hass, entry):
         if candidate == baseline:
             await record_baseline(version, progress)
             return None
-        previous_target = release_number(progress.get("target")) or candidate
-        if candidate < previous_target:
+        return resume_app_update(version, progress, baseline_version)
+
+    def resume_app_update(version, progress, baseline_version):
+        """Keep an unresolved Supervisor request and discard an older Marketplace target."""
+        active_target = release_number(progress.get("target"))
+        if active_target and release_number(version) < active_target:
             return None
         if progress.get("target") == version or progress.get("requested"):
             return progress
@@ -261,8 +265,11 @@ def start(hass, entry):
             return
         if progress["target"] != version:
             progress = await advance_attempt(app, progress, version)
-            if progress is None or not current():
-                return
+        if progress is not None and current():
+            await update_or_verify_app(client, app, progress, version, current)
+
+    async def update_or_verify_app(client, app, progress, version, current):
+        """Follow the target only from the accepted transition baseline."""
         installed = release_number(app.version)
         if installed not in (
             release_number(progress["baseline"]),
@@ -345,17 +352,38 @@ def start(hass, entry):
             await _refresh_marketplace(hass)
         return updated
 
-    async def follow_app_first(client, progress, current):
-        """Follow an official app only once its new runtime is ready and Marketplace offers its release."""
+    def diagnosed_upgrade():
+        """Return the diagnosed app release only when it advances the loaded integration."""
+        if coordinator.issue != "release_mismatch":
+            return None
         version = coordinator.release_mismatch_app_version
         loaded = release_number(RELEASE)
         candidate = release_number(version)
-        if (
-            coordinator.issue != "release_mismatch"
-            or not loaded
-            or not candidate
-            or candidate <= loaded
-        ):
+        if loaded and candidate and candidate > loaded:
+            return version
+        return None
+
+    async def ready_official_app(client, version):
+        """Require both the official installed app and its ready, numbered runtime."""
+        app = await official_app(client)
+        if app is None:
+            return None
+        if app.version != version.removeprefix("v") or app.state != "started" or app.build:
+            return None
+        return app if await _planner_release_ready(coordinator.client, version) else None
+
+    async def apply_integration_offer(version, progress, current):
+        """Attempt one refresh if needed, then act only on the exact current offer."""
+        offer = integration_offer(version)
+        if not offer:
+            progress = await refresh_integration_offer(version, progress, current)
+            offer = integration_offer(version)
+        if offer and current():
+            await install_integration(version, offer, progress, current)
+
+    async def follow_app_first(client, progress, current):
+        """Stage a newer integration only after its official app is ready."""
+        if not (version := diagnosed_upgrade()):
             return
         if progress.get("integration_target"):
             notice(
@@ -364,60 +392,51 @@ def start(hass, entry):
                 app_version=version,
             )
             return
-        app = await official_app(client)
-        if (
-            app is None
-            or app.state != "started"
-            or app.build
-            or app.version != version.removeprefix("v")
-            or not await _planner_release_ready(coordinator.client, version)
-            or not current()
-        ):
-            return
 
         def still_paired():
-            """Ignore a changed diagnosis or revoked installation while persisting the attempt."""
+            """Discard a changed diagnosis or revoked installation across awaits."""
             return (
                 current()
-                and coordinator.release_mismatch_app_version == version
-                and coordinator.issue == "release_mismatch"
+                and diagnosed_upgrade() == version
                 and not coordinator.client.instance_mismatch
             )
 
-        offer = integration_offer(version)
-        if not offer:
-            progress = await refresh_integration_offer(app.version, progress, still_paired)
-            offer = integration_offer(version)
-        if offer and still_paired():
-            await install_integration(app.version, offer, progress, still_paired)
+        app = await ready_official_app(client, version)
+        if app is not None and still_paired():
+            await apply_integration_offer(app.version, progress, still_paired)
 
-    async def reconcile():
-        """Serialize both directions and recover an interrupted attempt without repeating it."""
-        if not enabled() or lock.locked() or not (version := target()):
-            return
+    async def follow_current_release(client, version, stored, progress, current):
+        """Keep an unresolved integration-first transition ahead of app-first follow-up."""
+        if progress is not None:
+            await follow_release(client, progress, version, current)
+        elif version == RELEASE and not stored.get("target"):
+            await follow_app_first(client, stored, current)
+
+    async def reconcile_installed_release(version, current):
+        """Select the direction from the durable attempt and the actual installed files."""
         from aiohasupervisor import SupervisorError
         from homeassistant.components.hassio.handler import get_supervisor_client
 
-        def current():
-            """Drop superseded targets and obsolete connections."""
-            return enabled() and target() == version
+        stored = await store.async_load() or {}
+        progress = await pending_progress(version, stored)
+        if not current():
+            return
+        try:
+            await follow_current_release(
+                get_supervisor_client(hass), version, stored, progress, current
+            )
+        except (SupervisorError, TimeoutError, KeyError):
+            if current() and progress is not None:
+                notice(
+                    f"Supervisor could not confirm the planner app update to {version}. Check the official app in Settings > Apps."
+                )
 
+    async def reconcile():
+        """Serialize checks and discard superseded targets and obsolete connections."""
+        if not enabled() or lock.locked() or not (version := target()):
+            return
         async with lock:
-            stored = await store.async_load() or {}
-            progress = await pending_progress(version, stored)
-            if not current():
-                return
-            try:
-                client = get_supervisor_client(hass)
-                if progress is not None:
-                    await follow_release(client, progress, version, current)
-                elif version == RELEASE and not stored.get("target"):
-                    await follow_app_first(client, stored, current)
-            except (SupervisorError, TimeoutError, KeyError):
-                if current() and progress is not None:
-                    notice(
-                        f"Supervisor could not confirm the planner app update to {version}. Check the official app in Settings > Apps."
-                    )
+            await reconcile_installed_release(version, lambda: enabled() and target() == version)
 
     @callback
     def check(_now=None):

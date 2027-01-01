@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,6 +104,44 @@ def supervisor_api(
     return api, requests
 
 
+@contextmanager
+def marketplace_checks(hass, entry):
+    """Capture only the Marketplace tasks and drive interval checks deterministically."""
+    checks = []
+    tasks = []
+    create_task = type(entry).async_create_background_task
+
+    def track(entry, hass, target, name, **kwargs):
+        """Wait for finite update tasks while leaving unrelated long-lived tasks alone."""
+        task = create_task(entry, hass, target, name, **kwargs)
+        if name == "Check installed planner release":
+            tasks.append(task)
+        return task
+
+    async def settle():
+        """Dispatch live state events and wait for the associated Supervisor calls."""
+        await hass.async_block_till_done()
+        await asyncio.gather(*tasks)
+        tasks.clear()
+
+    def interval(_hass, action, _interval):
+        """Capture the scheduled retry without waiting for wall-clock intervals."""
+
+        async def tick():
+            """Start the real timer callback and await its entry-owned work."""
+            action(None)
+            await settle()
+
+        checks.append(tick)
+        return lambda: None
+
+    with (
+        patch.object(type(entry), "async_create_background_task", track),
+        patch.object(marketplace, "async_track_time_interval", interval),
+    ):
+        yield checks, settle
+
+
 @asynccontextmanager
 async def running_marketplace(
     *,
@@ -159,33 +197,6 @@ async def running_marketplace(
         )
         if supported:
             hass.config.components.add("hassio")
-        checks = []
-        tasks = []
-        create_task = type(entry).async_create_background_task
-
-        def track(entry, hass, target, name, **kwargs):
-            """Wait for finite update tasks while leaving unrelated long-lived tasks alone."""
-            task = create_task(entry, hass, target, name, **kwargs)
-            if name == "Check installed planner release":
-                tasks.append(task)
-            return task
-
-        async def settle():
-            """Dispatch live state events and wait for the associated Supervisor calls."""
-            await hass.async_block_till_done()
-            await asyncio.gather(*tasks)
-            tasks.clear()
-
-        def interval(_hass, action, _interval):
-            """Capture the scheduled retry without waiting for wall-clock intervals."""
-
-            async def tick():
-                """Start the real timer callback and await its entry-owned work."""
-                action(None)
-                await settle()
-
-            checks.append(tick)
-            return lambda: None
 
         async def publish(version="v0.3.0"):
             """Publish the new installed version through the official Marketplace entity."""
@@ -194,9 +205,8 @@ async def running_marketplace(
 
         with (
             patch.object(marketplace, "RELEASE", "0.2.0"),
-            patch.object(type(entry), "async_create_background_task", track),
+            marketplace_checks(hass, entry) as (checks, settle),
             patch.object(handler, "get_supervisor_client", return_value=client),
-            patch.object(marketplace, "async_track_time_interval", interval),
         ):
             marketplace.start(hass, entry)
             await settle()

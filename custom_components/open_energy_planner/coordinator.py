@@ -741,31 +741,7 @@ class PlanCoordinator:
                 "Existing commands have been withdrawn. Verify the current app connection to resume.",
             )
         elif isinstance(error, ReleaseMismatchError):
-            self.revoke_observation_authority()
-            self.release_mismatch_app_version = error.app_version
-            if error.app_version and error.app_version == self.marketplace_app_version:
-                self.show_marketplace_update_for(error.app_version)
-                if self.notification_message is None:
-                    self.issue = "release_mismatch"
-                return
-            version_advice = (
-                f"Install integration version {error.app_version}. " if error.app_version else ""
-            )
-            if (
-                error.app_version
-                and release_number(RELEASE)
-                and release_number(error.app_version) < release_number(RELEASE)
-            ):
-                version_advice = f"Update the planner app to version {RELEASE}. "
-            self.action_required(
-                "release_mismatch",
-                version_advice
-                + "Update the app and integration together to the same version and build. "
-                "If Marketplace does not offer the integration update, open Open Energy Planner "
-                "under Settings > Marketplace and choose Refresh information from its menu. "
-                "For an administrator-managed installation, use its original update channel. "
-                "Commands have been withdrawn until the loaded versions match.",
-            )
+            self._handle_release_mismatch(error.app_version)
         elif isinstance(error, AuthenticationError):
             if self.entry.data.get("supervisor"):
                 self.issue = "supervisor_reconnecting"
@@ -784,6 +760,32 @@ class PlanCoordinator:
                 "Restore the original app identity or explicitly pair again. "
                 "The saved certificate pin has not been replaced.",
             )
+
+    def _handle_release_mismatch(self, app_version):
+        """Withdraw command authority and report the applicable update recovery."""
+        self.revoke_observation_authority()
+        self.release_mismatch_app_version = app_version
+        if app_version and app_version == self.marketplace_app_version:
+            self.show_marketplace_update_for(app_version)
+            if self.notification_message is None:
+                self.issue = "release_mismatch"
+            return
+        version_advice = f"Install integration version {app_version}. " if app_version else ""
+        if (
+            app_version
+            and release_number(RELEASE)
+            and release_number(app_version) < release_number(RELEASE)
+        ):
+            version_advice = f"Update the planner app to version {RELEASE}. "
+        self.action_required(
+            "release_mismatch",
+            version_advice
+            + "Update the app and integration together to the same version and build. "
+            "If Marketplace does not offer the integration update, open Open Energy Planner "
+            "under Settings > Marketplace and choose Refresh information from its menu. "
+            "For an administrator-managed installation, use its original update channel. "
+            "Commands have been withdrawn until the loaded versions match.",
+        )
 
     def show_marketplace_update_for(self, version):
         """Let the specific HA update notice own recovery advice for this release."""
