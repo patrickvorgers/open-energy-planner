@@ -6,6 +6,7 @@ from open_energy_planner.core.units import MINUTES_PER_HOUR
 
 from ...planning_policy import PRICE_COVERAGE_HOURS
 from ..model import PriceKind, PricePoint, PriceSeries, PricesUnavailable
+from ..policy import ForecastRefreshSchedule
 from ._parsing import price_rows, stamp
 from .json_client import JsonClient
 
@@ -14,24 +15,26 @@ class EpexPredictor:
     """Normalize public hourly base forecasts. Never treat known prices as predictions."""
 
     SOURCE_ID = "epex_predictor"
+    REFRESH_SCHEDULE = ForecastRefreshSchedule(timedelta(hours=8))
     HORIZON_HOURS = PRICE_COVERAGE_HOURS
     ENDPOINT = "https://epexpredictor.batzill.com/prices"
-    RESPONSE_MAX_AGE_HOURS = 2
+    RESPONSE_MAX_AGE_HOURS = 12
 
     SUPPORTED_MARKETS = frozenset(
         ("DE-LU", "AT", "BE", "FR", "NL", "SE1", "SE2", "SE3", "SE4", "DK1", "DK2", "ES", "PT")
     )
 
-    def __init__(self, client: JsonClient, market_area: str):
+    def __init__(self, client: JsonClient, market_area: str, *, clock=None):
         """Keep supported regions, URL and fixed wholesale units inside this adapter."""
         self.client, self.market_area = client, market_area
+        self.clock = clock
 
     async def fetch(self, now):
         """Request extended policy coverage in UTC and EUR/kWh, excluding hours containing known quarters.
 
         The API has no model issue timestamp. Retain that uncertainty and allow
-        the received response for two hours only. Receipt is not model freshness.
-        The runtime starts recovery before this bound when needed.
+        the received response for twelve hours. Receipt is not model freshness.
+        The runtime normally refreshes every eight hours.
         The inclusive endpoint can return a 73rd hour, which is discarded.
         """
         if self.market_area not in self.SUPPORTED_MARKETS:
@@ -53,13 +56,14 @@ class EpexPredictor:
             known = stamp(raw["knownUntil"])
             stop = start + timedelta(hours=self.HORIZON_HOURS)
             points = _forecast_points(raw["prices"], known, start, stop)
+            received_at = self.clock() if self.clock else now
             return PriceSeries(
                 self.SOURCE_ID,
                 self.market_area,
                 "EUR",
-                now,
+                received_at,
                 None,
-                now + timedelta(hours=self.RESPONSE_MAX_AGE_HOURS),
+                received_at + timedelta(hours=self.RESPONSE_MAX_AGE_HOURS),
                 points,
             )
         except (ValueError, TypeError, KeyError, OverflowError) as error:

@@ -125,7 +125,9 @@ def test_discovery_availability_retry_and_transfer_ownership(tmp_path):
         )
         assert (await bridge.capture(request, now + timedelta(minutes=2)))["responses"] == []
         assert len(calls) == 1
-        await bridge.capture(request, now + timedelta(minutes=30))
+        await bridge.capture(request, now + timedelta(minutes=9, seconds=59))
+        assert len(calls) == 1
+        await bridge.capture(request, now + timedelta(minutes=10))
         assert len(calls) == 2
         await _assert_partial_report(hass, sensor, request, now)
         entries.append(entry)
@@ -261,5 +263,31 @@ def test_module_failure_cannot_suppress_independent_market_price_work(monkeypatc
             await coordinator.sync()
             broken.assert_called_once()
             started.assert_called_once_with(request, coordinator.client)
+
+    asyncio.run(scenario())
+
+
+def test_rate_limit_defers_ha_market_action():
+    """A provider-directed retry delay applies to the actual HA action path."""
+
+    async def scenario():
+        instant = datetime(2026, 11, 1, 13, tzinfo=UTC)
+        bridge = MarketPriceBridge(SimpleNamespace())
+        day = instant.date()
+        request = SimpleNamespace(area="NL", currency="EUR", days={day: "a" * 32})
+        rate_limit = ClientResponseError(None, (), status=429, headers={"Retry-After": "2400"})
+        fetch = AsyncMock(side_effect=[rate_limit, {"NL": [{"price": 5}]}])
+        with patch.object(bridge, "_fetch_day", fetch):
+            assert await bridge._capture_day(None, request, day, instant) == "request_failed"
+            assert (
+                await bridge._capture_day(None, request, day, instant + timedelta(minutes=39))
+                == "request_failed"
+            )
+            fetch.assert_awaited_once()
+            assert (
+                await bridge._capture_day(None, request, day, instant + timedelta(minutes=40))
+                is None
+            )
+            assert bridge.replies[day]["request_id"] == "a" * 32
 
     asyncio.run(scenario())

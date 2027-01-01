@@ -527,7 +527,7 @@ def test_epex_public_normalization_clips_known_prices_and_inclusive_end():
         point.value == -0.05 and point.native_resolution_minutes == 60 for point in value.points
     )
     assert value.issued_at is None
-    assert value.expires_at == NOW + timedelta(hours=2)
+    assert value.expires_at == NOW + timedelta(hours=12)
     assert client.calls[0][1] == {
         "region": "NL",
         "hours": "72",

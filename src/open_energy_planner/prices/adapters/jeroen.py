@@ -7,6 +7,7 @@ from open_energy_planner.core.units import MINUTES_PER_HOUR
 
 from ...planning_policy import PRICE_COVERAGE_HOURS
 from ..model import PriceKind, PricePoint, PriceSeries, PricesUnavailable
+from ..policy import ForecastRefreshSchedule
 from ._parsing import stamp
 
 MAX_FORECAST_DAYS = 7
@@ -95,6 +96,7 @@ class JeroenPrices:
     """
 
     SOURCE_ID = "jeroen_nl"
+    REFRESH_SCHEDULE = ForecastRefreshSchedule(timedelta(days=1))
     SUPPORTED_MARKETS = frozenset(("NL",))
     HORIZON_HOURS = PRICE_COVERAGE_HOURS
     ENDPOINT = "https://jeroen.nl/mcp"

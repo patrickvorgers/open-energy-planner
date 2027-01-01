@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import partial
 from itertools import combinations
 
@@ -41,7 +42,9 @@ def price_factory(market_area, *, home_assistant=False):
             client = JsonClient(session)
             adapters = (EnergyPriceForecast, EpexPredictor, JeroenPrices)
             forecasts = [
-                adapter(client, market_area)
+                adapter(client, market_area, clock=lambda: datetime.now(UTC))
+                if adapter is EpexPredictor
+                else adapter(client, market_area)
                 for adapter in adapters
                 if market_area in adapter.SUPPORTED_MARKETS
             ]
@@ -85,7 +88,8 @@ def price_factory(market_area, *, home_assistant=False):
                 published = await asyncio.to_thread(
                     AutomaticPublishedPrices, market_area, published
                 )
-            yield PriceService(
+            yield await asyncio.to_thread(
+                PriceService,
                 market_area,
                 published,
                 forecasts[0] if forecasts else None,

@@ -79,12 +79,28 @@ class PriceStore:
             raise ValueError("Price archive hash mismatch")
         return value
 
-    def save(self, series):
+    def load_refresh_anchors(self, market_area):
+        """Read the optional durable schedule independently of immutable price evidence."""
+        try:
+            anchors = self.documents.read(f"refresh-anchors-{market_area}.json")
+        except FileNotFoundError:
+            return {}
+        if not isinstance(anchors, dict) or len(anchors) > MAX_PRICE_SERIES:
+            raise ValueError("Invalid price refresh anchors")
+        return {source_id: stamp(instant) for source_id, instant in anchors.items()}
+
+    def save(self, series, *, refresh_anchors=None):
         """Write immutable versions before atomically advancing the current cache reference list."""
         with self.documents.transaction():
             if len(series) > MAX_PRICE_SERIES:
                 raise ValueError("Too many cached price sources")
             self._retain_versions(series)
+            if refresh_anchors is not None:
+                marker, anchors = refresh_anchors
+                self._replace(
+                    f"refresh-anchors-{marker}.json",
+                    {source_id: instant.isoformat() for source_id, instant in anchors.items()},
+                )
             self._replace(self.current_name, [series_item.version for series_item in series])
             if hasattr(self.documents, "engine"):
                 from open_energy_planner.prices.storage.adapters.published import retain

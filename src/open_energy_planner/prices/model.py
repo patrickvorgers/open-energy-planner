@@ -187,6 +187,11 @@ class PriceSeries:
 class PricesUnavailable(ValueError):
     """A bounded source/readiness failure. No replacement price is invented."""
 
+    def __init__(self, reason, *, retry_after=None):
+        """Keep provider-directed backoff separate from the public error code."""
+        super().__init__(reason)
+        self.retry_after = retry_after
+
 
 class MarketPriceSource(Protocol):
     """Fetch normalized final prices for a delivery date without exposing provider JSON."""
@@ -230,6 +235,7 @@ class PriceTimeline:
     currency: str
     entries: tuple[PriceSlice, ...]
     stale_sources: tuple[str, ...] = ()
+    avoided_expiring_sources: tuple[str, ...] = ()
 
     @property
     def covered_until(self) -> datetime:

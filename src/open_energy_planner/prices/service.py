@@ -5,13 +5,12 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, time, timedelta
-from functools import cached_property, partial
+from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Protocol
-from zoneinfo import ZoneInfo
 
-from open_energy_planner.core.refresh import OVERLAP_RETRY, next_external_refresh
+from open_energy_planner.core.refresh import next_external_refresh
 from open_energy_planner.notifications.model import NoticeText, Notification
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
@@ -27,13 +26,13 @@ from .model import (
     PriceSeries,
     PricesUnavailable,
     combine,
+    price_deadline,
 )
 from .policy import (
     FORECAST_COMPARISON_HOURS,
     FORECAST_FAILURE_RETRY_MINUTES,
     FORECAST_OUTAGE_NOTICE,
     FORECAST_REFRESH_INTERVAL_HOURS,
-    FORECAST_REFRESH_PERIODS,
     FORECAST_STANDBY_RETRY_HOURS,
     LEAD_BUCKET_COUNT,
     LEAD_BUCKET_HOURS,
@@ -42,8 +41,8 @@ from .policy import (
     MIN_MATCHED_HOURS,
     MIN_RELATIVE_MAE_IMPROVEMENT,
     MIN_SETTLED_DAYS,
-    PUBLISHED_RETRY_MINUTES,
     REQUIRED_CONSECUTIVE_ASSESSMENTS,
+    PublicationSchedule,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,6 +105,22 @@ def _selection_usage_reason(used, published, preferred, state):
     return state.get("reason", "available_forecast")
 
 
+def _through_publication(series, original, valid_through, options):
+    """Reselect prices that will still be usable when the result can be published."""
+    versions = {entry.source_version for entry in original.entries}
+    safe, expiring = [], []
+    for source in series:
+        deadline = price_deadline(source, original.start, allow_stale=options["allow_stale"])
+        if deadline is None or deadline > valid_through:
+            safe.append(source)
+        elif source.version in versions:
+            expiring.append(source.source_id)
+    if not expiring:
+        return original
+    selected = combine(safe, original.start, **options)
+    return replace(selected, avoided_expiring_sources=tuple(sorted(set(expiring))))
+
+
 class PriceStore(Protocol):
     """Persist normalized versions and current references behind an application port."""
 
@@ -113,32 +128,13 @@ class PriceStore(Protocol):
         """Load cached normalized responses. Preserve their original issue/receipt times."""
         ...
 
-    def save(self, series: tuple[PriceSeries, ...]) -> None:
-        """Preserve immutable versions and atomically replace current references."""
+    def load_refresh_anchors(self, market_area: str) -> dict[str, datetime]:
+        """Restore the regular polling phase for this configured market."""
         ...
 
-
-@dataclass(frozen=True)
-class PublicationSchedule:
-    """Automatic source policy. The application does not know a provider's clock."""
-
-    timezone: str = "Europe/Amsterdam"
-    publication: time = time(13, 5)
-    correction: time = time(16, 5)
-    retry: timedelta = timedelta(minutes=PUBLISHED_RETRY_MINUTES)
-
-    @cached_property
-    def zone(self):
-        """Retain the timezone for synchronous reads after the async service has prepared it."""
-        return ZoneInfo(self.timezone)
-
-    def bounds(self, day):
-        """Return UTC delivery-day bounds, including 23/25-hour daylight-saving days."""
-        zone = self.zone
-        return (
-            datetime.combine(day, time(), zone).astimezone(UTC),
-            datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC),
-        )
+    def save(self, series: tuple[PriceSeries, ...], *, refresh_anchors=None) -> None:
+        """Preserve immutable versions and atomically replace current references."""
+        ...
 
 
 def _today_diagnostics(entries, today):
@@ -228,7 +224,9 @@ class PriceService:
             forecast,
             store,
         )
-        self.schedule = schedule or PublicationSchedule()
+        self.schedule = schedule or getattr(
+            published, "PUBLICATION_SCHEDULE", PublicationSchedule()
+        )
         self.alternative, self.selection = alternative, selection
         self.extra_forecasts = tuple(extra_forecasts)
         self.selection_input_version = None
@@ -239,9 +237,19 @@ class PriceService:
         self.attempts = {}
         self.corrections = set()
         self.forecast_attempts = {}
-        self.next_forecast_comparison = None
+        self.forecast_anchors = self._restore_refresh_anchors(store)
+        previous_forecasts = [
+            source.received_at
+            for source in self.series
+            if source.points[0].kind is PriceKind.FORECAST
+        ]
+        self.next_forecast_comparison = (
+            max(previous_forecasts) + timedelta(hours=FORECAST_COMPARISON_HOURS)
+            if selection is not None and previous_forecasts
+            else None
+        )
+        self.retry_at = {}
         self.forecast_failed_since = {}
-        self.forecast_usage = None
         self.forecasts_for_planning = lambda: True
         self.last_coverage = None
         self.lock = asyncio.Lock()
@@ -270,6 +278,13 @@ class PriceService:
                 self.issues["cache"],
             )
         return accepted
+
+    def _restore_refresh_anchors(self, store):
+        """Bootstrap legacy schedules from receipts while leaving price validity untouched."""
+        try:
+            return store.load_refresh_anchors(self.market_area)
+        except (AttributeError, ValueError, OSError, TypeError, KeyError):
+            return {}
 
     def _matches_market(self, series):
         """Apply the exact market and currency contract shared by restoration and admission."""
@@ -326,7 +341,9 @@ class PriceService:
     async def _fetch_and_accept(self, source, now, day):
         """Finish provider I/O before making the candidate visible to tariff readers."""
         candidate = await source.fetch_day(day, now) if day else await source.fetch(now)
-        await self._accept(candidate, day)
+        await self._accept(
+            candidate, day, remember_anchor=getattr(source, "REFRESH_SCHEDULE", None) is not None
+        )
         return candidate
 
     async def _failed_fetch(self, source, now, request_key, error):
@@ -385,7 +402,9 @@ class PriceService:
             publication = datetime.combine(today, self.schedule.publication, local.tzinfo)
             if day > today and local < publication:
                 return publication
-            return self.attempts.get(day, now) + self.schedule.retry
+            return max(
+                self.attempts.get(day, now) + self.schedule.retry, self.retry_at.get(day, now)
+            )
         correction = datetime.combine(today, self.schedule.correction, local.tzinfo)
         if day > today and day not in self.corrections and local < correction:
             return correction
@@ -430,18 +449,21 @@ class PriceService:
         market_area=None,
         currency="EUR",
         allow_stale=False,
+        valid_through=None,
     ):
         """Return selected normalized prices. Published values always outrank preferences."""
         if market_area is not None and market_area != self.market_area or currency != "EUR":
             raise ValueError("Price area/currency mismatch")
-        return combine(
-            self.series,
-            now,
-            market_area=self.market_area,
-            hours=hours,
-            preferred=self.selection.preferred if self.selection else (),
-            allow_stale=allow_stale,
-        )
+        options = {
+            "market_area": self.market_area,
+            "hours": hours,
+            "preferred": self.selection.preferred if self.selection else (),
+            "allow_stale": allow_stale,
+        }
+        original = combine(self.series, now, **options)
+        if valid_through is None:
+            return original
+        return _through_publication(self.series, original, valid_through, options)
 
     def daily_timeline(self, now):
         """Capture immutable source/preference evidence for off-loop calendar-day processing."""
@@ -453,7 +475,7 @@ class PriceService:
             as_of=now,
         )
 
-    async def _accept(self, candidate, day=None):
+    async def _accept(self, candidate, day=None, *, remember_anchor=False):
         """Persist and publish one accepted cache under the app's persistence barrier.
 
         Provider fetching and candidate validation happen before acquiring this
@@ -483,8 +505,12 @@ class PriceService:
         )
         if len(proposed) > MAX_PRICE_SERIES:
             raise PricesUnavailable("price_source_limit")
+        if day is None:
+            self._require_retained_forecast_coverage(candidate, proposed)
+        anchors = self._new_refresh_anchors(candidate) if remember_anchor else None
+        options = {"refresh_anchors": (self.market_area, anchors)} if anchors is not None else {}
         async with self.persistence_lock:
-            writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed))
+            writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed, **options))
             try:
                 await asyncio.shield(writer)
             except asyncio.CancelledError:
@@ -492,7 +518,28 @@ class PriceService:
                 await asyncio.gather(writer, return_exceptions=True)
                 raise
             self.series = proposed
+            if anchors is not None:
+                self.forecast_anchors = anchors
             self.issues.pop("cache", None)
+
+    def _require_retained_forecast_coverage(self, candidate, proposed):
+        """Keep still-usable prices when a replacement would cut the current horizon short."""
+        now = candidate.received_at
+        current = self.timeline(now)
+        if not current.entries:
+            return
+        replacement = combine(proposed, now, market_area=self.market_area)
+        if replacement.covered_until < current.covered_until:
+            raise PricesUnavailable("forecast_replacement_incomplete")
+
+    def _new_refresh_anchors(self, candidate):
+        """Keep the original phase when replacement receipts arrive after a retry."""
+        source_id = candidate.source_id
+        if source_id in self.forecast_anchors:
+            return None
+        previous = self._accepted_forecast(source_id)
+        anchor = previous.received_at if previous is not None else candidate.received_at
+        return {**self.forecast_anchors, source_id: anchor}
 
     def _retain_other_published_series(self, candidate, day):
         """Require complete daylight-aware coverage before replacing one published day."""
@@ -524,7 +571,7 @@ class PriceService:
         return tuple(item for item in self.series if item.source_id != candidate.source_id)
 
     async def refresh(self, now):
-        """Fetch missing expected days at 30-minute retry intervals and one correction check.
+        """Fetch missing expected days with bounded retries and one correction check.
 
         Tomorrow is expected after the publication clock. Today's missing prices
         are requested immediately on startup. Forecast requests follow their
@@ -588,6 +635,11 @@ class PriceService:
 
     async def _retire_expired_publications(self, today):
         """Close pending activities for delivery days no longer polled by this service."""
+        for day in tuple(self.attempts):
+            if day < today:
+                self.attempts.pop(day)
+                self.retry_at.pop(day, None)
+                self.corrections.discard(day)
         for request_key in tuple(self.activity_requests):
             _, day = request_key
             if day is not None and day < today:
@@ -610,6 +662,8 @@ class PriceService:
 
     def _publication_retry_due(self, day, now, correction):
         """Admit a scheduled correction even when an earlier missing-day retry was recent."""
+        if now < self.retry_at.get(day, now):
+            return False
         previous = self.attempts.get(day)
         if previous is None or now - previous >= self.schedule.retry:
             return True
@@ -640,14 +694,18 @@ class PriceService:
             if correction and self.complete(day):
                 self.corrections.add(day)
             self.issues.pop(issue_key, None)
+            self.retry_at.pop(day, None)
             status.success(
                 "The complete delivery day is available. Scheduled correction checks remain enabled."
             )
         except (PricesUnavailable, OSError) as error:
             self.issues[issue_key] = str(error)
+            self._record_backoff(day, now, error, self.schedule.rate_limit_retry)
             status.exception(
                 "Previously accepted prices keep their original expiry. Planning requires usable price coverage.",
-                retry_seconds=self.schedule.retry.total_seconds(),
+                retry_seconds=(
+                    self.retry_at.get(day, now + self.schedule.retry) - now
+                ).total_seconds(),
                 expected=True,
                 reason=price_failure_reason(error),
                 waiting=str(error)
@@ -663,7 +721,6 @@ class PriceService:
         sources = self._forecast_sources()
         if not sources:
             return ()
-        self.forecast_usage = self._forecast_usage(now)
         due = tuple(self._due_forecasts(sources, now))
         if self.selection is not None and now >= (self.next_forecast_comparison or now):
             self.next_forecast_comparison = now + timedelta(hours=FORECAST_COMPARISON_HOURS)
@@ -686,27 +743,8 @@ class PriceService:
     def _due_forecasts(self, sources, now):
         """Freeze this poll's due sources before advancing the shared comparison clock."""
         for key, source in sources:
-            previous = self.forecast_attempts.get(key)
-            if previous is None or now >= self._forecast_due(key, source, previous):
+            if now >= self._forecast_due(key, source, now):
                 yield key, source
-
-    def _forecast_usage(self, now):
-        """Determine which sources cover planning and which have fresh alternatives."""
-        if not self.forecasts_for_planning():
-            return set(), set(), False
-        planning = self.timeline(now, allow_stale=True)
-        used = {entry.source_id for entry in planning.entries if entry.kind is PriceKind.FORECAST}
-        needed = {
-            source_id
-            for source_id in used
-            if combine(
-                (series for series in self.series if series.source_id != source_id),
-                now,
-                market_area=self.market_area,
-            ).status
-            is not PriceCoverage.READY
-        }
-        return used, needed, planning.status is not PriceCoverage.READY
 
     def _accepted_forecast(self, source_id):
         """Find the admitted result for this specific forecast provider."""
@@ -719,16 +757,29 @@ class PriceService:
             None,
         )
 
-    def _forecast_due(self, key, source, attempted_at):
-        """Apply direct recovery only where the provider protects planning coverage."""
+    def _forecast_due(self, key, source, now):
+        """Choose the earlier of the regular phase and the next safe recovery attempt."""
         source_id = getattr(source, "SOURCE_ID", None)
-        if source_id in FORECAST_REFRESH_PERIODS:
-            due = self._market_forecast_due(key, source_id, attempted_at)
+        accepted = self._accepted_forecast(source_id)
+        attempted_at = self.forecast_attempts.get(key)
+        schedule = getattr(source, "REFRESH_SCHEDULE", None)
+        if schedule is None:
+            due = (
+                now
+                if attempted_at is None
+                else self._ordinary_forecast_due(key, attempted_at, accepted)
+            )
+        elif self.forecasts_for_planning():
+            due = self._market_forecast_due(key, accepted, schedule, now)
         else:
-            due = self._ordinary_forecast_due(key, attempted_at, self._accepted_forecast(source_id))
-        if key not in self.issues:
-            return min(due, self.next_forecast_comparison or due)
-        return due
+            previous = attempted_at or (accepted.received_at if accepted else None)
+            hours = (
+                FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
+            )
+            due = now if previous is None else previous + timedelta(hours=hours)
+        if key not in self.issues and self.next_forecast_comparison is not None:
+            due = min(due, self.next_forecast_comparison)
+        return max(due, self.retry_at.get(key, due))
 
     def _ordinary_forecast_due(self, key, attempted_at, accepted):
         """Keep the ordinary cadence for an injected or not yet classified provider."""
@@ -741,31 +792,32 @@ class PriceService:
             return attempted_at + cadence
         return _overlap_due(accepted, attempted_at, cadence)
 
-    def _market_forecast_due(self, key, source_id, attempted_at):
-        """Schedule standby collection and respect provider rate limits."""
-        used, needed, gap = self.forecast_usage
-        if self.issues.get(key) == "price_http_429":
-            return attempted_at + timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
-        if source_id not in used and not gap:
-            hours = (
-                FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
-            )
-            return attempted_at + timedelta(hours=hours)
-        return self._active_forecast_due(
-            source_id, attempted_at, overlap=gap or source_id in needed
-        )
+    def _market_forecast_due(self, key, accepted, schedule, now):
+        """Keep a stable regular phase and retry within the original freshness window."""
+        attempted_at = self.forecast_attempts.get(key)
+        if accepted is None:
+            return now if attempted_at is None else attempted_at + schedule.retry
+        cadence = schedule.cadence
+        receipt = accepted.received_at
+        anchor = self.forecast_anchors.get(accepted.source_id, receipt)
+        regular = anchor + ((receipt - anchor) // cadence + 1) * cadence
+        if accepted.expires_at is None:
+            due = regular
+        elif accepted.expires_at <= now:
+            due = now
+        else:
+            due = min(regular, _overlap_due(accepted, receipt, cadence))
+        if attempted_at is not None:
+            due = max(due, attempted_at + schedule.retry)
+        return due
 
-    def _active_forecast_due(self, source_id, attempted_at, *, overlap):
-        """Keep retrying missing or expired forecasts and protect needed coverage."""
-        accepted = self._accepted_forecast(source_id)
-        if accepted is None or (
-            accepted.expires_at is not None and accepted.expires_at <= attempted_at
-        ):
-            return attempted_at + OVERLAP_RETRY
-        period = FORECAST_REFRESH_PERIODS[source_id]
-        if overlap:
-            return _overlap_due(accepted, attempted_at, period)
-        return attempted_at + period
+    def _record_backoff(self, key, now, error, rate_limit_delay):
+        """Respect server Retry-After and retain a minimum cooldown for rate limits."""
+        delay = getattr(error, "retry_after", None)
+        if str(error) == "price_http_429":
+            delay = max(delay or timedelta(0), rate_limit_delay)
+        if delay:
+            self.retry_at[key] = now + delay
 
     async def _refresh_forecast_source(self, key, source, now):
         """Capture one due source outcome and schedule its existing retry policy."""
@@ -777,6 +829,7 @@ class PriceService:
         try:
             candidate = await self.fetch_activity(source, now)
             self.issues.pop(key, None)
+            self.retry_at.pop(key, None)
             self.forecast_failed_since.pop(key, None)
             next_refresh = self._forecast_due(key, source, now).astimezone(UTC)
             status.success(
@@ -787,6 +840,13 @@ class PriceService:
         except (PricesUnavailable, OSError) as error:
             self.issues[key] = str(error)
             self.forecast_failed_since.setdefault(key, now)
+            schedule = getattr(source, "REFRESH_SCHEDULE", None)
+            rate_limit_delay = (
+                schedule.rate_limit_retry
+                if schedule
+                else timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
+            )
+            self._record_backoff(key, now, error, rate_limit_delay)
             status.exception(
                 "Previously accepted prices keep their original expiry. Other available sources remain usable.",
                 retry_seconds=(self._forecast_due(key, source, now) - now).total_seconds(),

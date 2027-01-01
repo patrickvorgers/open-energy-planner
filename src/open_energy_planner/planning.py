@@ -173,6 +173,7 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
+        record.pop("avoided_expiring_prices")
         _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
@@ -235,6 +236,7 @@ class InputSnapshot(_SnapshotRecordMixin):
     measurement_issues: tuple = ()
     contract_version: str | None = None
     tariff_evidence: tuple = ()
+    avoided_expiring_prices: tuple[str, ...] = ()
     bonus_evidence: tuple = ()
     site_location: SiteLocation | None = None
     demand_evidence: tuple = ()
@@ -1358,7 +1360,7 @@ class PlanningCoordinator:
         finally:
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
             result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
-            await self._finish_round_activity(activity, result)
+            await self._finish_round_activity(activity, result, snapshot.avoided_expiring_prices)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
 
@@ -1440,7 +1442,7 @@ class PlanningCoordinator:
             outcome.document.get("valid_until"),
         )
 
-    async def _finish_round_activity(self, activity, result):
+    async def _finish_round_activity(self, activity, result, avoided_expiring_prices=()):
         """Finish active progress reporting in publication, interruption and shutdown precedence."""
         if not activity:
             return
@@ -1453,6 +1455,11 @@ class PlanningCoordinator:
         if published:
             state = Outcome.COMPLETED
             detail = "A validated plan was published."
+            if avoided_expiring_prices:
+                sources = ", ".join(avoided_expiring_prices)
+                detail += (
+                    f" Used alternative prices because {sources} would expire before publication."
+                )
         elif result.calculation_reason == "interrupted":
             state = Outcome.INTERRUPTED
         elif self.closed:

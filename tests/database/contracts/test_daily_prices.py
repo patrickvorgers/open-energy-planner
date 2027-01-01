@@ -395,3 +395,36 @@ def test_published_projection_preserves_source_order_and_rolls_back_failed_corre
     assert (recovered_rows[0].price, recovered_rows[0].version) == (0.44, failed.version)
     assert recovered_updates[:-1] == updates
     assert recovered_updates[-1].sequence == updates[-1].sequence + 1
+
+
+def test_price_refresh_anchor_commits_and_rolls_back_with_price_pointer(
+    selection_store, monkeypatch
+):
+    """Restore a legacy price pointer and roll back the added schedule after a write fault."""
+    adapter, area = selection_store
+    original = source(area, date(2026, 11, 17), kind=PriceKind.FORECAST)
+    service, _daily = service_for(adapter, area, (original,))
+    store = service.store
+    store.save((original,))
+    assert store.load_refresh_anchors(area) == {}
+    replacement = replace(original, received_at=original.received_at + timedelta(minutes=10))
+    anchors = {original.source_id: original.received_at}
+    write = store.documents.write
+
+    def fail_pointer(name, data):
+        """Fail after the new anchor has been written in the active transaction."""
+        if name == "current.json":
+            raise OSError("synthetic pointer write fault")
+        write(name, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.documents, "write", fail_pointer)
+        with pytest.raises(OSError, match="synthetic pointer write fault"):
+            store.save((replacement,), refresh_anchors=(area, anchors))
+
+    reopened = PriceStore(SqlDocuments(adapter.engine, "prices"))
+    assert reopened.load() == (original,)
+    assert reopened.load_refresh_anchors(area) == {}
+    reopened.save((replacement,), refresh_anchors=(area, anchors))
+    assert store.load() == (replacement,)
+    assert store.load_refresh_anchors(area) == anchors

@@ -602,6 +602,12 @@ class LiveInputs:
             self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
             self.ev.accept_execution_deviations(now)
 
+    def price_publication_deadline(self, now):
+        """Reserve recent comparable solve time, or thirty seconds during startup."""
+        snapshot = self.current_snapshot
+        estimate = self.estimate_round_duration(snapshot, now) if snapshot else timedelta(0)
+        return now + max(timedelta(seconds=30), estimate)
+
     def _short_interval_retry(self, snapshot, current, boundary, *, force):
         """Avoid starting scheduled work that is likely to outlast the first physical step."""
         if boundary is None or force or self._measurement_replan_pending:
