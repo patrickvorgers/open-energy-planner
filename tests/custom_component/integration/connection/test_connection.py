@@ -224,7 +224,9 @@ def test_loaded_integration_reports_a_different_build_as_action_required(monkeyp
             assert "Settings > Marketplace" in message
             assert "Refresh information" in message
             assert "original update channel" in message
-            assert "normal validity" in message
+            assert f"Install integration version {client_module.BUILD_INFO['version']}" in message
+            assert entry.runtime_data.schedule.plan is None
+            assert entry.runtime_data.projection.command is None
 
     asyncio.run(scenario())
 

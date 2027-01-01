@@ -64,6 +64,12 @@ the failure and check storage space and database connectivity before retrying
 startup. Keep the matching backup of the previous app and database available
 for recovery.
 
+If the database schema version is not supported by the installed app, the log
+names the found version, the supported version and the app version and build.
+The screen keeps normal use closed. Restore a backup that matches the installed
+app version, or install the app version that matches the database. The log
+shows this message once without a stack trace.
+
 ### Plan history and daily Savings
 
 Complete original plans are thinned automatically. The current active plan is always protected.

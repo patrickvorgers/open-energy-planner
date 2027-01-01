@@ -830,7 +830,7 @@ def test_coordinator_outage_and_local_unavailability_emit_guarded_stop_without_r
 def test_thermal_observation_identity_failure_uses_connection_attention(
     monkeypatch, caplog, failure
 ):
-    """Authentication and build mismatches retain their identity category and locally valid plan."""
+    """A build mismatch withdraws the plan, while an authentication failure preserves local validity."""
     from homeassistant.helpers import entity_registry as er
 
     from custom_components.open_energy_planner.client import (
@@ -869,9 +869,13 @@ def test_thermal_observation_identity_failure_uses_connection_attention(
             await hass.async_block_till_done()
             assert peer.issue == failure
             assert peer.thermal["revision"] == projection["revision"]
-            assert peer.schedule.plan == accepted_plan
-            assert peer.projection.command is not None
-            assert all(target.kind != "thermal" for target in peer.projection.command.devices)
+            if failure == "release_mismatch":
+                assert peer.schedule.plan is None
+                assert peer.projection.command is None
+            else:
+                assert peer.schedule.plan == accepted_plan
+                assert peer.projection.command is not None
+                assert all(target.kind != "thermal" for target in peer.projection.command.devices)
             entity_id = er.async_get(hass).async_get_entity_id(
                 "binary_sensor",
                 "open_energy_planner",

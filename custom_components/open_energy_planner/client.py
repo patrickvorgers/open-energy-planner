@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, Fingerprint
 
-from .const import BUILD_INFO
+from .const import BUILD_INFO, release_number
 from .plan_status_watch import WATCH_PATH, WATCH_TIMEOUT_SECONDS, plan_status_cursor
 from .wire_limits import (
     MAX_API_RESPONSE_BYTES,
@@ -67,6 +67,12 @@ class AuthenticationError(_HTTPRejection):
 class ReleaseMismatchError(_HTTPRejection):
     """The loaded app and integration do not identify the same release build."""
 
+    def __init__(self, message, *, status=None, app_version=None, app_build=None):
+        """Retain the reported identity for recovery of a verified paired app."""
+        super().__init__(message, status=status)
+        self.app_version = app_version if release_number(app_version) else None
+        self.app_build = app_build
+
 
 class InstallationMismatchError(ValueError):
     """The connected app is not the installation recorded by this HA config entry."""
@@ -89,7 +95,10 @@ def _validate_response_status(response, path):
     }
     if path.startswith("/v1/") and any(received[field] != BUILD_INFO[field] for field in received):
         raise ReleaseMismatchError(
-            "App and integration release builds differ", status=response.status
+            "App and integration release builds differ",
+            status=response.status,
+            app_version=received["version"],
+            app_build=received["build"],
         )
 
 
@@ -97,7 +106,10 @@ def _raise_request_conflict(response, path):
     """Distinguish release and forecast revision markers from generic HTTP conflicts."""
     if response.headers.get("X-OEP-Mismatch") == "true":
         raise ReleaseMismatchError(
-            "App rejected a different integration release build", status=response.status
+            "App rejected a different integration release build",
+            status=response.status,
+            app_version=response.headers.get("X-OEP-Release"),
+            app_build=response.headers.get("X-OEP-Build"),
         )
     if (
         path == FORECAST_HISTORY_PATH
