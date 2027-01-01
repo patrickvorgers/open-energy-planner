@@ -369,7 +369,7 @@ def start(hass, entry):
         app = await official_app(client)
         if app is None:
             return None
-        if app.version != version.removeprefix("v") or app.state != "started" or app.build:
+        if app.version != version.removeprefix("v") or app.state != "started":
             return None
         return app if await _planner_release_ready(coordinator.client, version) else None
 

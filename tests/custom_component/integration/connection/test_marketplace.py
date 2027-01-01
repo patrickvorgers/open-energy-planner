@@ -647,7 +647,7 @@ def test_app_first_waits_for_storage_and_stages_only_the_exact_marketplace_relea
 
 
 @pytest.mark.parametrize(
-    ("app_version", "offered", "source", "local_build"),
+    ("app_version", "offered", "source", "local"),
     [
         ("0.3.0", "v0.4.0", APP_STORE, False),
         ("0.2.0", "v0.3.0", APP_STORE, False),
@@ -657,21 +657,21 @@ def test_app_first_waits_for_storage_and_stages_only_the_exact_marketplace_relea
     ],
 )
 def test_app_first_keeps_manual_recovery_without_an_exact_official_upgrade(
-    monkeypatch, app_version, offered, source, local_build
+    monkeypatch, app_version, offered, source, local
 ):
     """A differing tag, build-only mismatch, downgrade or unofficial source must not mutate anything."""
 
     async def scenario():
         """Keep the installed Marketplace files and the existing diagnostic."""
-        async with running_marketplace(installed=app_version, source=source) as flow:
-            flow.app["build"] = local_build
+        async with running_marketplace(installed=app_version, source=source, local=local) as flow:
             requests, refreshes, _ = await marketplace_install_fixture(
                 flow, monkeypatch, offered=offered
             )
             async with app_first_probe(flow, app_version):
-                await flow.checks[-1]()
+                for check in flow.checks:
+                    await check()
                 assert not requests
-                if app_version == "0.3.0" and source == APP_STORE and not local_build:
+                if app_version == "0.3.0" and source == APP_STORE and not local:
                     assert refreshes == [(True, True)]
                 else:
                     assert not refreshes

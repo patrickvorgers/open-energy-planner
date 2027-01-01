@@ -20,7 +20,7 @@
   "available": true,
   "advanced": false,
   "update_available": false,
-  "build": false,
+  "build": true,
   "icon": false,
   "logo": false,
   "detached": false,
