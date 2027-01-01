@@ -28,6 +28,7 @@ from open_energy_planner.optimization.calculation.consumption import (
 )
 
 from .background_work import BackgroundWork
+from .installation.island import shorter_island_plan
 from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
 from .installation.surplus_following import preserve_surplus_authority
@@ -53,6 +54,7 @@ from .runtime.diagnostics.planning_notifications import (
 
 _LOGGER = logging.getLogger(__name__)
 ROUND_TIMING_MAX_AGE = timedelta(minutes=30)
+ISLAND_PUBLICATION_MARGIN_SECONDS = 1
 
 # Fixed reasons from independent installation/EV/thermal validation and command mapping.
 VALIDATION_MESSAGES = (
@@ -139,6 +141,8 @@ def _omit_default_device_evidence(problem):
     """Omit default device evidence from the original planning document."""
     if problem["connection_phases"] is None:
         problem.pop("connection_phases")
+    if not problem["islanded"]:
+        problem.pop("islanded")
     if not problem["ev_phase_configured"]:
         problem.pop("ev_phase_configured")
     for battery in problem["batteries"]:
@@ -292,9 +296,15 @@ class InputSnapshot(_SnapshotRecordMixin):
         candidate that finishes after that interval, without shortening an already
         accepted plan's command validity to its first step.
         """
-        return 0 <= (now - self.measured_at).total_seconds() < self.maximum_input_age_s and (
-            self.source != "home_assistant" or now < self.first_interval_end
-        )
+        return self.measured_at <= now and self.admission_time_left_s(now) > 0
+
+    def admission_time_left_s(self, now):
+        """Return seconds until the measurements or live control interval expire."""
+        age = (now - self.measured_at).total_seconds()
+        remaining = self.maximum_input_age_s - age
+        if self.source == "home_assistant":
+            return min(remaining, (self.first_interval_end - now).total_seconds())
+        return remaining
 
 
 class Solver(Protocol):
@@ -306,7 +316,8 @@ class Solver(Protocol):
         *,
         strategy=Strategy.COST,
         financial_tolerance: FinancialTolerance | None = None,
-        solver_budget_s: int | None = None,
+        solver_budget_s: float | None = None,
+        worker_budget_s: float | None = None,
     ) -> SolveResult:
         """Solve asynchronously using the requested strategy, defaulting to cost.
 
@@ -545,9 +556,9 @@ class PlanningService:
         result = None
         fallback = attempt = None
         try:
-            result, fallback, attempt, checked = await self._solve(snapshot, now)
-            outcome = await self._validate_and_map(fallback or snapshot, result, attempt, checked)
-            return replace(outcome, ev_fallback_attempt=attempt)
+            solved = await self._solve(snapshot, now)
+            result, fallback, attempt, _ = solved
+            return await self._admit_result(snapshot, solved)
         except ValueError as error:
             _LOGGER.warning(
                 "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
@@ -569,6 +580,41 @@ class PlanningService:
             result,
             ev_fallback_attempt=attempt,
         )
+
+    async def _admit_result(self, snapshot, solved):
+        """Start a fresh bounded prefix search only after proved full-horizon infeasibility."""
+        result, fallback, attempt, checked = solved
+        if snapshot.island_mode and result.status == Status.INFEASIBLE:
+            budget = snapshot.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+            fresh_seconds = snapshot.admission_time_left_s(self.clock())
+            # Leave time for the coordinator's publication checks on the latest inputs.
+            budget = min(budget, fresh_seconds - ISLAND_PUBLICATION_MARGIN_SECONDS)
+            short = await shorter_island_plan(snapshot, budget, self._try_island_prefix)
+            if short is not None:
+                return short
+        outcome = await self._validate_and_map(fallback or snapshot, result, attempt, checked)
+        return replace(outcome, ev_fallback_attempt=attempt)
+
+    async def _try_island_prefix(self, snapshot, remaining):
+        """Use the normal solver and check both the candidate and the command projection."""
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return None
+        options = {"solver_budget_s": remaining, "worker_budget_s": remaining}
+        if snapshot.strategy != Strategy.COST:
+            options["strategy"] = snapshot.strategy
+        if snapshot.financial_tolerance is not None:
+            options["financial_tolerance"] = snapshot.financial_tolerance
+        result = await self.solver.solve(snapshot.problem, **options)
+        try:
+            outcome = await self._validate_and_map(snapshot, result, None, None)
+        except ValueError:
+            _LOGGER.debug("Island prefix rejected during validation.", exc_info=True)
+            return None
+        if outcome.document is None:
+            return None
+        outcome.document["island_horizon_shortened"] = True
+        return replace(outcome, fallback_snapshot=snapshot)
 
     async def _check_candidate(self, snapshot, result):
         """Independently verify physics, costs and the optional consumption optimum."""
@@ -1385,7 +1431,7 @@ class PlanningCoordinator:
             "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
             monotonic() - started,
             snapshot.strategy,
-            len(snapshot.problem.intervals),
+            len(self.active.problem.intervals),
         )
         _LOGGER.debug(
             "Published plan %s from input snapshot %s. Valid until %s.",

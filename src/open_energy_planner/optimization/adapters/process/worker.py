@@ -178,6 +178,7 @@ class ProcessSolver:
         battery_directions=(),
         financial_tolerance=None,
         solver_budget_s=None,
+        worker_budget_s=None,
     ):
         """Offload child-process orchestration to a thread instead of blocking the event loop."""
         options = SolveOptions(
@@ -186,10 +187,13 @@ class ProcessSolver:
             battery_directions,
             financial_tolerance,
         )
-        result = await asyncio.to_thread(
-            self._run, problem, options.strategy, **self._primary_hints(options)
-        )
-        return result if self._shutdown.is_set() else await self._capture(problem, options, result)
+        hints = self._primary_hints(options)
+        if worker_budget_s is not None:
+            hints["timeout_s"] = min(worker_budget_s, self._primary_timeout(options))
+        result = await asyncio.to_thread(self._run, problem, options.strategy, **hints)
+        if self._shutdown.is_set():
+            return result
+        return await self._capture(problem, options, result, timeout_s=hints.get("timeout_s"))
 
     async def solve_with_ev_fallback(
         self,
@@ -250,11 +254,11 @@ class ProcessSolver:
             dispatch.close()
             await asyncio.gather(base, return_exceptions=True)
 
-    async def _capture(self, problem, options, result, **alternative):
+    async def _capture(self, problem, options, result, *, timeout_s=None, **alternative):
         """Keep the optional private file correlated to this exact dispatched solve."""
         if self.solve_capture is None:
             return result
-        inputs = (problem, options, self._primary_timeout(options))
+        inputs = (problem, options, timeout_s or self._primary_timeout(options))
         capture_id = await asyncio.to_thread(
             self.solve_capture.store, inputs, result, **alternative
         )

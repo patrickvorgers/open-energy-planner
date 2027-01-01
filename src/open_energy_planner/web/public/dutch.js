@@ -299,6 +299,8 @@ export const dutch = {
     "View calculation history": "Rekengeschiedenis bekijken",
     "Connecting to your installation…": "Verbinding maken met je installatie…",
     "Latest plan updates are temporarily unavailable. Showing the last loaded plan.": "Nieuwe plannen zijn tijdelijk niet beschikbaar. Je ziet het laatst geladen plan.",
+    "Island plan until {0}": "Eilandplan tot {0}",
+    "No plan after {0}": "Geen plan na {0}",
     "Smart energy planning using the original forecast and contract.": "Slimme energieplanning met de oorspronkelijke voorspelling en het contract.",
     "Select a plan to see expected costs for its displayed period.": "Selecteer een plan om de verwachte kosten voor de getoonde periode te zien.",
     "Loading price inputs…": "Prijsgegevens laden…",

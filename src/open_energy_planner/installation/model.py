@@ -528,6 +528,7 @@ class InstallationProblem:
     connection_phases: int | None = None
     ev_phase_configured: bool = False
     monthly_peak: MonthlyPeak | None = None
+    islanded: bool = False
 
     def __post_init__(self):
         """Validate immutable installation structure, limits and aligned billing inputs.
@@ -559,6 +560,8 @@ class InstallationProblem:
             raise ValueError("At least one immutable interval is required")
         self._validate_export_bonuses()
         self._validate_time_and_grid_limits()
+        if self.islanded and (self.grid_import_limit_w or self.grid_export_limit_w):
+            raise ValueError("Island planning requires zero grid transfer")
         self._validate_connection_phases()
         self._validate_work()
         self._validate_topology()
@@ -727,6 +730,7 @@ def island_problem(problem):
         problem,
         grid_import_limit_w=0,
         grid_export_limit_w=0,
+        islanded=True,
         connection_phases=None,
         batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
     )
