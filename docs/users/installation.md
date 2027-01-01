@@ -160,6 +160,8 @@ In **Settings > Installation > Overview > Connection and household settings**, o
 
 On a confirmed change, OEP withdraws its earlier commands and recalculates. In island mode, both planned grid import and export are zero. An unavailable export-bonus counter does not block the island plan. When the grid returns, OEP uses the configured connection limits and current battery state of charge to calculate the next plan. If the sensor becomes unavailable, OEP shows the fault and retains the last confirmed mode. With no confirmed reading yet, OEP waits before publishing commands.
 
+If the forecast cannot support the complete planning horizon without the grid, OEP looks for a shorter plan starting now. It keeps the configured battery reserve, power limits and appliance rules. The island controller still balances the real load and solar generation locally. OEP keeps Home Assistant battery requests in whole watts.
+
 With the sensor configured, open the relevant device under **Settings > Appliances** and enable **Allow starts in island mode** in its editor. The option is off by default. For EV charging, edit the charge point. For heating, edit the boiler or schedulable thermal application. Permission only allows the planner to consider scheduling that appliance when feasible. Existing uncontrolled loads still count as household demand. An unavailable or infeasible plan does not send new start commands. The equipment and your Home Assistant automations retain physical control and protection, including any safe stop behaviour.
 
 If the available PV and battery power cannot cover demand, or fixed PV output cannot be used or curtailed, the plan can be infeasible. OEP keeps the zero grid limits and reports the failure.

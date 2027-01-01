@@ -10,6 +10,7 @@ import {bindBatterySimulation, simulationBands} from "./battery-simulation.js";
 import {planningQuarterReadouts, recordedGridDirection} from "./planning-quarter.js";
 import {message} from "./app-language.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
+import {islandPlanEnd, islandPlanMarker, renderIslandPlanWindow} from "./island-plan.js";
 import {gridModeStrip, GRID_MODE_STRIP_HEIGHT_PX, ZERO_GRID_LABEL} from "./grid-mode-strip.js";
 bindSettingsActions();
 const $ = (id) => document.getElementById(id);
@@ -1207,12 +1208,13 @@ function batteryPlanTouchInspection(canvas, hideTooltip, signal) {
 }
 
 /** Install chart overlays in drawing order and dispose every listener with its owner. */
-function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
+function overviewPlugins({canvas, id, calendarDates, gridSteps, islandEnd, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
     const plugins = [intervalWidths];
     if (id === "plan-chart" && simulationFrame) plugins.push(simulationBands(simulationFrame));
     if (id === "price-chart") plugins.push(dailyPriceExtremes);
     if (!calendarDates) plugins.push(calendarDays);
     if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));
+    if (Number.isFinite(islandEnd)) plugins.push(islandPlanMarker(islandEnd));
     if (linked) plugins.push(linkedChartInteraction(canvas, tooltip, hideTooltip, tooltipEvents.signal));
     if (id === "battery-plan-chart") plugins.push(batteryPlanTouchInspection(canvas, hideTooltip, tooltipEvents.signal));
     plugins.push(
@@ -1291,7 +1293,7 @@ function overviewChartOptions({
  * sharing a stack and includes zero. Rendering applies the selected planning range
  * without category-style end padding. Interval timestamps already determine bar widths.
  */
-function chart(id, series, {utcDays = false, calendarDates = false, unit = "", minimum = null, balance = false, preserveVisibility = false, deferRange = false, gridSteps = null} = {}) {
+function chart(id, series, {utcDays = false, calendarDates = false, unit = "", minimum = null, balance = false, preserveVisibility = false, deferRange = false, gridSteps = null, islandEnd} = {}) {
     if (balance) series = quarterBalanceSeries(series);
     charts.get(id)?.destroy();
     const {tooltip, daySummary, hideTooltip, tooltipEvents} = createOverviewTooltip(id);
@@ -1303,7 +1305,7 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
     const datasets = series.map((entry, index) => overviewDataset(entry, index, id, unit));
     const {onHover, readout} = overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip});
     const result = new Chart(canvas, {
-        type: "line", data: {datasets: planningLegend ? [] : datasets}, plugins: overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}),
+        type: "line", data: {datasets: planningLegend ? [] : datasets}, plugins: overviewPlugins({canvas, id, calendarDates, gridSteps, islandEnd, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}),
         options: overviewChartOptions({
             id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
             utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
@@ -1780,6 +1782,7 @@ function resetSelectedPlanDetails(id) {
     $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message(id ? "Loading original plan comparison…" : "No plan selected.");
     periodCosts.clearTotals();
+    renderIslandPlanWindow($("island-plan-window"), null);
     $("expected-benefit").textContent = "";
     planEvidence = null;
     $("inspect-time").disabled = true;
@@ -1920,6 +1923,7 @@ function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batt
 /** Update labels for the original plan and retain a matching comparison. */
 function renderOriginalPlanHeader(plan, id) {
     const samePlan = renderedPlanId === id;
+    renderIslandPlanWindow($("island-plan-window"), plan);
     if (!samePlan) clearPlanComparisons();
     const selectedOption = [...$("plan-version").options].find(option => option.value === id);
     if (selectedOption) selectedOption.textContent = planName(plan);
@@ -2103,7 +2107,7 @@ function plannedErePriceSegments(steps) {
 /** Draw the original or simulated Optimizer and Price inputs using the same linked charts. */
 function renderOptimizerCharts(plan, balance, points, {currency, samePlan, bonusRules}) {
     const {spot, buy, sell, bonusSell} = points;
-    chart("plan-chart", balance.series, {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true, gridSteps: plan.steps});
+    chart("plan-chart", balance.series, {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true, gridSteps: plan.steps, islandEnd: islandPlanEnd(plan)});
     if (balance.missing) {
         const warning = document.createElement("p"); warning.className = "balance-warning";
         warning.textContent = message("{0} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.", balance.missing);

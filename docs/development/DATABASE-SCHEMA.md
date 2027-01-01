@@ -377,8 +377,15 @@ The archival read path preserves original JSON and its content hashes.
 New battery step records carry an optional `dispatch` JSON object with the
 execution mode, objective, charge source, discharge destination and planned
 charge and discharge limits in terminal DC watts. The plan can record a boolean
-`island_mode` for current execution. These are additions to the immutable plan
-document. Archive table columns and previously saved records keep their layout.
+`island_mode` for current execution. The optional `island_horizon_shortened`
+is true when the stored intervals cover a shorter validated prefix after the
+full island horizon was proved infeasible. An absent value means no such
+shortening was recorded. `input_snapshot.problem.islanded` is true for the
+zero-grid physical model that allows fractional battery forecasts outside
+calibration. Replay restores it as false when it is absent, preserving the
+original whole-watt model for older snapshots. The archive retains the exact
+prefix input and result. Archive table columns and previously saved records
+keep their layout.
 Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`

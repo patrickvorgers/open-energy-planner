@@ -115,7 +115,7 @@ def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbe
     _report_progress(observer, SolvePhase.THERMAL)
     thermal_issue = prioritize_thermal(model, problem, deadline)
     if thermal_issue:
-        return (Status.NO_CANDIDATE, thermal_issue), None
+        return _device_priority_stop(problem, thermal_issue), None
 
     from .appliances import prioritize_tasks
 
@@ -139,13 +139,22 @@ def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbe
     retain_candidate = retain if retain_ev_incumbent else None
     ev_issue = prioritize_ev(model, problem, deadline, retain=retain_candidate)
     if ev_issue:
-        return (Status.NO_CANDIDATE, ev_issue), None
+        return _device_priority_stop(problem, ev_issue), None
     _report_progress(observer, SolvePhase.CALIBRATION)
     if calibration_issue := prioritize_calibration(
         model, deadline, incumbent=incumbent, retain=retain_candidate
     ):
-        return (Status.NO_CANDIDATE, calibration_issue), None
+        return _device_priority_stop(problem, calibration_issue), None
     return None, incumbent
+
+
+def _device_priority_stop(problem, issue):
+    """Preserve native island infeasibility without changing grid-connected stop reasons."""
+    if issue.endswith("_infeasible"):
+        if problem.islanded:
+            return Status.INFEASIBLE, "infeasible"
+        issue = issue.removesuffix("_infeasible") + "_unproven"
+    return Status.NO_CANDIDATE, issue
 
 
 def _configure_native(native, problem, time_limit):

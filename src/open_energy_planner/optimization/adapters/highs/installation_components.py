@@ -287,6 +287,7 @@ class BusBattery:
     """Own terminal limits, internal energy, reserve and exact whole-watt dispatch for one battery."""
 
     unit: BatteryState
+    islanded: bool = False
 
     def declare_variables(self, context):
         """Keep all storage variables isolated under this battery's stable identity."""
@@ -478,7 +479,11 @@ class BusBattery:
         power = context.native.addVariable(
             lb=-charge_cap,
             ub=discharge_cap,
-            type=highspy.HighsVarType.kInteger,
+            type=(
+                highspy.HighsVarType.kContinuous
+                if self.islanded and not self.unit.calibration_charge
+                else highspy.HighsVarType.kInteger
+            ),
             name=f"power:{self.unit.device_id}[{interval_index}]",
         )
         if self.unit.charge_soc_limits:
@@ -501,16 +506,22 @@ class BusBattery:
         else:
             add_constraint(power == average)
         if command.prior_group is not None:
-            first, first_power = command.prior_group
-            if self.unit.calibration_charge:
-                add_constraint(power == first_power)
-            else:
-                for name in ("charge", "discharge"):
-                    add_constraint(
-                        variables[name][interval_index] * context.intervals[first].duration_h
-                        == variables[name][first] * duration_hours
-                    )
+            self._bind_group_power(command, power, duration_hours)
         return power
+
+    def _bind_group_power(self, command, power, duration_hours):
+        """Keep calibration requests or terminal energy rates constant across billing splits."""
+        first, first_power = command.prior_group
+        context = command.context
+        if self.unit.calibration_charge:
+            context.native.addConstr(power == first_power)
+        else:
+            for name in ("charge", "discharge"):
+                energy = command.variables[name]
+                context.native.addConstr(
+                    energy[command.interval_index] * context.intervals[first].duration_h
+                    == energy[first] * duration_hours
+                )
 
 
 def _nonredundant_conversion_points(points):

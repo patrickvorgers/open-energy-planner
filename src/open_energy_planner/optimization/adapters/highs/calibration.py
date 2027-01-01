@@ -211,8 +211,7 @@ def prioritize_calibration(model, deadline, *, incumbent=None, retain=None):
 
     Returns:
         None when no priority is needed or the penalty optimum is proven.
-        Otherwise battery_calibration_time_limit, battery_calibration_native_error
-        or battery_calibration_unproven.
+        Otherwise a stop reason for infeasibility, timeout, native error or missing proof.
 
     Raises:
         ValueError: HiGHS rejected the feasible calibration seed.
@@ -350,6 +349,8 @@ def _prove_calibration_penalty(native, penalty, remaining, retain=None):
         if native.run() == highspy.HighsStatus.kError:
             return "battery_calibration_native_error"
         status = native.getModelStatus()
+        if status == highspy.HighsModelStatus.kInfeasible:
+            return "battery_calibration_infeasible"
         if status != highspy.HighsModelStatus.kOptimal:
             return (
                 "battery_calibration_time_limit"
