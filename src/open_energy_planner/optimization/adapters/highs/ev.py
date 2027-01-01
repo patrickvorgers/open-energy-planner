@@ -205,6 +205,8 @@ def _lock_ev_priority(
     solution = native.getSolution()
     complete = _useful_charge_maximum_proven(native, solution, maximum_service)
     status = native.getModelStatus()
+    if status == highspy.HighsModelStatus.kInfeasible:
+        return "ev_service_infeasible"
     if status != highspy.HighsModelStatus.kOptimal and not complete:
         return (
             "ev_service_time_limit"

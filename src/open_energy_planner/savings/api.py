@@ -88,6 +88,8 @@ PLAN_VIEW_FIELDS = (
     "strategy",
     "solution_status",
     "ev_control_deferred",
+    "island_mode",
+    "island_horizon_shortened",
     "currency",
     "consumption_objective",
     "steps",

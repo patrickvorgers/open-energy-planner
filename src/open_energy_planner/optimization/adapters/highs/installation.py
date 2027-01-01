@@ -259,7 +259,7 @@ class InstallationModelFactory:
             )
             for inverter in problem.inverters
         )
-        components.extend(BusBattery(battery_item) for battery_item in problem.batteries)
+        components.extend(BusBattery(unit, problem.islanded) for unit in problem.batteries)
         components.extend(
             BusPV(pv_source, keep_idle_enabled=keep_idle_pv_enabled)
             for pv_source in problem.pv_sources

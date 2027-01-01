@@ -254,7 +254,7 @@ def test_ev_stage_can_use_the_full_primary_budget(monkeypatch):
 
 @pytest.mark.parametrize(
     ("native_status", "expected_reason"),
-    [("kTimeLimit", "ev_service_time_limit"), ("kInfeasible", "ev_service_unproven")],
+    [("kTimeLimit", "ev_service_time_limit"), ("kInfeasible", "ev_service_infeasible")],
 )
 def test_unproved_ev_priority_reports_the_native_time_limit(
     native_status, expected_reason, monkeypatch

@@ -12,6 +12,13 @@ When a fallback plan leaves charging uncontrolled, the legend still shows the
 vehicle and the future charge level is unknown. Select the latest plan to see
 changes captured in newer calculations.
 
+
+## Planning in island mode
+
+The **Island plan until** time above the Optimizer chart shows how far OEP has planned using the island forecast. The dashed marker shows where that plan ends. Any shaded period after the marker has no plan. The instructions sent to Home Assistant can expire earlier than the plotted end.
+
+OEP recalculates as readings and forecasts arrive. Instructions expire at their own deadline unless a valid replacement supersedes them. When OEP confirms that the grid is back, it plans using the ordinary grid limits again. If OEP cannot find a valid island plan starting now, the Planner reports that status and OEP issues no new commands from that calculation.
+
 ## Check which plan you are looking at
 
 The latest retained plan is the default. **Plan version** lets you inspect history. A historical selection changes the view, not active commands. While the same plan refreshes, the previous complete view can remain visible with an explicit loading status. Choosing a different historical plan clears its predecessor's data until that selection loads.

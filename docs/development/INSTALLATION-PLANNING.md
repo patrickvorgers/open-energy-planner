@@ -477,6 +477,10 @@ sequenceDiagram
 
 ## Confirmed island mode transitions
 
+The island balance has zero grid import and export. Battery forecasts use continuous terminal power outside the existing calibration command model. The independent physical check accepts fractional forecast power and the dispatch projection rounds to whole watts toward zero. The local island controller balances actual generation and demand and retains equipment protection.
+
+If the full horizon is proved infeasible, the planner gets a fresh solver budget to check shorter prefixes at complete control boundaries. The expanded search keeps the longest independently validated, command-mappable prefix it finds. A timed-out solve provides no proof of infeasibility. Plan publication and Home Assistant expiry still follow the ordinary measurement, grid-mode and command validity checks.
+
 The integration watches the optional binary sensor through the existing observation subscription. When `island_mode_inverted` is enabled, the integration reverses the confirmed binary state before it records a transition. Its last confirmed transition timestamp fences the command plan. A read of an unavailable sensor does not replace the last confirmed state. The app preserves original configured limits and uses zero limits for both transfer directions in the frozen island snapshot. Tariff preparation skips export-bonus windows and counters while islanded because no planned energy can be exported. The cycle appliance, EV charge point or thermal configuration owns its start permission. The app freezes enabled permissions by Energy consumer identity when islanded and revokes older island commands when they change. Existing cycle observations and baseline demand remain part of the balance.
 
 With an island sensor configured, the Home Assistant appliance claim service

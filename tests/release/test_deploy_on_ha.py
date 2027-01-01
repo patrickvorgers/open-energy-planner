@@ -436,16 +436,16 @@ def test_github_get_bounds_request_timeout(monkeypatch):
             "",
             "false",
             "",
-            1,
-            "is stopped. Start it before deploying.",
+            78,
+            "Container: app_35c3ba25_open_energy_planner",
         ),
         ("", "custom-oep", "true", "ps", 78, "Container: custom-oep"),
-        ("", "custom-oep", "false", "ps", 1, "is stopped. Start it before deploying."),
+        ("", "custom-oep", "false", "ps", 78, "Container: custom-oep"),
         ("", "", "true", "ps", 42, ""),
         ("app_35c3ba25_open_energy_planner", "", "true", "inspect", 42, ""),
     ],
 )
-def test_deploy_selects_one_running_container_before_download(
+def test_deploy_selects_one_eligible_container_before_download(
     tmp_path, names, override, running, docker_error, exit_code, message
 ):
     """Run the real entry point, stopping at its first download on a valid target."""
@@ -456,10 +456,11 @@ docker() {
     if [[ "$1" == "$DOCKER_ERROR" ]]; then return 42; fi
     case "$*" in
         "ps -a --format {{.Names}}") printf '%s\\n' "$DOCKER_NAMES" ;;
-        "inspect -f {{.State.Running}} $EXPECTED_CONTAINER") printf '%s\\n' "$DOCKER_RUNNING" ;;
+        "inspect -f {{.Id}} $EXPECTED_CONTAINER") echo old-id ;;
         *) exit 99 ;;
     esac
 }
+ha() { exit 99; }
 mktemp() { printf '%s\\n' "$TEST_TEMP_DIR"; }
 curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
 """,
@@ -489,3 +490,212 @@ curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
         assert message in completed.stdout
     else:
         assert not completed.stdout
+
+
+@pytest.fixture
+def deploy_entrypoint(tmp_path):
+    """Run the real deploy script against a disposable simulated Docker host."""
+    mocks = tmp_path / "deploy.sh"
+    mocks.write_text(
+        """\
+docker() {
+    printf '%s\\n' "$*" >>"$TRACE"
+    case "$1 $2" in
+        "inspect -f")
+            case "$3" in
+                '{{.Id}}')
+                    if [ -e "$SWITCHED" ] && [ "$FAILURE" != reused-container ]; then
+                        echo replacement-id
+                    else
+                        echo container-id
+                    fi ;;
+                '{{.State.Running}}')
+                    if [ -e "$SWITCHED" ]; then echo true; else echo "$DOCKER_RUNNING"; fi ;;
+                '{{.Config.Image}}') echo test/oep:2026.12.5 ;;
+                '{{.Image}}')
+                    if [ -e "$SWITCHED" ] && [ "$FAILURE" != wrong-image ]; then
+                        echo sha256:new
+                    else
+                        echo sha256:old
+                    fi ;;
+                *Mounts*)
+                    if [ "$FAILURE" = changed-mount ] && [ -e "$SWITCHED" ]; then
+                        echo 'volume|new|/other/path|true'
+                    elif [ "$FAILURE" != no-mount ]; then
+                        echo 'bind||/original/data|true'
+                    fi ;;
+                *compose.project\\\"*) if [ "$MANAGER" = compose ]; then echo project; fi ;;
+                *compose.service*) echo app ;;
+                *compose.project.working_dir*) echo "$TEST_TEMP_DIR" ;;
+                *compose.project.config_files*) echo "$TEST_TEMP_DIR/compose.yaml" ;;
+                *compose.config-hash*) echo original ;;
+                *) exit 99 ;;
+            esac ;;
+        "image inspect") echo "$ARCHITECTURE" ;;
+        "build --iidfile")
+            if [ "$FAILURE" = build ]; then return 42; fi
+            echo sha256:new >"$3" ;;
+        "run --rm")
+            if [ "$FAILURE" = wrong-build ]; then echo 41.1; else echo 42.1; fi ;;
+        "exec -w") echo 42.1 ;;
+        "compose --project-name")
+            case "$*" in
+                *' config --hash app')
+                    if [ "$FAILURE" = changed-config ]; then echo 'app changed'; else echo 'app original'; fi ;;
+                *' ps --all --quiet app') echo container-id ;;
+                *' up --detach --no-deps --force-recreate --no-build --pull never app')
+                    touch "$SWITCHED" ;;
+                *) exit 99 ;;
+            esac ;;
+        tag*) ;;
+        *) exit 99 ;;
+    esac
+}
+ha() {
+    printf 'ha %s\\n' "$*" >>"$TRACE"
+    if [ "$2" = start ]; then touch "$SWITCHED"; fi
+}
+curl() {
+    case "$*" in
+        *'/releases/latest') echo '{"tag_name":"v2026.12.6"}' ;;
+        *'/artifacts?per_page=100'*)
+            echo '{"artifacts":[{"name":"installation-bundle-amd64","expired":false,"id":43}]}' >"${@: -1}" ;;
+        *'/actions/artifacts/43/zip'*) touch "${@: -1}" ;;
+        *) printf 'hash  ha-app-repository.tar.gz\\n' >"$3" ;;
+    esac
+}
+sha256sum() { cat >/dev/null; }
+tar() {
+    mkdir -p "$4/src/open_energy_planner"
+    echo '{"version":"0.0.0.dev0","build":"42.1"}' >"$4/src/open_energy_planner/build-info.json"
+    echo 'FROM scratch' >"$4/Dockerfile"
+}
+unzip() {
+    if [[ "$5" == */artifact ]]; then
+        touch "$5/ha-app-repository.tar.gz" "$5/open_energy_planner.zip"
+    else
+        echo '{"version":"0.0.0.dev0"}' >"$5/manifest.json"
+    fi
+}
+rm() {
+    if [[ "${*: -1}" == /config/* ]]; then return 0; fi
+    command rm "$@"
+}
+mkdir() {
+    if [[ "${*: -1}" == /config/* ]]; then return 0; fi
+    command mkdir "$@"
+}
+cp() {
+    if [[ "${*: -1}" == /config/* ]]; then
+        grep -q '"version": "2026.12.6"' "${@: -2:1}/manifest.json"
+        printf 'integration installed\\n' >>"$TRACE"
+        return
+    fi
+    if [[ "${@: -2:1}" != /config/* ]]; then command cp "$@"; fi
+}
+""",
+        encoding="utf-8",
+    )
+    recipe = tmp_path / "recreate"
+    recipe.write_text(
+        '#!/bin/sh\nprintf "recipe %s %s\\n" "$1" "$2" >>"$TRACE"\ntouch "$SWITCHED"\n',
+        encoding="utf-8",
+    )
+    recipe.chmod(0o700)
+
+    def run(manager, running, *, dev=False, failure="", architecture="amd64"):
+        """Return the process result and sequence of host operations."""
+        trace = tmp_path / "trace"
+        container = "app_35c3ba25_open_energy_planner" if manager == "supervisor" else "oep"
+        script = Path(__file__).resolve().parents[2] / "tools" / "deploy_on_ha.sh"
+        completed = subprocess.run(
+            ["bash", str(script)],
+            env={
+                **os.environ,
+                "BASH_ENV": str(mocks),
+                "CONTAINER": container,
+                "DOCKER_RUNNING": running,
+                "FAILURE": failure,
+                "ARCHITECTURE": architecture,
+                "MANAGER": manager,
+                "OEP_RECREATE": "" if failure == "no-recipe" else str(recipe),
+                "GITHUB_TOKEN": "fixture-only" if dev else "",
+                "RUN_ID": "42",
+                "TEST_TEMP_DIR": str(tmp_path),
+                "TRACE": str(trace),
+                "SWITCHED": str(tmp_path / "switched"),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        commands = trace.read_text(encoding="utf-8")
+        return completed, commands
+
+    return run
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize(
+    ("manager", "running", "architecture", "mode"),
+    [
+        ("supervisor", "true", "amd64", "Dev mode"),
+        ("supervisor", "false", "arm64", "Release mode"),
+        ("compose", "true", "amd64", "Release mode"),
+        ("compose", "false", "amd64", "Dev mode"),
+        ("direct", "true", "amd64", "Dev mode"),
+        ("direct", "false", "amd64", "Release mode"),
+    ],
+)
+def test_deploy_recreates_target_before_integration(
+    deploy_entrypoint, manager, running, architecture, mode
+):
+    """Both downloads build once and verify the replacement before integration install."""
+    completed, commands = deploy_entrypoint(
+        manager, running, dev=mode == "Dev mode", architecture=architecture
+    )
+    assert "\ncp " not in commands
+    assert "restart oep" not in commands
+    assert completed.returncode == 0, completed
+    assert "DEPLOY_DONE" in completed.stdout
+    assert mode in completed.stdout
+    assert f"--platform linux/{architecture}" in commands
+    assert commands.index("build --iidfile") < commands.index("tag sha256:new test/oep:2026.12.5")
+    assert commands.index("exec -w /app") < commands.index("integration installed")
+    if manager == "supervisor":
+        expected_ha_arch = "aarch64" if architecture == "arm64" else "amd64"
+        assert f"--label io.hass.arch={expected_ha_arch}" in commands
+        assert "ha apps start 35c3ba25_open_energy_planner" in commands
+        assert ("ha apps stop 35c3ba25_open_energy_planner" in commands) == (running == "true")
+    elif manager == "compose":
+        assert "up --detach --no-deps --force-recreate --no-build --pull never app" in commands
+    else:
+        assert "recipe oep test/oep:2026.12.5" in commands
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize(
+    ("manager", "failure", "message", "builds", "switches"),
+    [
+        ("supervisor", "build", "Building replacement image", True, False),
+        ("supervisor", "wrong-build", "does not load the expected build", True, False),
+        ("supervisor", "no-mount", "persistent, writable /data", False, False),
+        ("supervisor", "wrong-image", "expected a running replacement", True, True),
+        ("supervisor", "reused-container", "expected a running replacement", True, True),
+        ("compose", "changed-mount", "expected a running replacement", True, True),
+        ("compose", "changed-config", "original configuration", False, False),
+        ("direct", "no-recipe", "Set OEP_RECREATE", False, False),
+    ],
+)
+def test_deploy_rejects_unsafe_replacements(
+    tmp_path, deploy_entrypoint, manager, failure, message, builds, switches
+):
+    """A missing prerequisite or mismatched replacement prevents integration install."""
+    completed, commands = deploy_entrypoint(manager, "true", failure=failure)
+    assert completed.returncode != 0, completed
+    assert message in completed.stdout
+    assert "Installing integration" not in completed.stdout
+    assert ("build --iidfile" in commands) == builds
+    assert (tmp_path / "switched").exists() == switches
+    assert ("ha apps stop" in commands) == (manager == "supervisor" and switches)

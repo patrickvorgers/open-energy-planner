@@ -23,6 +23,7 @@ from open_energy_planner.planning import PlanningCoordinator
 from open_energy_planner.runtime.diagnostics.logging import (
     BackgroundLog,
     UTCFormatter,
+    log_application_identity,
     register_lifecycle,
     request_error_message,
 )
@@ -323,7 +324,8 @@ def test_expected_waiting_is_informational_and_build_identity_is_logged(monkeypa
     monkeypatch.setitem(BUILD_INFO, "revision", "test-revision")
 
     async def scenario():
-        """Start and close a real app lifecycle while recording immutable build metadata."""
+        """Log the immutable build identity before starting a real app lifecycle."""
+        log_application_identity("test-release")
         app = web.Application()
         register_lifecycle(app, "test-release", "synthetic")
         async with TestServer(app):
@@ -344,7 +346,10 @@ def test_expected_waiting_is_informational_and_build_identity_is_logged(monkeypa
         asyncio.run(scenario())
     assert all(record.levelno == logging.INFO for record in caplog.records)
     assert "pending" in caplog.messages[0]
-    assert "Application build: 999.2. Source revision: test-revision." in caplog.messages
+    assert (
+        "Application version: test-release. Build number: 999.2. Source revision: test-revision."
+        in caplog.messages
+    )
 
 
 @pytest.mark.skipif(
@@ -403,5 +408,15 @@ def test_app_sigterm_writes_timestamped_start_and_stop(tmp_path):
     times = [datetime.fromisoformat(stamp) for stamp, _ in events]
     assert all(value.tzinfo == UTC for value in times)
     assert times == sorted(times)
+    from open_energy_planner.build_info import BUILD_INFO
+
+    expected_identity = (
+        f"Application version: {BUILD_INFO['version']}. "
+        f"Build number: {BUILD_INFO.get('build') or 'unversioned'}. "
+        f"Source revision: {BUILD_INFO.get('revision') or 'unversioned'}."
+    )
+    assert (
+        f"INFO [open_energy_planner.runtime.diagnostics.logging] {expected_identity}" in output
+    ), output
     assert environment["OEP_API_TOKEN"] not in output
     assert "GET /v1/snapshot" not in output

@@ -22,6 +22,12 @@ DEFAULT_VALIDATION_TOLERANCE = 1e-07
 WHOLE_WATT_TOLERANCE = 1e-05
 
 
+def island_command_power(power):
+    """Project a forecast to whole watts without increasing the requested magnitude."""
+    rounded = round(power)
+    return rounded if abs(power - rounded) <= WHOLE_WATT_TOLERANCE else int(power)
+
+
 def _require(condition, reason):
     """Reject invalid or incomplete evidence before it can become an HA command."""
     if not condition:
@@ -117,12 +123,13 @@ def _validate_bonus_settlement(problem, plan, settled, close):
 class _BatteryTrajectories:
     """Track stored energy, fixed calibration commands and wear for one plan check."""
 
-    def __init__(self, batteries, hold_ends, tolerance, close):
+    def __init__(self, problem, hold_ends, tolerance, close):
         """Seed per-battery stored energy and empty calibration and wear totals for this check."""
-        self.batteries = batteries
+        self.batteries = problem.batteries
+        self.islanded = problem.islanded
         self.tolerance = tolerance
         self.close = close
-        self.stored = {unit.device_id: unit.battery.initial_kwh for unit in batteries}
+        self.stored = {unit.device_id: unit.battery.initial_kwh for unit in self.batteries}
         self.hold_ends = hold_ends
         self.group_starts = {}
         self.calibration_commands = {}
@@ -215,6 +222,8 @@ class _BatteryTrajectories:
                 -power <= battery.charge_limit_w + self.tolerance,
                 "Whole-watt calibration charge limit",
             )
+        elif self.islanded and not unit.calibration_charge:
+            return island_command_power(power)
         else:
             _require(abs(power - round(power)) <= WHOLE_WATT_TOLERANCE, "Whole-watt command")
         return power
@@ -437,9 +446,7 @@ class _PlanValidation:
         self.problem, self.plan, self.tolerance = problem, plan, tolerance
         self.starts = _validate_appliance_starts(problem, plan)
         self.hold_ends = calibration_hold_ends(problem, plan)
-        self.batteries = _BatteryTrajectories(
-            problem.batteries, self.hold_ends, tolerance, self.close
-        )
+        self.batteries = _BatteryTrajectories(problem, self.hold_ends, tolerance, self.close)
         self.groups = {}
         self.ev_delivered = {work.session_id: 0.0 for work in problem.ev_work}
         self.settled = tuple(
