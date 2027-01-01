@@ -490,6 +490,26 @@ class PriceService:
         """
         if not self._matches_market(candidate):
             raise PricesUnavailable("source_identity_mismatch")
+        proposed = self._proposed_cache(candidate, day)
+        if day is None:
+            self._require_retained_forecast_coverage(candidate, proposed)
+        clocks = self._refresh_clock_update(candidate) if remember_anchor else None
+        options = {"refresh_clocks": (self.market_area, clocks)} if clocks is not None else {}
+        async with self.persistence_lock:
+            writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed, **options))
+            try:
+                await asyncio.shield(writer)
+            except asyncio.CancelledError:
+                # Shutdown must drain the actual thread before releasing service ownership.
+                await asyncio.gather(writer, return_exceptions=True)
+                raise
+            self.series = proposed
+            if clocks is not None:
+                self.forecast_clocks = clocks
+            self.issues.pop("cache", None)
+
+    def _proposed_cache(self, candidate, day):
+        """Retain other valid evidence while replacing one delivery day or forecast."""
         retained = (
             self._retain_other_published_series(candidate, day)
             if day is not None
@@ -507,22 +527,7 @@ class PriceService:
         )
         if len(proposed) > MAX_PRICE_SERIES:
             raise PricesUnavailable("price_source_limit")
-        if day is None:
-            self._require_retained_forecast_coverage(candidate, proposed)
-        clocks = self._refresh_clock_update(candidate) if remember_anchor else None
-        options = {"refresh_clocks": (self.market_area, clocks)} if clocks is not None else {}
-        async with self.persistence_lock:
-            writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed, **options))
-            try:
-                await asyncio.shield(writer)
-            except asyncio.CancelledError:
-                # Shutdown must drain the actual thread before releasing service ownership.
-                await asyncio.gather(writer, return_exceptions=True)
-                raise
-            self.series = proposed
-            if clocks is not None:
-                self.forecast_clocks = clocks
-            self.issues.pop("cache", None)
+        return proposed
 
     def _require_retained_forecast_coverage(self, candidate, proposed):
         """Keep still-usable prices when a replacement would cut the current horizon short."""
@@ -766,29 +771,31 @@ class PriceService:
 
     def _forecast_due(self, key, source, now):
         """Choose the earlier of the regular phase and the next safe recovery attempt."""
-        source_id = getattr(source, "SOURCE_ID", None)
-        accepted = self._accepted_forecast(source_id)
-        attempted_at = self.forecast_attempts.get(key)
-        schedule = getattr(source, "REFRESH_SCHEDULE", None)
-        if schedule is None:
-            due = (
-                now
-                if attempted_at is None
-                else self._ordinary_forecast_due(key, attempted_at, accepted)
-            )
-        elif self.forecasts_for_planning():
-            due = self._market_forecast_due(key, accepted, schedule, now)
-        else:
-            previous = attempted_at or (
-                self._refresh_clock(accepted).received_at if accepted else None
-            )
-            hours = (
-                FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
-            )
-            due = now if previous is None else previous + timedelta(hours=hours)
+        due = self._provider_forecast_due(key, source, now)
         if key not in self.issues and self.next_forecast_comparison is not None:
             due = min(due, self.next_forecast_comparison)
         return max(due, self.retry_at.get(key, due))
+
+    def _provider_forecast_due(self, key, source, now):
+        """Apply the configured cadence, retaining comparison-only operation for scripts."""
+        accepted = self._accepted_forecast(getattr(source, "SOURCE_ID", None))
+        attempted_at = self.forecast_attempts.get(key)
+        schedule = getattr(source, "REFRESH_SCHEDULE", None)
+        if schedule is None:
+            if attempted_at is None:
+                return now
+            return self._ordinary_forecast_due(key, attempted_at, accepted)
+        if self.forecasts_for_planning():
+            return self._market_forecast_due(key, accepted, schedule, now)
+        return self._standby_forecast_due(key, attempted_at, accepted, now)
+
+    def _standby_forecast_due(self, key, attempted_at, accepted, now):
+        """Allow independent comparison collection when script rates own planning."""
+        previous = attempted_at or (self._refresh_clock(accepted).received_at if accepted else None)
+        if previous is None:
+            return now
+        hours = FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
+        return previous + timedelta(hours=hours)
 
     def _ordinary_forecast_due(self, key, attempted_at, accepted):
         """Keep the ordinary cadence for an injected or not yet classified provider."""

@@ -200,8 +200,7 @@ class MarketPriceBridge:
 
     async def _capture_day(self, entry, request, day, now):
         """Keep a successful day response or return its retry or publication reason."""
-        previous = self.attempts.get(day)
-        if previous is not None and now < previous:
+        if now < self.attempts.get(day, now):
             return "request_failed"
         self.attempts[day] = now + PRICE_RETRY
         try:
@@ -214,12 +213,7 @@ class MarketPriceBridge:
                 "data": response,
             }
         except (HomeAssistantError, ClientError, TimeoutError) as error:
-            response = error if isinstance(error, ClientResponseError) else error.__cause__
-            if (
-                isinstance(response, ClientResponseError)
-                and response.status == HTTPStatus.TOO_MANY_REQUESTS
-            ):
-                self.attempts[day] = _rate_limit_deadline(response, now)
+            self.attempts[day] = _action_retry_at(error, now)
             return "request_failed"
         return None
 
@@ -238,6 +232,17 @@ class MarketPriceBridge:
                 blocking=True,
                 return_response=True,
             )
+
+
+def _action_retry_at(error, now):
+    """Distinguish a provider rate limit from an ordinary failed HA action."""
+    response = error if isinstance(error, ClientResponseError) else error.__cause__
+    if (
+        isinstance(response, ClientResponseError)
+        and response.status == HTTPStatus.TOO_MANY_REQUESTS
+    ):
+        return _rate_limit_deadline(response, now)
+    return now + PRICE_RETRY
 
 
 def _rate_limit_deadline(response, now):

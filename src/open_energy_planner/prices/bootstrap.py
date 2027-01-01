@@ -48,40 +48,8 @@ def price_factory(market_area, *, home_assistant=False):
                 for adapter in adapters
                 if market_area in adapter.SUPPORTED_MARKETS
             ]
-            sources = [forecast.SOURCE_ID for forecast in forecasts]
-            comparisons = tuple(
-                ForecastSelection(
-                    SqlAlchemySelectionStore(
-                        database_engine,
-                        sources=None
-                        if pair == (EnergyPriceForecast.SOURCE_ID, EpexPredictor.SOURCE_ID)
-                        else pair,
-                    ),
-                    market_area,
-                    *pair,
-                )
-                for pair in combinations(sources, 2)
-            )
-            selection = SourceSelection(
-                comparisons,
-                SqlDocuments(database_engine, "prices"),
-                market_area=market_area,
-                sources=sources,
-                known_sources=tuple(adapter.SOURCE_ID for adapter in adapters),
-                source_horizons={
-                    forecast.SOURCE_ID: forecast.HORIZON_HOURS for forecast in forecasts
-                },
-                defaults=tuple(
-                    next(
-                        (
-                            forecast.SOURCE_ID
-                            for forecast in forecasts
-                            if (bucket + 1) * LEAD_BUCKET_HOURS <= forecast.HORIZON_HOURS
-                        ),
-                        None,
-                    )
-                    for bucket in range(LEAD_BUCKET_COUNT)
-                ),
+            selection = await asyncio.to_thread(
+                _source_selection, database_engine, market_area, forecasts
             )
             published = NordPoolPrices(client, market_area)
             if home_assistant:
@@ -100,6 +68,45 @@ def price_factory(market_area, *, home_assistant=False):
             )
 
     return opened
+
+
+def _source_selection(database_engine, market_area, forecasts):
+    """Restore forecast comparison state on the composition worker."""
+    sources = [forecast.SOURCE_ID for forecast in forecasts]
+    comparisons = tuple(
+        ForecastSelection(
+            SqlAlchemySelectionStore(
+                database_engine,
+                sources=None
+                if pair == (EnergyPriceForecast.SOURCE_ID, EpexPredictor.SOURCE_ID)
+                else pair,
+            ),
+            market_area,
+            *pair,
+        )
+        for pair in combinations(sources, 2)
+    )
+    return SourceSelection(
+        comparisons,
+        SqlDocuments(database_engine, "prices"),
+        market_area=market_area,
+        sources=sources,
+        known_sources=tuple(
+            adapter.SOURCE_ID for adapter in (EnergyPriceForecast, EpexPredictor, JeroenPrices)
+        ),
+        source_horizons={forecast.SOURCE_ID: forecast.HORIZON_HOURS for forecast in forecasts},
+        defaults=tuple(
+            next(
+                (
+                    forecast.SOURCE_ID
+                    for forecast in forecasts
+                    if (bucket + 1) * LEAD_BUCKET_HOURS <= forecast.HORIZON_HOURS
+                ),
+                None,
+            )
+            for bucket in range(LEAD_BUCKET_COUNT)
+        ),
+    )
 
 
 def configured_price_factory(factory=None):
