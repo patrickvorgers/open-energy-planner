@@ -18,8 +18,10 @@ receipt limits apply when the model issue time is unavailable.
 Market prices distinguish three cases per delivery interval. Final published
 prices rank first. Current forecasts rank next, including valid alternatives to
 an expired preferred source. Previously accepted market forecasts may fill the
-remaining gaps for up to 24 hours after their original expiry. Their original
-timestamps and price references remain intact. Historical valuation and price
+remaining command-horizon gaps for up to 24 hours after their original expiry.
+Beyond that horizon, optional terminal battery valuation uses a contiguous
+prefix of current prices. If that prefix is empty, the normal trailing-window
+proxy applies. Original timestamps and price references remain intact. Historical valuation and price
 quality comparisons still exclude expired input. If none of these options covers
 the horizon, shorten it at the first missing price. A gap at the start blocks
 a new plan. Home Assistant script rates and physical inputs keep their own

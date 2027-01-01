@@ -530,6 +530,32 @@ def test_billing_preserves_off_grid_tariff_origins_and_stops_at_first_gap(tmp_pa
     assert all(tariff.source_version == prices.version for tariff in tariffs)
 
 
+@pytest.mark.parametrize("expired", [False, True])
+def test_terminal_valuation_uses_only_current_post_horizon_prices(tmp_path, expired):
+    """Use the trailing command window when only expired forecasts extend the horizon."""
+    source = input_source(tmp_path, future=Future(battery=Battery(1, 0)))
+    prices = source.prices()
+    forecast = price_series((0.2,) * 3, kind=PriceKind.FORECAST)
+    prices.series = (
+        price_series((0.1, 0.1)),
+        replace(
+            forecast,
+            source_id="terminal-forecast",
+            expires_at=NOW if expired else NOW + timedelta(hours=1),
+            points=forecast.points[2:],
+        ),
+    )
+    basis = source.current(configuration(), NOW)
+    assert [row.market_price for row in basis.tariff_evidence] == [0.1, 0.1]
+    (curve,) = basis.problem.terminal_valuations
+    if expired:
+        assert curve.price_basis == "trailing_window_proxy"
+        assert curve.tariff_evidence == ()
+    else:
+        assert curve.price_basis == "post_horizon_prices"
+        assert [row.market_price for row in curve.tariff_evidence] == [0.2]
+
+
 def test_invalid_later_tariff_stops_terminal_evidence_without_blocking_commands(tmp_path):
     """After an invalid later tariff, retain the valid extension prefix and all command tariffs."""
     source = input_source(

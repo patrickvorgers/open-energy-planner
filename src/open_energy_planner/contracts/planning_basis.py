@@ -292,7 +292,7 @@ def _price_interval_slices(step, boundaries, evidence, tariff_starts):
 
 
 def _terminal_tariffs(prices, contract, intervals, now):
-    """Price the usable post-horizon prefix without making covered commands depend on it."""
+    """Value remaining battery charge with a contiguous prefix of current later tariffs."""
     planning_end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
     extended = prices.timeline(
         now,
@@ -305,6 +305,8 @@ def _terminal_tariffs(prices, contract, intervals, now):
     for entry in extended.entries:
         if entry.end <= planning_end:
             continue
+        if entry.source_id in extended.stale_sources:
+            break
         entry = replace(entry, start=max(entry.start, planning_end))
         try:
             additional = TariffCalculator().calculate(
