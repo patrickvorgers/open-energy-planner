@@ -48,6 +48,7 @@ const planningStatusMessages = {
     waiting: "Saved. Waiting for planning.",
     calculating: "Calculating a new plan.",
     applied: "Included in the new plan.",
+    unavailable: "Planning status could not be refreshed.",
 };
 /** Admit only the established HTTP diagnostics and consume the response body. */
 async function requestPayload(path, options) {
@@ -207,15 +208,15 @@ function planningStatusLabel(request) {
     return message(planningStatusMessages[request.planning_status] || planningStatusMessages.waiting);
 }
 
-/** Change only the matching saved version and leave controls and drafts in place. */
+/** Update matching versions or mark status unavailable after a failed read. */
 function showRequestStatuses(vehicles) {
-    const byId = new Map(vehicles.map(vehicle => [vehicle.id, vehicle.charging_request]));
+    const byId = new Map((vehicles || []).map(vehicle => [vehicle.id, vehicle.charging_request]));
     const cards = find("vehicle-controls").children;
     for (const card of cards) {
         const saved = current.vehicles.find(vehicle => vehicle.id === card.dataset.vehicle)?.charging_request;
         const refreshed = byId.get(card.dataset.vehicle);
-        if (!saved || saved.version !== refreshed?.version) continue;
-        saved.planning_status = refreshed.planning_status;
+        if (!saved || (vehicles && saved.version !== refreshed?.version)) continue;
+        saved.planning_status = refreshed?.planning_status ?? "unavailable";
         const status = card.querySelector(".ev-request-planning-status");
         const label = planningStatusLabel(saved);
         if (status && status.textContent !== label) status.textContent = label;
@@ -232,8 +233,9 @@ async function refreshRequestStatuses() {
     try {
         const data = await api("v1/ev");
         if (requested === generation) showRequestStatuses(data.vehicles);
-    } catch { /* The next event or an explicit refresh can recover the card. */ }
-    finally { statusReading = false; refreshRequestStatuses(); }
+    } catch {
+        if (requested === generation) showRequestStatuses(null);
+    } finally { statusReading = false; refreshRequestStatuses(); }
 }
 
 observeEvents(batch => {

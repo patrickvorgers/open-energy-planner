@@ -413,6 +413,8 @@ is disconnected or lacks the measurements required for planning can stay in this
 state. **Calculating a new plan.** means a running calculation includes your
 saved request. **Included in the new plan.** means a published plan includes that
 exact version. Check **Charging sessions** for measured charging activity.
+If the planning status could not be refreshed, use **Refresh charging evidence**
+to try again. Your saved request is retained.
 Choose **Edit charging request** to change it or **Cancel charging request** to
 stop it. Cancelled, completed and expired requests remain in **Request history**.
 If OEP confirms a saved or cancelled request but cannot reload its latest status,

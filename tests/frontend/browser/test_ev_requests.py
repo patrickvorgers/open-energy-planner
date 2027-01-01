@@ -161,6 +161,13 @@ def test_saved_request_planning_status_tracks_events_without_replacing_controls(
     card.screenshot(path=output / f"ev-request-planning-applied-{width}.png", animations="disabled")
 
     saved_version = request["version"]
+    page.route("**/v1/ev", lambda route: route.fulfill(status=503), times=1)
+    advance("interrupted")
+    expect(planning).to_have_text("De planningsstatus kon niet worden vernieuwd.")
+    expect(card).to_contain_text("Doel: 80.0%")
+    advance("completed")
+    expect(planning).to_have_text("Verwerkt in het nieuwe plan.")
+
     request.update(version="superseded-version", planning_status="waiting")
     advance("failed")
     expect(planning).to_have_text("Verwerkt in het nieuwe plan.")

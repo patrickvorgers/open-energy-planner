@@ -36,6 +36,7 @@ from open_energy_planner.appliances.ev.observations import (
 from open_energy_planner.appliances.ev.recognition import recognition_evidence, recognize
 from open_energy_planner.appliances.ev.requests import (
     REQUEST_HISTORY_PAGE_SIZE,
+    RequestPlanningStatus,
     active_request,
     advance_requests,
     cancel_request,
@@ -980,7 +981,9 @@ class EVService:
             request = request_document(active_request(self.state, vehicle_id))
             default_departure = departure(car, now, timezone).isoformat()
             if request:
-                request["planning_status"] = request_states.get(request["version"], "waiting")
+                request["planning_status"] = request_states.get(
+                    request["version"], RequestPlanningStatus.WAITING
+                )
             vehicles.append(
                 {
                     **car,
