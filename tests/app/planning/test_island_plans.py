@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from custom_components.open_energy_planner.protocol import Plan
+from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.demand.calculation.composition import LoadComponent, LoadStep
 from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.model import island_problem
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -32,6 +34,7 @@ class _Solver:
 
 
 def _snapshot(loads, *, island=True):
+    """Freeze a quarter-hour household forecast with a 0.2 kWh reserve and no solar."""
     inputs = problem(prices=(1,) * len(loads), loads=loads, pv=(0,) * len(loads), initial=0.65)
     unit = inputs.batteries[0]
     inputs = replace(
@@ -156,3 +159,27 @@ def test_prefix_starts_a_fresh_budget_and_preserves_a_split_control_boundary(mon
     outcome = asyncio.run(PlanningService(_SlowProof(), clock=lambda: START).calculate(snapshot))
     assert len(outcome.document["expected_flows"]) == 2
     assert outcome.fallback_snapshot.problem.intervals == intervals[:2]
+
+
+def test_heating_priority_proves_island_shortage_and_keeps_a_feasible_prefix():
+    """Retain the heater and its aligned forecast after a proven thermal-stage infeasibility."""
+    snapshot = _snapshot((0.15, 0.15, 0.14, 0.15, 0.15))
+    intervals = snapshot.problem.intervals
+    heater = ThermalWork("boiler", START, 50, 40, 80, 20, 0.1, 0, 1000, 1, (0,) * 5, 40)
+    household = tuple(LoadStep(step.start, step.duration_h, step.load_kwh) for step in intervals)
+    boiler_load = tuple(replace(step, kwh=0) for step in household)
+    snapshot = replace(
+        snapshot,
+        problem=replace(snapshot.problem, thermal_work=(heater,)),
+        thermal_evidence=({"configuration": {"id": "boiler", "energy_entity": "sensor.boiler"}},),
+        load_components=(
+            LoadComponent(None, "household-forecast", household, household),
+            LoadComponent("sensor.boiler", "boiler-forecast", boiler_load, boiler_load),
+        ),
+    )
+    solver = _Solver()
+    assert asyncio.run(solver.solve(snapshot.problem)).status == Status.INFEASIBLE
+    outcome = asyncio.run(PlanningService(solver, clock=lambda: START).calculate(snapshot))
+    assert len(outcome.document["expected_flows"]) == 3
+    assert outcome.fallback_snapshot.problem.thermal_work == (replace(heater, demand_kwh=(0,) * 3),)
+    assert all("boiler" in step["devices"] for step in outcome.document["steps"])

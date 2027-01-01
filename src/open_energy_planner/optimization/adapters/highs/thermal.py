@@ -218,6 +218,8 @@ def _lock_thermal_priority(native, expression, deadline):
 
 def _thermal_priority_issue(native, optimum, solution):
     """Require a feasible finite incumbent and prove any remaining positive deficit."""
+    if native.getModelStatus() == highspy.HighsModelStatus.kInfeasible:
+        return "thermal_service_infeasible"
     feasible = (
         solution.value_valid
         and native.getInfo().primal_solution_status

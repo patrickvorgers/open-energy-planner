@@ -239,3 +239,31 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
     replayed = asyncio.run(replay(recorded))
     assert replayed.status == Status.OPTIMAL, replayed.stop_reason
     assert sum(flow.ev[0].stored_kwh for flow in replayed.plan.flows) == pytest.approx(0.6)
+
+
+def test_solver_capture_preserves_short_island_worker_watchdog(monkeypatch, tmp_path):
+    """Save the same worker limit that a bounded prefix actually dispatched."""
+    from open_energy_planner.installation.model import island_problem
+    from open_energy_planner.optimization.adapters.process import worker
+    from open_energy_planner.optimization.domain import SolveResult
+    from open_energy_planner.runtime.diagnostics.solver_replay import (
+        CAPTURE_ARM,
+        CAPTURE_FILE,
+        LocalSolveCapture,
+        ReplayInput,
+        read_capture,
+    )
+
+    inputs = island_problem(live_snapshot().problem)
+    options = SolveOptions(60)
+
+    def expire(target, problem, timeout, dispatched, **kwargs):
+        assert problem is inputs and timeout == 60 and dispatched == options
+        return SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 60, None)
+
+    monkeypatch.setattr(worker, "run_child", expire)
+    (tmp_path / CAPTURE_ARM).touch()
+    solver = ProcessSolver(solve_capture=LocalSolveCapture(tmp_path))
+    result = asyncio.run(solver.solve(inputs, solver_budget_s=60, worker_budget_s=60))
+    assert result.capture_id
+    assert read_capture(tmp_path / CAPTURE_FILE) == (ReplayInput(inputs, options, 60), None)

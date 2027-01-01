@@ -860,7 +860,7 @@ def calibration_priority_model():
     [
         ("run", highspy.HighsStatus.kError, "battery_calibration_native_error"),
         ("getModelStatus", highspy.HighsModelStatus.kTimeLimit, "battery_calibration_time_limit"),
-        ("getModelStatus", highspy.HighsModelStatus.kInfeasible, "battery_calibration_unproven"),
+        ("getModelStatus", highspy.HighsModelStatus.kInfeasible, "battery_calibration_infeasible"),
         ("getObjectiveValue", float("nan"), "battery_calibration_native_error"),
         ("getObjectiveValue", float("inf"), "battery_calibration_native_error"),
     ],

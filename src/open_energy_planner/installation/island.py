@@ -6,6 +6,7 @@ from time import monotonic
 
 
 def _prefix(problem, count):
+    """Crop interval-aligned inputs and checkpoints while retaining device work and limits."""
     intervals = problem.intervals[:count]
     cutoff = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
     return replace(
