@@ -34,7 +34,7 @@ from .client import (
     SupersededInstallationExchangeError,
 )
 from .command_projection import command_event, guard_local_commands
-from .const import DOMAIN, RELEASE, projection_id
+from .const import DOMAIN, RELEASE, projection_id, release_number
 from .history import HistoryBridge
 from .market_prices import MarketPriceBridge
 from .monthly_peak import MonthlyPeakBridge
@@ -162,6 +162,8 @@ class PlanCoordinator:
         self.pending_enabled = None
         self.issue = None
         self.notification_message = None
+        self.marketplace_app_version = None
+        self.release_mismatch_app_version = None
         self.planning_status = None
         self.closed = False
         self.observation_bridge = None
@@ -739,14 +741,7 @@ class PlanCoordinator:
                 "Existing commands have been withdrawn. Verify the current app connection to resume.",
             )
         elif isinstance(error, ReleaseMismatchError):
-            self.action_required(
-                "release_mismatch",
-                "Update the app and integration together to the same version and build. "
-                "If Marketplace does not offer the integration update, open Open Energy Planner "
-                "under Settings > Marketplace and choose Refresh information from its menu. "
-                "For an administrator-managed installation, use its original update channel. "
-                "Existing commands remain usable only within their normal validity.",
-            )
+            self._handle_release_mismatch(error.app_version)
         elif isinstance(error, AuthenticationError):
             if self.entry.data.get("supervisor"):
                 self.issue = "supervisor_reconnecting"
@@ -765,6 +760,43 @@ class PlanCoordinator:
                 "Restore the original app identity or explicitly pair again. "
                 "The saved certificate pin has not been replaced.",
             )
+
+    def _handle_release_mismatch(self, app_version):
+        """Withdraw command authority and report the applicable update recovery."""
+        self.revoke_observation_authority()
+        self.release_mismatch_app_version = app_version
+        if app_version and app_version == self.marketplace_app_version:
+            self.show_marketplace_update_for(app_version)
+            if self.notification_message is None:
+                self.issue = "release_mismatch"
+            return
+        version_advice = f"Install integration version {app_version}. " if app_version else ""
+        if (
+            app_version
+            and release_number(RELEASE)
+            and release_number(app_version) < release_number(RELEASE)
+        ):
+            version_advice = f"Update the planner app to version {RELEASE}. "
+        self.action_required(
+            "release_mismatch",
+            version_advice
+            + "Update the app and integration together to the same version and build. "
+            "If Marketplace does not offer the integration update, open Open Energy Planner "
+            "under Settings > Marketplace and choose Refresh information from its menu. "
+            "For an administrator-managed installation, use its original update channel. "
+            "Commands have been withdrawn until the loaded versions match.",
+        )
+
+    def show_marketplace_update_for(self, version):
+        """Let the specific HA update notice own recovery advice for this release."""
+        self.marketplace_app_version = version
+        if (
+            version
+            and self.issue == "release_mismatch"
+            and self.release_mismatch_app_version == version
+        ):
+            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}.{self.entry.entry_id}")
+            self.notification_message = None
 
     def _clear_plan_connection_issue(self):
         """Only a validated status response clears an earlier command transport issue."""
@@ -872,7 +904,7 @@ class PlanCoordinator:
             return self._accept_observation_receipt(bridge, receipt)
         except SupersededInstallationExchangeError:
             return False
-        except InstallationMismatchError as error:
+        except (InstallationMismatchError, ReleaseMismatchError) as error:
             self._connection_failure(error)
             return False
         except ClientResponseError as error:

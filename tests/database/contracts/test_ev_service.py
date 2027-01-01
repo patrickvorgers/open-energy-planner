@@ -120,6 +120,82 @@ def test_charger_history_is_never_a_future_ev_request(
     assert tuple(item.required_kwh for item in prepared.problem.ev_work) == work
 
 
+def test_charging_request_status_uses_exact_frozen_work(service):
+    """Distinguish a saved edit from older, active, published and EV-free work."""
+    from open_energy_planner.appliances.cycles.service import ApplianceService
+    from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
+    from open_energy_planner.installation.model import InstallationProblem
+    from open_energy_planner.optimization.domain import Interval
+    from open_energy_planner.planning import InputSnapshot
+
+    zone = "Europe/Amsterdam"
+    service.appliances = ApplianceService(service.documents, service.consumers)
+    service.receive(observations(service), NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    forecast = {
+        "issued_at": NOW.isoformat(),
+        "steps": [{"start": NOW.isoformat(), "duration_h": 2, "kwh": 1}],
+    }
+    service.consumers.result = {
+        "residual_baseline": forecast,
+        "devices": [
+            {
+                "entity_id": "sensor.charger_energy",
+                "forecast": forecast,
+                "baseline_forecast": forecast,
+            }
+        ],
+    }
+    inputs = InstallationProblem((Interval(NOW, 2, 0.3, 0, load_kwh=4),), (), (), (), 30000, 20000)
+    original = InputSnapshot("snapshot", "config", NOW, "measurement", "forecast", "prices", inputs)
+
+    def request(**options):
+        """Read the exact saved request and its projected lifecycle."""
+        return service.document(NOW, zone, **options)["vehicles"][0]["charging_request"]
+
+    def published(snapshot):
+        """Use the same typed snapshot serializer as an actual published plan."""
+        return {
+            "valid_until": (NOW + timedelta(hours=1)).isoformat(),
+            "input_snapshot": snapshot.record(),
+        }
+
+    first = service.prepare(original, None, NOW, zone)
+    previous = request()
+    assert previous["planning_status"] == "waiting"
+    assert request(calculating=first.ev_evidence)["planning_status"] == "calculating"
+    service.save_request(
+        {
+            "request_id": previous["id"],
+            "vehicle_id": CAR,
+            "expected_version": previous["version"],
+            "target_soc": 75,
+            "departure": previous["departure"],
+            "repeat_weekdays": [],
+        },
+        NOW,
+        zone,
+    )
+    assert (
+        request(plan=published(first), calculating=first.ev_evidence)["planning_status"]
+        == "waiting"
+    )
+    second = service.prepare(original, None, NOW, zone)
+    assert (
+        request(plan=published(first), calculating=second.ev_evidence)["planning_status"]
+        == "calculating"
+    )
+    plan = published(second)
+    assert request(plan=plan)["planning_status"] == "applied"
+    assert request(plan=published(uncontrolled_snapshot(second)))["planning_status"] == "waiting"
+    plan["input_snapshot"]["ev_evidence"][0].pop("request_version")
+    assert request(plan=plan)["planning_status"] == "waiting"
+    assert (
+        request(plan={**published(second), "valid_until": NOW.isoformat()})["planning_status"]
+        == "waiting"
+    )
+
+
 @pytest.mark.parametrize("expected_power, actual_power", [(0, 2300), (2300, 0), (2300, 1500)])
 def test_sustained_charging_deviation_requests_one_round_and_explains_recovery(
     service, expected_power, actual_power

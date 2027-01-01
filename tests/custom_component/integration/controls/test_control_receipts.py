@@ -561,7 +561,9 @@ def test_confirmed_receipt_does_not_override_newer_authority(monkeypatch, fields
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("result", ["closed", "superseded", "mismatch", "replaced"])
+@pytest.mark.parametrize(
+    "result", ["closed", "superseded", "mismatch", "release_mismatch", "replaced"]
+)
 def test_late_observation_result_respects_coordinator_and_identity_ownership(monkeypatch, result):
     """Discard closed or obsolete transfers while revoking commands on a genuine current mismatch."""
     from types import SimpleNamespace
@@ -569,6 +571,7 @@ def test_late_observation_result_respects_coordinator_and_identity_ownership(mon
 
     from custom_components.open_energy_planner.client import (
         InstallationMismatchError,
+        ReleaseMismatchError,
         SupersededInstallationExchangeError,
     )
 
@@ -594,6 +597,8 @@ def test_late_observation_result_respects_coordinator_and_identity_ownership(mon
                     raise SupersededInstallationExchangeError("Obsolete connection epoch")
                 if result == "mismatch":
                     raise InstallationMismatchError("Current connection identity changed")
+                if result == "release_mismatch":
+                    raise ReleaseMismatchError("Current app release changed")
                 return {"accepted": True, "config_revision": revision, "observations": {}}
 
             monkeypatch.setattr(coordinator.client, "observations", delayed)
@@ -612,9 +617,13 @@ def test_late_observation_result_respects_coordinator_and_identity_ownership(mon
                     coordinator.closed = False
             notify.assert_not_called()
             assert coordinator.observations is None
-            if result == "mismatch":
+            if expected_issue := {
+                "mismatch": "installation_identity_changed",
+                "release_mismatch": "release_mismatch",
+            }.get(result):
                 assert coordinator.schedule.plan is None
-                assert coordinator.issue == "installation_identity_changed"
+                assert coordinator.projection.command is None
+                assert coordinator.issue == expected_issue
             else:
                 assert coordinator.schedule.plan is original
                 assert coordinator.issue is None

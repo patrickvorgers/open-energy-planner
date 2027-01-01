@@ -99,8 +99,7 @@ Upgrade the app and integration from the same tested installation bundle. Keep
 the existing HA config entry, app data directory, pairing state and certificate.
 Stop the old app before replacing its files and restart Home Assistant to load
 the paired integration. A mismatched build cannot fetch or acknowledge a new
-plan. The integration withdraws previously accepted commands at their local
-validity boundary. After the paired restart, check the existing entry and entity
+plan. A confirmed mismatch immediately withdraws previously accepted commands. After the paired restart, check the existing entry and entity
 IDs, a newly accepted plan ID and the matching app acknowledgement. If rollback
 is required, restore both program versions from the same previous bundle.
 
