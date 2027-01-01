@@ -33,7 +33,7 @@ from open_energy_planner.contracts.wire import (
     parse_counters,
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
-from open_energy_planner.home_assistant.routes import authorized_recorder_peer
+from open_energy_planner.home_assistant.routes import TARIFF_SCRIPTS_PATH, authorized_recorder_peer
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.prices.adapters.home_assistant_tariffs import catalogue_document
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
@@ -274,7 +274,7 @@ class ContractAPI:
         app.router.add_post("/v1/contracts/preview", self.preview_contract)
         app.router.add_post("/v1/contracts/script-test", self.start_script_test)
         app.router.add_get("/v1/contracts/script-test/{request_id}", self.read_script_test)
-        app.router.add_post("/v1/ha/tariff-scripts", self.receive_tariff_scripts)
+        app.router.add_post(TARIFF_SCRIPTS_PATH, self.receive_tariff_scripts)
         app.router.add_put("/v1/contracts", self.configure_contract)
         app.router.add_get("/v1/bonus-counters", self.counter_settings)
         app.router.add_put("/v1/bonus-counters", self.configure_counters)

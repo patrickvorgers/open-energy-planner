@@ -29,6 +29,7 @@ from .home_assistant.routes import (
     MONTHLY_PEAK_PATH,
     PEER_AUTHORIZATION,
     PEER_ROUTES,
+    TARIFF_SCRIPTS_PATH,
 )
 from .supervisor import SupervisorAccess, SupervisorEndpoint, supervisor_access
 from .supervisor import connect as connect_supervisor
@@ -99,7 +100,7 @@ async def _forward_peer_request(request, session, upstream, token):
                 "Content-Type": "application/json",
                 **(
                     {PEER_AUTHORIZATION: request.headers["Authorization"]}
-                    if request.path in {HA_REQUESTS_PATH, MONTHLY_PEAK_PATH}
+                    if request.path in {HA_REQUESTS_PATH, MONTHLY_PEAK_PATH, TARIFF_SCRIPTS_PATH}
                     else {}
                 ),
                 **{
