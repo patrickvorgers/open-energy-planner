@@ -123,13 +123,25 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
             "ere_booking": evidence.summary(now) if evidence else None,
         }
 
+    def ev_document(now, zone, choices):
+        """Project the same request status on reads and acknowledged writes."""
+        planner = live.planner if live else None
+        active = planner.active if planner and planner.status == "calculating" else None
+        return service.document(
+            now,
+            zone,
+            choices,
+            repository.state["plan"],
+            calculating=active.ev_evidence if active else (),
+        )
+
     async def read_state():
         """Expose current evidence and the authoritative selection catalogue."""
         async with lock:
             now = datetime.now(UTC)
             choices = catalogue.choices.catalogue("ev", catalogue.value, now)
             return {
-                **service.document(now, timezone(), choices, repository.state["plan"]),
+                **ev_document(now, timezone(), choices),
                 **ere_document(now),
                 "catalogue": choices,
                 "energy_consumers": list(service.consumers.options),
@@ -207,7 +219,7 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
                     raise cancellation
                 return web.json_response(
                     {
-                        **service.document(now, zone, catalogue.value, repository.state["plan"]),
+                        **ev_document(now, zone, catalogue.value),
                         **ere_document(now),
                     }
                 )

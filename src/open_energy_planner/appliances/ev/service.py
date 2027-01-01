@@ -36,10 +36,12 @@ from open_energy_planner.appliances.ev.observations import (
 from open_energy_planner.appliances.ev.recognition import recognition_evidence, recognize
 from open_energy_planner.appliances.ev.requests import (
     REQUEST_HISTORY_PAGE_SIZE,
+    RequestPlanningStatus,
     active_request,
     advance_requests,
     cancel_request,
     departure,
+    planning_request_states,
     request_document,
     save_request,
 )
@@ -779,6 +781,7 @@ class EVService:
         return tuple(
             {
                 "work": asdict(work),
+                "request_version": digest(active_request(self.state, work.vehicle_id)),
                 **self._continuation_evidence(work, now, dispatch_lead),
                 "energy_entity": points[work.point_id]["energy_entity"],
                 "soc_reading": deepcopy(readings[work.vehicle_id]),
@@ -969,28 +972,35 @@ class EVService:
             "schedule": schedule,
         }
 
-    def _vehicle_documents(self, vehicle_names, readings, now, timezone):
+    def _vehicle_documents(self, vehicle_names, now, timezone, request_states):
         """Expose current requests and defaults alongside accepted vehicle measurements."""
-        return [
-            {
-                **car,
-                "name": vehicle_names.get(car["soc_entity"]) or "Vehicle",
-                "actual": readings.get(car["id"]),
-                "next_departure": (active_request(self.state, car["id"]) or {}).get(
-                    "departure", departure(car, now, timezone).isoformat()
-                ),
-                "default_departure": departure(car, now, timezone).isoformat(),
-                "charging_request": request_document(active_request(self.state, car["id"])),
-            }
-            for car in self.state["vehicles"]
-        ]
+        readings = self.vehicle_readings(now)
+        vehicles = []
+        for car in self.state["vehicles"]:
+            vehicle_id = car["id"]
+            request = request_document(active_request(self.state, vehicle_id))
+            default_departure = departure(car, now, timezone).isoformat()
+            if request:
+                request["planning_status"] = request_states.get(
+                    request["version"], RequestPlanningStatus.WAITING
+                )
+            vehicles.append(
+                {
+                    **car,
+                    "name": vehicle_names.get(car["soc_entity"]) or "Vehicle",
+                    "actual": readings.get(vehicle_id),
+                    "next_departure": request["departure"] if request else default_departure,
+                    "default_departure": default_departure,
+                    "charging_request": request,
+                }
+            )
+        return vehicles
 
-    def document(self, now, timezone, catalogue=None, plan=None):
+    def document(self, now, timezone, catalogue=None, plan=None, *, calculating=()):
         """Expose authoritative configuration, current session issues and explicit predicted shortfall."""
         names = source_names(catalogue)
         vehicle_names = vehicle_source_names(catalogue)
         live = {row["id"]: row for row in self.live(now)}
-        readings = self.vehicle_readings(now)
         works = {work.point_id: work for work in self.work(now, timezone)}
         confirmed = self.confirmed_power_deviations(now)
         current_revision = self.hard_revision(now, timezone)
@@ -1002,6 +1012,7 @@ class EVService:
         schedules = {row["point_id"]: row for row in plan.get("ev_schedule", [])} if usable else {}
         evidence = PointPlanEvidence(works, schedules, confirmed if usable else {})
         points = self._point_documents(names, live, evidence)
+        request_states = planning_request_states(now, plan, calculating)
         return {
             "configuration_version": self.configuration_version,
             "revision": current_revision,
@@ -1017,6 +1028,6 @@ class EVService:
                 for phases, stages in AC_EFFICIENCY_DEFAULTS.items()
             },
             "max_efficiency_stages": MAX_EFFICIENCY_STAGES,
-            "vehicles": self._vehicle_documents(vehicle_names, readings, now, timezone),
+            "vehicles": self._vehicle_documents(vehicle_names, now, timezone, request_states),
             "points": points,
         }

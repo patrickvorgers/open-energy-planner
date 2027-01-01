@@ -27,6 +27,14 @@ class RequestStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class RequestPlanningStatus(StrEnum):
+    """Describe whether the saved request is represented in current planning evidence."""
+
+    WAITING = "waiting"
+    CALCULATING = "calculating"
+    APPLIED = "applied"
+
+
 def departure(settings, now, timezone, weekdays=()):
     """Resolve the next HA-local departure, skipping nonexistent spring-forward times."""
     zone = ZoneInfo(timezone)
@@ -73,6 +81,23 @@ def request_document(request):
         **{field: request[field] for field in fields if field in request},
         "version": digest(request),
     }
+
+
+def planning_request_states(now, plan, calculating):
+    """Match saved request versions to current calculation and publication evidence."""
+    states = {
+        row["request_version"]: RequestPlanningStatus.CALCULATING
+        for row in calculating
+        if "request_version" in row
+    }
+    if plan and instant(plan["valid_until"]) > now:
+        evidence = (plan.get("input_snapshot") or {}).get("ev_evidence", ())
+        states.update(
+            (row["request_version"], RequestPlanningStatus.APPLIED)
+            for row in evidence
+            if "request_version" in row
+        )
+    return states
 
 
 def _creation_digest(body):
