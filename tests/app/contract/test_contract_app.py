@@ -13,6 +13,7 @@ from aiohttp import ClientSession, web
 from open_energy_planner.app import create_app
 from open_energy_planner.contracts import api as contract_api
 from open_energy_planner.contracts.storage import ContractStore
+from open_energy_planner.home_assistant.observation_wire import configuration_document
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.counters import CounterStore
@@ -29,11 +30,7 @@ from tests.database.support.archive import (
     read_plan,
     read_version,
 )
-from tests.ha_contract.test_observation_inputs import (
-    configuration,
-    configuration_document,
-    report_body,
-)
+from tests.ha_contract.support.observations import configuration, report_body
 
 
 @pytest.mark.parametrize("cancel_count", [1, 2])

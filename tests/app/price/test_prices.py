@@ -23,13 +23,13 @@ from open_energy_planner.prices.model import (
     PriceCoverage,
     PriceKind,
     PricePoint,
-    PriceSeries,
     PricesUnavailable,
     combine,
 )
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.activities import ActivityStore
+from tests.app.price.support.series import forecast, published
 from tests.database.support.archive import (
     corrupt_document,
     make_store,
@@ -43,44 +43,6 @@ NOW = datetime(2026, 10, 20, 0, tzinfo=UTC)
 def local(hour, minute=0):
     """Return an aware Amsterdam test clock converted to UTC."""
     return datetime(2026, 10, 20, hour, minute, tzinfo=ZoneInfo("Europe/Amsterdam")).astimezone(UTC)
-
-
-def published(day, now, *, value=0.2):
-    """Build a full final delivery day with real 23/24/25-hour bounds and quarter-hour prices."""
-    start, end = PublicationSchedule().bounds(day)
-    points = tuple(
-        PricePoint(
-            start + timedelta(minutes=15 * index),
-            start + timedelta(minutes=15 * (index + 1)),
-            value,
-            PriceKind.PUBLISHED,
-            15,
-        )
-        for index in range(int((end - start).total_seconds() / 900))
-    )
-    return PriceSeries("market_test", "NL", "EUR", now, now, None, points)
-
-
-def forecast(now=NOW):
-    """Provide 48 independent hourly price estimates, usable for six hours after issue."""
-    return PriceSeries(
-        "forecast_test",
-        "NL",
-        "EUR",
-        now,
-        now,
-        now + timedelta(hours=6),
-        tuple(
-            PricePoint(
-                now + timedelta(hours=index),
-                now + timedelta(hours=index + 1),
-                0.4,
-                PriceKind.FORECAST,
-                60,
-            )
-            for index in range(48)
-        ),
-    )
 
 
 @pytest.mark.parametrize("retained", [False, True])

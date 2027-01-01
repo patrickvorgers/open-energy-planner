@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -24,9 +24,9 @@ from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.activities import ActivityStore
 from tests.app.contract.support.http import CachedFuture
 from tests.app.contract.support.settings import settings
-from tests.app.price.test_prices import forecast, published
+from tests.app.price.support.series import forecast, published
 from tests.database.support.archive import make_store
-from tests.ha_contract.test_observation_inputs import configuration, report_body
+from tests.ha_contract.support.observations import configuration, report_body
 
 START = datetime(2027, 1, 1, 21, 35, tzinfo=UTC)
 
@@ -68,6 +68,7 @@ def test_epex_retry_keeps_regular_phase_after_restarting(tmp_path):
     """A late successful retry renews expiry while the original eight-hour phase survives."""
 
     async def scenario():
+        """Fail once and confirm the next regular poll stays on its initial phase."""
         start = START - timedelta(hours=6, minutes=35)
         adapter = Predictor()
         store = make_store(tmp_path, PriceStore)
@@ -114,6 +115,7 @@ def test_prepublication_margin_chooses_fallback_after_failed_early_refresh(tmp_p
     """Recreate the 22:35 failure and publish a validated plan using the alternate feed."""
 
     async def scenario():
+        """Keep the original EPEX receipt after a failed refresh, then solve with fallback."""
         incumbent = epex(START - timedelta(hours=2) + timedelta(seconds=18), hours=2)
         alternative = replace(
             forecast(START),
@@ -224,6 +226,45 @@ def test_publication_capture_reuses_original_cutoff(tmp_path, preferred_remainin
     )
 
 
+def test_report_during_solve_preserves_candidate_until_price_expiry(tmp_path):
+    """Keep the running solve when a later HA report fails only the next solve's margin."""
+    config = configuration()
+    clock = [START]
+    prices = PriceService("NL", None, None, make_store(tmp_path, PriceStore))
+    prices.series = (epex(START - timedelta(minutes=59, seconds=20), hours=1),)
+    contract = parse_contract(settings(), START - timedelta(hours=1))
+    publish = AsyncMock()
+
+    class HeldSolver:
+        """Hold an actual HiGHS solution while the normal report handler runs."""
+
+        async def solve(self, problem):
+            """Deliver a newer observation before returning the candidate to planning."""
+            result = await asyncio.to_thread(HighsSolver().solve, problem)
+            clock[0] += timedelta(seconds=12)
+            body = report_body(config, now=clock[0])
+            await live.receive_async(parse_report(body, config, clock[0]))
+            return result
+
+    coordinator = PlanningCoordinator(
+        PlanningService(HeldSolver(), clock=lambda: clock[0]), publish
+    )
+    basis = ContractBasisSource(CachedFuture(START), lambda: prices, lambda: contract)
+    live = LiveInputs(coordinator, Mock(), basis, clock=lambda: clock[0])
+    basis.price_publication_deadline = live.price_publication_deadline
+    live.configuration = config
+
+    async def scenario():
+        """Submit the initial report and let the held solve receive its newer measurement."""
+        await live.receive_async(parse_report(report_body(config, now=START), config, START))
+        await coordinator.wait()
+        publish.assert_awaited_once()
+        assert coordinator.reason == "validated"
+        assert live.replan_requested
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("operation", ("_source_selection", "PriceService"))
 def test_price_factory_drains_cancelled_startup(tmp_path, monkeypatch, operation):
     """Cancellation retains the price archive until its startup worker exits."""
@@ -261,6 +302,7 @@ def test_partial_replacement_keeps_original_valid_forecast(tmp_path):
     """Reject an incomplete replacement and keep its last complete durable receipt."""
 
     async def scenario():
+        """Preserve the full receipt when the newer source response has a gap."""
         adapter = Predictor()
         store = make_store(tmp_path, PriceStore)
         service = PriceService("NL", None, adapter, store)
@@ -283,6 +325,7 @@ def test_published_recovery_respects_retry_after_from_receipt(tmp_path, header, 
     """Use a valid provider delay or ordinary backoff without blocking the other source."""
 
     async def scenario():
+        """Check published-price retries around the response-relative backoff boundary."""
         start = START.replace(hour=13, minute=5)
         store = make_store(tmp_path, PriceStore)
         store.save((published(start.date(), start),))

@@ -28,9 +28,9 @@ from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVEN
 from tests.app.contract.support.http import CachedFuture
 from tests.app.contract.support.settings import settings
 from tests.app.installation.support.problems import installation_problem
-from tests.app.price.test_prices import published
+from tests.app.price.support.series import published
 from tests.ha_contract.support.metadata import setup_metadata
-from tests.ha_contract.test_observation_inputs import configuration
+from tests.ha_contract.support.observations import configuration
 
 TOKEN = "local-daily-price-test-0123456789abcdef"
 from tests.database.support.history_datasets import price_version_rows

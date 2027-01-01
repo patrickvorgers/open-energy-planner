@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
+from open_energy_planner.home_assistant.observation_wire import configuration_document
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 from open_energy_planner.optimization.domain import (
     DEFAULT_FINANCIAL_TOLERANCE,
@@ -27,12 +28,8 @@ from open_energy_planner.planning import CommandMapper
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.planning.solver_support import Solver
 from tests.database.support.archive import list_plans, read_plan, read_state
-from tests.ha_contract.test_observation_inputs import (
-    basis,
-    configuration,
-    configuration_document,
-    report_body,
-)
+from tests.ha_contract.support.observations import configuration, report_body
+from tests.ha_contract.test_observation_inputs import basis
 
 TOKEN = "local-test-only-0123456789abcdef"
 

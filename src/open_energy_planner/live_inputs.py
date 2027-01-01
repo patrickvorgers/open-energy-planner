@@ -38,6 +38,7 @@ MEASUREMENT_BLOCKERS = frozenset(
 )
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
+MINIMUM_PRICE_PUBLICATION_MARGIN = timedelta(seconds=30)
 BOUNDARY_RETRY_REASONS = (
     "stale_input",
     "input_expired_during_solve",
@@ -355,7 +356,9 @@ class LiveInputs:
 
     def refresh(self, *, force=False):
         """Validate every capture and latch material changes for the scheduler."""
-        self._install(self._prepare(self._capture()), force=force)
+        captured = self._capture_refresh()
+        if captured is not None:
+            self._install(self._prepare(captured), force=force)
 
     async def run(self, lock, *, sleep=asyncio.sleep):
         """Drive the live schedule independently of API traffic and provider polling."""
@@ -431,7 +434,9 @@ class LiveInputs:
         lock protects the domain services borrowed by the preparation worker.
         Scheduled and recovery work skip installation when cancelled.
         """
-        captured = self._capture(price_cutoff=price_cutoff)
+        captured = self._capture_refresh(price_cutoff=price_cutoff)
+        if captured is None:
+            return None
         worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
         cancellation = None
         while True:
@@ -448,6 +453,28 @@ class LiveInputs:
         if cancellation is not None:
             raise cancellation
         return retry_at
+
+    def _capture_refresh(self, *, price_cutoff=None):
+        """Defer new work if only the next solve's tariff margin prevents a usable capture."""
+        captured = self._capture(price_cutoff=price_cutoff)
+        if (
+            price_cutoff is None
+            and isinstance(captured, InputsUnavailable)
+            and str(captured) == "tariff_coverage_gap"
+            and self._active_round_has_prices()
+        ):
+            self.replan_requested = True
+            return None
+        return captured
+
+    def _active_round_has_prices(self):
+        """Keep the original candidate eligible while its pricing can still be revalidated."""
+        if not self.planner.busy:
+            return False
+        active = self.planner.active
+        if active is None or active.price_cutoff is None or not active.current_at(self.clock()):
+            return False
+        return not isinstance(self._capture(price_cutoff=active.price_cutoff), InputsUnavailable)
 
     def _capture(self, *, price_cutoff=None):
         """Capture coherent nonblocking source views before yielding the event loop.
@@ -610,7 +637,7 @@ class LiveInputs:
         """Reserve recent comparable solve time, or thirty seconds during startup."""
         snapshot = self.current_snapshot
         estimate = self.estimate_round_duration(snapshot, now) if snapshot else timedelta(0)
-        return now + max(timedelta(seconds=30), estimate)
+        return now + max(MINIMUM_PRICE_PUBLICATION_MARGIN, estimate)
 
     def _short_interval_retry(self, snapshot, current, boundary, *, force):
         """Avoid starting scheduled work that is likely to outlast the first physical step."""

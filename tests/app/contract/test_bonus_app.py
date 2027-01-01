@@ -7,18 +7,17 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aiohttp import ClientSession
 
+from open_energy_planner.home_assistant.observation_wire import (
+    configuration_document,
+    parse_configuration,
+)
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.http import running
 from tests.app.contract.support.settings import settings
 from tests.app.history.support.http_bonus import annual_bonus_settings
 from tests.app.planning.test_live_app import wait_ready
 from tests.database.support.archive import read_current, read_plan
-from tests.ha_contract.test_observation_inputs import (
-    configuration,
-    configuration_document,
-    parse_configuration,
-    report_body,
-)
+from tests.ha_contract.support.observations import configuration, report_body
 
 
 async def _install_limited_bonus(session, url, contract):

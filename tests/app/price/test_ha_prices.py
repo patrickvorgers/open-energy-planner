@@ -14,7 +14,7 @@ from open_energy_planner.prices.model import PricesUnavailable
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.activities import ActivityStore
-from tests.app.price.test_prices import published
+from tests.app.price.support.series import published
 from tests.database.support.archive import make_store
 
 

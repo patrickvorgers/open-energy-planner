@@ -10,7 +10,10 @@ from aiohttp import ClientSession
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.contracts.bonus_history import BonusHistory
 from open_energy_planner.contracts.wire import parse_contract
-from open_energy_planner.home_assistant.observation_wire import parse_configuration
+from open_energy_planner.home_assistant.observation_wire import (
+    configuration_document,
+    parse_configuration,
+)
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.http import running
 from tests.app.history.support.http_bonus import annual_bonus_settings
@@ -22,11 +25,7 @@ from tests.database.support.archive import (
     read_document,
     read_plan,
 )
-from tests.ha_contract.test_observation_inputs import (
-    configuration,
-    configuration_document,
-    report_body,
-)
+from tests.ha_contract.support.observations import configuration, report_body
 
 
 async def prepare(session, url, *, draft=False, multiple=False, statistics=True):

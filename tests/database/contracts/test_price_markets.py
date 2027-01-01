@@ -16,7 +16,7 @@ from open_energy_planner.prices.source_selection import SourceSelection
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
-from tests.app.price.test_prices import forecast
+from tests.app.price.support.series import forecast
 from tests.database.contracts.test_jeroen_prices import make_selection
 
 NOW = datetime(2026, 10, 27, tzinfo=UTC)
