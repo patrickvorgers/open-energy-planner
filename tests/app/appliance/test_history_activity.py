@@ -1,8 +1,10 @@
 """History activity distinguishes examined coverage from actual usable paired measurements."""
 
 import asyncio
+import sys
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from threading import get_ident
 
 import pytest
 from aiohttp import web
@@ -177,6 +179,40 @@ def test_history_activity_recovers_only_for_real_usable_intervals(service, opera
     asyncio.run(scenario())
 
 
+def test_learning_round_request_uses_startup_import(service, monkeypatch):
+    """An authenticated report must never trigger the feature import on the app loop."""
+
+    async def scenario():
+        events = Events(ActivityStore(service.documents.engine))
+        app = web.Application()
+        app[EVENTS] = events
+        register_appliance_routes(app, service)
+        main_thread = get_ident()
+
+        handler_module = "open_energy_planner.appliances.cycles.learning_round"
+
+        class CheckImportThread:
+            """Observe a cold lookup without interfering with normal module resolution."""
+
+            def find_spec(self, fullname, path=None, target=None):
+                """The first report must not load this module on the app loop."""
+                if fullname == handler_module:
+                    assert get_ident() != main_thread, "Cold learning import on the app loop"
+
+        try:
+            async with TestClient(TestServer(app)) as client:
+                report = {"id": "3" * 32, "results": {ENTITY: "completed"}}
+                with monkeypatch.context() as patched:
+                    patched.delitem(sys.modules, handler_module, raising=False)
+                    patched.setattr(sys, "meta_path", [CheckImportThread(), *sys.meta_path])
+                    result = await _submit_history(client, "learning_round", report, events)
+                assert result["state"] == "completed"
+        finally:
+            await events.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("operation", "resolution", "progress_field", "advanced_edge"),
     [
@@ -234,5 +270,59 @@ def test_history_activity_skips_replayed_checkpoint_without_batch_metadata(
             assert service.state["devices"][ENTITY][progress_field] == progress
         finally:
             await events.close()
+
+    asyncio.run(scenario())
+
+
+def test_daily_round_groups_imports_and_failure_into_one_activity(service):
+    """Suppress individual uploads and publish the failed source once through Activity."""
+
+    async def scenario():
+        events = Events(ActivityStore(service.documents.engine))
+        app = web.Application()
+        app[EVENTS] = events
+        register_appliance_routes(app, service)
+        async with TestClient(TestServer(app)) as client:
+            now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+            cursor = events.cursor
+            for resolution in ("hour", "5minute"):
+                payload = {
+                    "entity_id": ENTITY,
+                    "power_entity": POWER,
+                    "rows": [],
+                    "synthetic": True,
+                    "resolution": resolution,
+                    "daily_until": now.isoformat(),
+                }
+                async with client.post("/v1/appliances/history", json=payload) as response:
+                    assert response.status == 200
+                    assert (await response.json())["result"] is False
+            assert not [
+                event for event in events.changes(cursor)["events"] if event["topic"] == "activity"
+            ]
+            report = {
+                "id": "0" * 32,
+                "results": {"sensor.removed_energy": "completed", ENTITY: "failed"},
+            }
+            result = await _submit_history(client, "learning_round", report, events)
+            assert result["title"] == "Learn appliance profiles"
+            assert result["state"] == "failed"
+            assert result["detail"] == "Washer: Failed"
+            assert result["context"]["appliance_results"] == [
+                {"label": "Washer", "outcome": "failed"}
+            ]
+            cursor = events.cursor
+            async with client.post("/v1/appliances/learning_round", json=report) as response:
+                assert response.status == 200
+            assert events.cursor == cursor
+            empty_round = {"id": "1" * 32, "results": {ENTITY: "skipped"}}
+            skipped = await _submit_history(client, "learning_round", empty_round, events)
+            assert skipped["state"] == "skipped"
+            assert ("appliances", "history") in events.failed
+            async with client.post(
+                "/v1/appliances/learning_round", json={**empty_round, "id": "z" * 32}
+            ) as response:
+                assert response.status == 400
+        await events.close()
 
     asyncio.run(scenario())

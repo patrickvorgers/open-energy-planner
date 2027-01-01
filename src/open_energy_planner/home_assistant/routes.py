@@ -44,6 +44,7 @@ PEER_ROUTES = {
     ("GET", "/v1/appliances"),
     ("GET", "/v1/consumers"),
     ("POST", "/v1/appliances/history"),
+    ("POST", "/v1/appliances/learning_round"),
     ("POST", "/v1/appliances/history_scan"),
     ("POST", "/v1/appliances/hourly_history"),
     ("POST", "/v1/appliances/fine_history"),

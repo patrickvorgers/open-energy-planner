@@ -131,7 +131,7 @@ def _reported_at(hass, identity, rows):
     return current.last_reported.isoformat()
 
 
-def _bounded_history(coordinator, pair, synthetic, result):
+def _bounded_history(coordinator, pair, synthetic, result, *, observation_only=False):
     """Build the raw history report using native timestamps and a hard wire-size limit."""
     entity, power_entity = pair
     end = dt_util.utcnow()
@@ -153,6 +153,8 @@ def _bounded_history(coordinator, pair, synthetic, result):
         "limited": max(len(energy), len(power)) > MAX_RAW_STATES,
         "synthetic": synthetic,
     }
+    if observation_only:
+        body["observation_only"] = True
     if len(json.dumps(body, allow_nan=False).encode()) > MAX_RAW_BYTES:
         return None
     return body

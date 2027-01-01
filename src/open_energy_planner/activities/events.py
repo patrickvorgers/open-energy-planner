@@ -64,13 +64,9 @@ def public_context(value):
     """
     if not isinstance(value, dict):
         return {}
-    result = {}
+    result = _context_labels(value)
     if plan_id := _context_plan_id(value.get("plan_id")):
         result["plan_id"] = plan_id
-    if label := _context_label(value.get("label")):
-        result["label"] = label
-        if value.get("app_owned") is True:
-            result["app_owned"] = True
     for start_field, end_field in (("start", "end"), ("waiting_start", "waiting_end")):
         result.update(_context_range(value, start_field, end_field))
     generated = context_instant(value.get("plan_generated_at"))
@@ -81,6 +77,29 @@ def public_context(value):
     if strategy in ("minimize cost", "minimize consumption"):
         result["plan_strategy"] = strategy
     return result
+
+
+def _context_labels(value):
+    """Keep human display labels with their application ownership and device outcomes."""
+    result = {}
+    if label := _context_label(value.get("label")):
+        result["label"] = label
+        if value.get("app_owned") is True:
+            result["app_owned"] = True
+    if devices := _appliance_results(value.get("appliance_results")):
+        result["appliance_results"] = devices
+    return result
+
+
+def _appliance_results(value):
+    """Keep only producer-owned display names and recognized learning outcomes."""
+    if not isinstance(value, list):
+        return []
+    return [
+        {"label": _context_label(device.get("label")), "outcome": device["outcome"]}
+        for device in value
+        if isinstance(device, dict) and device.get("outcome") in ("completed", "failed", "skipped")
+    ]
 
 
 class Outcome(StrEnum):
@@ -281,12 +300,12 @@ class Events:
             with suppress(asyncio.CancelledError):
                 await self.writer
 
-    async def start(self, owner, kind, title, *, detail="", context=None):
+    async def start(self, owner, kind, title, *, detail="", context=None, identity=None):
         """Allocate one ID for an actual attempt, before the underlying work starts."""
         if owner not in self.health:
             self.availability(owner, Health.UNKNOWN, "Waiting for current module evidence.")
         row = {
-            "id": uuid4().hex,
+            "id": identity if identity is not None else uuid4().hex,
             "owner": owner,
             "kind": kind,
             "title": title,

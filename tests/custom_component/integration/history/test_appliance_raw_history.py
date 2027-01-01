@@ -20,7 +20,11 @@ from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 from sqlalchemy.exc import OperationalError
 
-from custom_components.open_energy_planner import appliance_history, appliance_raw_history
+from custom_components.open_energy_planner import (
+    appliance_history,
+    appliance_live,
+    appliance_raw_history,
+)
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import analyze
 from tests.app.appliance.raw_support import dense_raw_trace, raw_captures
@@ -628,7 +632,7 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                     steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
-            async def historical(coordinator, _device, source):
+            async def historical(coordinator, _device, source, *, daily=False):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
                 entity, _ = source.pair
                 steps.append((entity, "historical"))
@@ -648,11 +652,20 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 appliance_raw_history_future=None,
                 appliance_observer_session="native-fixture",
             )
+            reports = appliance_live.ApplianceLiveReports(coordinator)
+            reports._bind({(ENTITY, POWER), (other, POWER)})
+            await reports._recover([reports.sources[(entity, POWER)] for entity in (ENTITY, other)])
+            retrying = reports.sources[(ENTITY, POWER)]
+            assert retrying.recover and retrying.recovery_after > dt_util.utcnow()
+            assert not reports.sources[(other, POWER)].recover
+            await reports.close()
+            assert steps == [(ENTITY, "raw"), (other, "raw")]
+            steps.clear()
             await appliance_history.process(coordinator)
             assert steps == [
                 (entity, phase)
                 for entity in (ENTITY, other)
-                for phase in ("hour", "5minute", "raw", "historical")
+                for phase in ("hour", "5minute", "historical")
             ]
             assert raw_reads == [ENTITY, other, POWER]
             assert (charging, POWER) not in coordinator.appliance_history_attempts
@@ -825,6 +838,8 @@ def test_initial_history_scan_defers_pending_sources_while_planning(monkeypatch,
                     "options": [{"entity_id": value, "power_entity": POWER} for value in selected],
                     "selected": [{"entity_id": value} for value in selected],
                 }
+            if path == "/v1/appliances/learning_round":
+                return {"accepted": True}
             assert path == "/v1/appliances"
             return {"devices": [], "background_paused": paused and len(processed) >= pause_after}
 
@@ -832,6 +847,7 @@ def test_initial_history_scan_defers_pending_sources_while_planning(monkeypatch,
             """Complete precisely one source and set its normal next refresh deadline."""
             processed.append(key[0])
             coordinator.appliance_history_attempts[key] = now + timedelta(minutes=5)
+            return "completed"
 
         monkeypatch.setattr(appliance_history, "_refresh_source", refresh)
         coordinator = SimpleNamespace(
@@ -844,3 +860,257 @@ def test_initial_history_scan_defers_pending_sources_while_planning(monkeypatch,
         assert processed == list(selected)
 
     asyncio.run(scenario())
+
+
+def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeypatch):
+    """Three selected pairs share a daily round while a real HA state change bypasses its Recorder wait."""
+
+    async def scenario():
+        async with running_chain(live=True, recorder=True, fixture_devices=False) as (
+            hass,
+            _,
+            _,
+            _,
+        ):
+            names = ("washer", "dryer", "dishwasher")
+            pairs = [(f"sensor.{name}_energy", f"sensor.{name}_power") for name in names]
+            started, release = asyncio.Event(), asyncio.Event()
+            reported, reads, summaries, recoveries = [], [], [], []
+            now = dt_util.utcnow()
+            rows = [
+                {
+                    "entity_id": entity,
+                    "power_entity": power,
+                    "daily_learning": {
+                        "power_entity": power,
+                        "300": (now - timedelta(days=1, minutes=5)).isoformat(),
+                        "3600": (now - timedelta(days=1, hours=1)).isoformat(),
+                    },
+                }
+                for entity, power in pairs
+            ]
+
+            async def request(method, path, body=None):
+                """Expose the actual routes used by the two producers without a product token."""
+                if path == "/v1/consumers?view=settings":
+                    return {"options": rows, "selected": rows}
+                if path == "/v1/appliances":
+                    return {"devices": rows}
+                if path == "/v1/appliances/raw_history":
+                    reported.append(body)
+                if path == "/v1/appliances/learning_round":
+                    summaries.append(body)
+                    if len(summaries) == 1:
+                        raise OSError("Synthetic lost learning receipt")
+                return {}
+
+            native_capture = appliance_history.capture_range
+
+            def failing_metadata(_hass, *, statistic_ids):
+                """Raise the storage exception produced by the native Recorder query."""
+                assert statistic_ids == set(pairs[1])
+                raise OperationalError("read synthetic appliance statistics", {}, OSError())
+
+            monkeypatch.setattr(appliance_history, "get_metadata", failing_metadata)
+
+            async def range_read(_hass, pair, window):
+                """Block one Recorder lane, fail the next, then record the third."""
+                reads.append((pair, window))
+                if pair == pairs[0]:
+                    started.set()
+                    await release.wait()
+                if pair == pairs[1]:
+                    return await native_capture(_hass, pair, window)
+                return []
+
+            async def lookup(_coordinator, _device, _source, *, daily=False):
+                """Leave retained historical checkpoints to the separate Recorder fixtures."""
+                assert daily
+                return False
+
+            coordinator = SimpleNamespace(
+                hass=hass,
+                closed=False,
+                client=SimpleNamespace(request=request),
+                appliance_history_attempts={},
+                appliance_observer_session="daily-round-example",
+            )
+            monkeypatch.setattr(appliance_history, "capture_range", range_read)
+            monkeypatch.setattr(appliance_history, "historical", lookup)
+
+            async def recover(_coordinator, entity, power, synthetic):
+                """Count bounded recoveries independently of the ordinary state-driven uploader."""
+                recoveries.append((entity, power))
+                return {"limited": False, "energy_states": [], "power_states": []}
+
+            monkeypatch.setattr(appliance_live, "capture", recover)
+            reports = appliance_live.ApplianceLiveReports(coordinator)
+            await reports.sync()
+            await reports.recovery_task
+            assert set(recoveries) == set(pairs)
+            reports.debounce.cancel()
+            reports.debounce = None
+            reports.pending.clear()
+            task = asyncio.create_task(appliance_history.process(coordinator))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                entity, power = pairs[2]
+                hass.states.async_set(entity, "2", {"unit_of_measurement": "kWh"})
+                hass.states.async_set(power, "1200", {"unit_of_measurement": "W"})
+                await hass.async_block_till_done()
+                assert reports.debounce is not None
+                reports.debounce.cancel()
+                reports._send_pending()
+                await asyncio.wait_for(reports.upload_task, 2)
+                assert [body["entity_id"] for body in reported] == [entity]
+                assert reported[0]["power_states"][-1]["state"] == "1200"
+                assert reported[0]["observation_only"] is True
+                assert not task.done() and len(reads) == 1
+                hass.states.async_set(power, "unavailable", {"unit_of_measurement": "W"})
+                hass.states.async_set(power, "1100", {"unit_of_measurement": "W"})
+                await hass.async_block_till_done()
+                assert reports.sources[pairs[2]].recover
+                await reports.sync()
+                await reports.recovery_task
+                assert recoveries.count(pairs[2]) == 2
+                assert all(recoveries.count(pair) == 1 for pair in pairs[:2])
+            finally:
+                release.set()
+                await task
+                await reports.close()
+            assert len(reads) == 6
+            assert all(window.end - window.start < timedelta(days=3) for _, window in reads)
+            assert summaries[0]["results"] == {
+                pairs[0][0]: "skipped",
+                pairs[1][0]: "failed",
+                pairs[2][0]: "skipped",
+            }
+            await appliance_history.process(coordinator)
+            assert summaries == [summaries[0], summaries[0]]
+            assert len(reads) == 6
+
+    asyncio.run(scenario())
+
+
+def test_failed_backfill_is_eligible_without_rereading_daily_windows():
+    """Keep durable history failures eligible after restart without repeating recent work."""
+    now = datetime.fromisoformat("2027-01-01T10:00:00+00:00")
+    pair = {"entity_id": ENTITY, "power_entity": POWER}
+    device = {
+        **pair,
+        "daily_learning": {"300": now.isoformat(), "3600": now.isoformat()},
+        "history_import": {"phase": "completed"},
+        "fine_import": {"phase": "failed"},
+    }
+    consumers = {"options": [pair], "selected": [pair]}
+    coordinator = SimpleNamespace(closed=False, appliance_history_attempts={})
+    assert not appliance_history._daily_windows(device, now)
+    assert list(
+        appliance_history._due_sources(coordinator, consumers, {"devices": [device]}, now)
+    ) == [((ENTITY, POWER), device)]
+
+
+@pytest.mark.parametrize("hour_failed", [False, True])
+def test_daily_fine_scan_advances_older_cursor_after_forward_catchup(monkeypatch, hour_failed):
+    """Run one round through the native adapter and the app's two real scan cursors."""
+    from tests.custom_component.integration.history import recorder_appliance_evidence as fixtures
+
+    async def scenario():
+        async with running_chain(live=True, recorder=True, fixture_devices=False) as (
+            hass,
+            entry,
+            _url,
+            _root,
+        ):
+            entity, power = "sensor.backfill_energy", "sensor.backfill_power"
+            pair = (entity, power)
+            coordinator = entry.runtime_data
+            await fixtures.configure_hourly_washer(hass, entry, entity, power)
+            await fixtures.select_hourly_washer(hass, coordinator, entity, power)
+            now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+            previous_end = now - timedelta(days=1, hours=1)
+            start = previous_end - timedelta(days=14)
+            for resolution in ("hour", "5minute"):
+                await appliance_history._report_history_scan(
+                    coordinator.client,
+                    pair,
+                    "processing",
+                    start=start.isoformat(),
+                    end=previous_end.isoformat(),
+                    resolution=resolution,
+                )
+            reads = []
+
+            async def read(_hass, _pair, window):
+                reads.append(window.period)
+                if hour_failed and window.period == "hour":
+                    raise TimeoutError("Synthetic hourly batch timeout")
+                return []
+
+            monkeypatch.setattr(appliance_history, "capture_range", read)
+            [device] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
+            work = appliance_history.historical(
+                coordinator, device, appliance_history.HistorySource(pair, False, now), daily=True
+            )
+            result = await appliance_history._learning_step(work)
+            assert (result is None) is hour_failed
+            [updated] = (await coordinator.client.request("GET", "/v1/appliances"))["devices"]
+            fine = updated["fine_import"]
+            assert reads == ["hour", "5minute", "5minute"]
+            if hour_failed:
+                assert updated["history_import"]["phase"] == "failed"
+            assert instant(fine["forward_cursor"]) == now - timedelta(hours=1)
+            assert instant(fine["cursor"]) == previous_end - timedelta(days=7)
+
+    asyncio.run(scenario())
+
+
+def test_completed_source_survives_inter_source_status_error(monkeypatch):
+    """Keep the original partial result from a failed round for the next delivery."""
+    pair = {"entity_id": ENTITY, "power_entity": POWER}
+    second = {"entity_id": "sensor.second_energy", "power_entity": POWER}
+    reports = []
+    status_reads = 0
+
+    async def request(_method, path, body=None):
+        nonlocal status_reads
+        if path.startswith("/v1/consumers"):
+            return {"options": [pair, second], "selected": [pair, second]}
+        if path == "/v1/appliances":
+            status_reads += 1
+            if status_reads == 2:
+                raise OSError("Synthetic inter-source status read failure")
+            return {"devices": [], "background_paused": status_reads > 2}
+        reports.append(body)
+        return {"accepted": True}
+
+    async def complete(_coordinator, source, _device, _now):
+        assert source == (ENTITY, POWER)
+        return "completed"
+
+    monkeypatch.setattr(appliance_history, "_refresh_source", complete)
+    coordinator = SimpleNamespace(
+        closed=False, client=SimpleNamespace(request=request), appliance_history_attempts={}
+    )
+    with pytest.raises(OSError, match="Synthetic inter-source"):
+        asyncio.run(appliance_history.process(coordinator))
+    pending = coordinator.pending_appliance_learning
+    assert pending["results"] == {ENTITY: "completed"}
+    asyncio.run(appliance_history.process(coordinator))
+    assert reports == [pending]
+    assert coordinator.pending_appliance_learning is None
+
+
+def test_live_frame_byte_limit_includes_observation_flag(monkeypatch):
+    """Reject the same payload when the live transport flag would exceed its byte limit."""
+    now = datetime.fromisoformat("2027-01-01T10:00:00+00:00")
+    monkeypatch.setattr(dt_util, "utcnow", lambda: now)
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(states={}), appliance_observer_session="byte-limit"
+    )
+    reports = appliance_live.SourceReports((ENTITY, POWER))
+    frame = appliance_raw_history._bounded_history(
+        coordinator, reports.pair, False, {ENTITY: [], POWER: []}
+    )
+    monkeypatch.setattr(appliance_raw_history, "MAX_RAW_BYTES", len(json.dumps(frame).encode()))
+    assert reports.report(coordinator, False) is None
