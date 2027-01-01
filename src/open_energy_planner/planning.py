@@ -1456,10 +1456,7 @@ class PlanningCoordinator:
             state = Outcome.COMPLETED
             detail = "A validated plan was published."
             if avoided_expiring_prices:
-                sources = ", ".join(avoided_expiring_prices)
-                detail += (
-                    f" Used alternative prices because {sources} would expire before publication."
-                )
+                detail = "A validated plan was published using alternative prices because the original prices were close to expiry."
         elif result.calculation_reason == "interrupted":
             state = Outcome.INTERRUPTED
         elif self.closed:

@@ -763,7 +763,12 @@ def test_json_transport_bounds_requests_and_refuses_redirects(status, method):
             """Return a deliberately fragmented valid body or the explicit HTTP failure."""
             assert "Authorization" not in request.headers
             if status != 200:
-                return web.Response(status=status, headers={"Location": "http://127.0.0.1:1/never"})
+                headers = (
+                    {"Location": "http://127.0.0.1:1/never"}
+                    if status == 302
+                    else {"Retry-After": "2400"}
+                )
+                return web.Response(status=status, headers=headers)
             response = web.StreamResponse()
             await response.prepare(request)
             await response.write(b'{"entries":')
@@ -785,8 +790,10 @@ def test_json_transport_bounds_requests_and_refuses_redirects(status, method):
                 if status == 200:
                     assert await getattr(client, method)(url, {}) == {"entries": []}
                 else:
-                    with pytest.raises(PricesUnavailable, match=f"price_http_{status}"):
+                    with pytest.raises(PricesUnavailable, match=f"price_http_{status}") as failure:
                         await getattr(client, method)(url, {})
+                    expected = timedelta(minutes=40) if status == 429 else None
+                    assert failure.value.retry_after == expected
         finally:
             await runner.cleanup()
 

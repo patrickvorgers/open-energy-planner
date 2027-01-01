@@ -2421,6 +2421,7 @@ export const dutch = {
     "Archive daily forecast": "Dagelijkse voorspelling archiveren",
     "Blocked since": "Geblokkeerd sinds",
     "Calculate energy plan": "Energieplan berekenen",
+    "A validated plan was published using alternative prices because the original prices were close to expiry.": "Er is een gevalideerd plan gepubliceerd met alternatieve prijzen, omdat de oorspronkelijke prijzen bijna verliepen.",
     "Change location": "Locatie wijzigen",
     "Charge point {0}": "Laadpunt {0}",
     "Chart calendar days": "Kalenderdagen van de grafiek",

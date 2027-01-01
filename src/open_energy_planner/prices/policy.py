@@ -29,6 +29,15 @@ MAE_THRESHOLD_TOLERANCE = 1e-12
 
 
 @dataclass(frozen=True)
+class ForecastRefreshClock:
+    """Bind the schedule phase and latest receipt to the accepted immutable version."""
+
+    anchor: datetime
+    received_at: datetime
+    version: str
+
+
+@dataclass(frozen=True)
 class ForecastRefreshSchedule:
     """Declare a provider's regular polling interval and recovery delays."""
 

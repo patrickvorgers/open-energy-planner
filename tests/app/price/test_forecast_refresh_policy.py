@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from open_energy_planner.activities.events import Events
 from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.wire import parse_contract
 from open_energy_planner.home_assistant.observation_wire import parse_report
@@ -17,6 +18,7 @@ from open_energy_planner.prices.model import PricesUnavailable
 from open_energy_planner.prices.policy import ForecastRefreshSchedule
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from tests.app.contract.support.http import CachedFuture
 from tests.app.contract.support.settings import settings
 from tests.app.price.test_prices import forecast, published
@@ -152,10 +154,20 @@ async def assert_published_fallback(prices):
     assert {row.source_id for row in updated.tariff_evidence} == {"forecast_test"}
     publish = AsyncMock()
     coordinator = PlanningCoordinator(planning, publish)
-    coordinator.submit(assembler.build(config, report, updated, START))
-    await coordinator.wait()
-    publish.assert_awaited_once()
-    assert coordinator.reason == "validated"
+    coordinator.events = Events(ActivityStore(prices.store.documents.engine), lambda: clock[0])
+    try:
+        coordinator.submit(assembler.build(config, report, updated, START))
+        await coordinator.wait()
+        publish.assert_awaited_once()
+        assert coordinator.reason == "validated"
+        details = [
+            frame["value"]["detail"]
+            for frame in coordinator.events.replay
+            if frame["topic"] == "activity" and frame["value"]["state"] == "completed"
+        ]
+        assert len(details) == 1 and "using alternative prices" in details[0]
+    finally:
+        await coordinator.events.close()
 
     prices.series = tuple(row for row in prices.series if row.source_id == "epex_predictor")
     with pytest.raises(InputsUnavailable, match="tariff_coverage_gap") as unavailable:

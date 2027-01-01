@@ -42,6 +42,7 @@ from .policy import (
     MIN_RELATIVE_MAE_IMPROVEMENT,
     MIN_SETTLED_DAYS,
     REQUIRED_CONSECUTIVE_ASSESSMENTS,
+    ForecastRefreshClock,
     PublicationSchedule,
 )
 
@@ -77,6 +78,7 @@ def price_failure_reason(error):
         "home_assistant_prices_pending": "Home Assistant prices have not arrived yet",
         "published_day_incomplete": "the provider's delivery day is incomplete",
         "price_forecast_expired": "the provider forecast has expired",
+        "forecast_replacement_incomplete": "the replacement would shorten the usable price horizon",
         "price_response_unavailable": "the provider request could not be read",
         "price_response_too_large": "the provider response exceeded its size limit",
         "source_identity_mismatch": "the provider area or currency does not match",
@@ -128,11 +130,11 @@ class PriceStore(Protocol):
         """Load cached normalized responses. Preserve their original issue/receipt times."""
         ...
 
-    def load_refresh_anchors(self, market_area: str) -> dict[str, datetime]:
+    def load_refresh_clocks(self, market_area: str) -> dict[str, ForecastRefreshClock]:
         """Restore the regular polling phase for this configured market."""
         ...
 
-    def save(self, series: tuple[PriceSeries, ...], *, refresh_anchors=None) -> None:
+    def save(self, series: tuple[PriceSeries, ...], *, refresh_clocks=None) -> None:
         """Preserve immutable versions and atomically replace current references."""
         ...
 
@@ -237,9 +239,9 @@ class PriceService:
         self.attempts = {}
         self.corrections = set()
         self.forecast_attempts = {}
-        self.forecast_anchors = self._restore_refresh_anchors(store)
+        self.forecast_clocks = self._restore_refresh_clocks(store)
         previous_forecasts = [
-            source.received_at
+            self._refresh_clock(source).received_at
             for source in self.series
             if source.points[0].kind is PriceKind.FORECAST
         ]
@@ -279,10 +281,10 @@ class PriceService:
             )
         return accepted
 
-    def _restore_refresh_anchors(self, store):
+    def _restore_refresh_clocks(self, store):
         """Bootstrap legacy schedules from receipts while leaving price validity untouched."""
         try:
-            return store.load_refresh_anchors(self.market_area)
+            return store.load_refresh_clocks(self.market_area)
         except (AttributeError, ValueError, OSError, TypeError, KeyError):
             return {}
 
@@ -507,8 +509,8 @@ class PriceService:
             raise PricesUnavailable("price_source_limit")
         if day is None:
             self._require_retained_forecast_coverage(candidate, proposed)
-        anchors = self._new_refresh_anchors(candidate) if remember_anchor else None
-        options = {"refresh_anchors": (self.market_area, anchors)} if anchors is not None else {}
+        clocks = self._refresh_clock_update(candidate) if remember_anchor else None
+        options = {"refresh_clocks": (self.market_area, clocks)} if clocks is not None else {}
         async with self.persistence_lock:
             writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed, **options))
             try:
@@ -518,8 +520,8 @@ class PriceService:
                 await asyncio.gather(writer, return_exceptions=True)
                 raise
             self.series = proposed
-            if anchors is not None:
-                self.forecast_anchors = anchors
+            if clocks is not None:
+                self.forecast_clocks = clocks
             self.issues.pop("cache", None)
 
     def _require_retained_forecast_coverage(self, candidate, proposed):
@@ -532,14 +534,19 @@ class PriceService:
         if replacement.covered_until < current.covered_until:
             raise PricesUnavailable("forecast_replacement_incomplete")
 
-    def _new_refresh_anchors(self, candidate):
-        """Keep the original phase when replacement receipts arrive after a retry."""
-        source_id = candidate.source_id
-        if source_id in self.forecast_anchors:
-            return None
-        previous = self._accepted_forecast(source_id)
-        anchor = previous.received_at if previous is not None else candidate.received_at
-        return {**self.forecast_anchors, source_id: anchor}
+    def _refresh_clock_update(self, candidate):
+        """Keep the regular phase even after a retry or a receipt of identical model data."""
+        previous = self._accepted_forecast(candidate.source_id)
+        anchor = self._refresh_clock(previous).anchor if previous else candidate.received_at
+        clock = ForecastRefreshClock(anchor, candidate.received_at, candidate.version)
+        return {**self.forecast_clocks, candidate.source_id: clock}
+
+    def _refresh_clock(self, source):
+        """Use only the scheduling record bound to the restored source revision."""
+        clock = self.forecast_clocks.get(source.source_id)
+        if clock and clock.version == source.version and clock.anchor <= clock.received_at:
+            return clock
+        return ForecastRefreshClock(source.received_at, source.received_at, source.version)
 
     def _retain_other_published_series(self, candidate, day):
         """Require complete daylight-aware coverage before replacing one published day."""
@@ -772,7 +779,9 @@ class PriceService:
         elif self.forecasts_for_planning():
             due = self._market_forecast_due(key, accepted, schedule, now)
         else:
-            previous = attempted_at or (accepted.received_at if accepted else None)
+            previous = attempted_at or (
+                self._refresh_clock(accepted).received_at if accepted else None
+            )
             hours = (
                 FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
             )
@@ -798,8 +807,8 @@ class PriceService:
         if accepted is None:
             return now if attempted_at is None else attempted_at + schedule.retry
         cadence = schedule.cadence
-        receipt = accepted.received_at
-        anchor = self.forecast_anchors.get(accepted.source_id, receipt)
+        clock = self._refresh_clock(accepted)
+        receipt, anchor = clock.received_at, clock.anchor
         regular = anchor + ((receipt - anchor) // cadence + 1) * cadence
         if accepted.expires_at is None:
             due = regular
