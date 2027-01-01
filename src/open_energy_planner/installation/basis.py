@@ -5,7 +5,10 @@ from datetime import timedelta
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.home_assistant.observations import InputsUnavailable, PlanningBasis
-from open_energy_planner.installation.forecast_policy import FORECAST_MAX_AGE_MINUTES
+from open_energy_planner.installation.forecast_policy import (
+    FORECAST_MAX_AGE_MINUTES,
+    HOUSEHOLD_DEMAND_EXPIRY_SOURCE,
+)
 from open_energy_planner.solar.calculation.model import horizon, version
 
 from ..demand.basis import DemandEvidence
@@ -138,7 +141,7 @@ def _forecast_intervals(load, pv, sources, now):
 def _forecast_deadline(load, pv, source_ids):
     """Expire the basis with the earliest applicable forecast or demand-weather deadline."""
     maximum_age = timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
-    deadlines = [(load.freshness_at + maximum_age, "Household demand forecast")]
+    deadlines = [(load.freshness_at + maximum_age, HOUSEHOLD_DEMAND_EXPIRY_SOURCE)]
     if source_ids:
         deadlines.append((solar_forecast_deadline(pv), SOLAR_EXPIRY_SOURCE))
     if load.weather_valid_until is not None:

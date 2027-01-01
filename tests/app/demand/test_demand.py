@@ -659,6 +659,7 @@ def test_runtime_always_forecasts_and_keeps_unvalidated_ridge_in_shadow(tmp_path
 def test_live_demand_reuses_the_stored_issue_across_quarters(tmp_path):
     """A complete shared run covers moving plans until weather or the completed training day changes."""
     from open_energy_planner.demand.basis import forecast_usable
+    from open_energy_planner.installation.forecast_policy import forecast_refresh_due
     from tests.database.support.archive import list_documents
 
     store = make_store(tmp_path, DemandStore)
@@ -671,6 +672,11 @@ def test_live_demand_reuses_the_stored_issue_across_quarters(tmp_path):
     runtime.set_live_weather(temperatures, "a" * 64, now + timedelta(hours=6))
     assert runtime.install(runtime.build(runtime.job(now)), now)
     original = runtime.forecast
+    assert not forecast_refresh_due(original, now + timedelta(minutes=19, seconds=59))
+    refresh_at = now + timedelta(minutes=20)
+    assert forecast_refresh_due(original, refresh_at)
+    assert forecast_usable(runtime.configuration, original, refresh_at)
+    assert not forecast_usable(runtime.configuration, original, now + timedelta(minutes=30))
     path = "forecast-" + original.version + ".json"
     archive = store.documents.read(path)
     assert len(original.steps) == 72 * 4
@@ -953,7 +959,7 @@ def test_installation_rejects_unusable_demand_forecast_without_rewriting_it(tmp_
     assert rejected.value.retains_commands is (fault == "expired")
     if fault == "expired":
         assert rejected.value.block_text.expired_at == START
-        assert "Household demand forecast" in rejected.value.block_text.message
+        assert rejected.value.block_text.title == "Household demand forecast expired"
     else:
         assert rejected.value.block_text is None
     assert runtime.forecast == original

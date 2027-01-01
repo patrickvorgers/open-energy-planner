@@ -229,7 +229,7 @@ def _register_demand_worker(app, inputs, build):
         forecast_logger = BackgroundLog(_LOGGER, "Household demand forecast update")
         from .activities.events import Health, Outcome
         from .demand.basis import forecast_usable
-        from .installation.forecast_policy import next_update
+        from .installation.forecast_policy import forecast_refresh_due, next_update
 
         events.availability("demand", Health.UNKNOWN, "Waiting for a current consumption forecast.")
 
@@ -328,9 +328,12 @@ def _register_demand_worker(app, inputs, build):
             while True:
                 job = None
                 try:
-                    required = not forecast_usable(
-                        demand.configuration, demand.forecast, datetime.now(UTC)
-                    ) or bool(demand.store.issue)
+                    current = datetime.now(UTC)
+                    required = (
+                        not forecast_usable(demand.configuration, demand.forecast, current)
+                        or forecast_refresh_due(demand.forecast, current)
+                        or bool(demand.store.issue)
+                    )
                     with background_slot(inputs.live, required=required) as admitted:
                         if admitted:
                             job = await capture_forecast_job()

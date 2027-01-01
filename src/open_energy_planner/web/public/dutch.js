@@ -2863,6 +2863,8 @@ export const dutch = {
     "Price forecast source unavailable": "Bron van prijsvoorspelling niet beschikbaar",
     "No current forecast has been available from {0} for at least 24 hours. Planning can continue wherever prices from other sources are available.": "Er is al minstens 24 uur geen actuele prijsvoorspelling van {0}. De planner kan doorgaan voor perioden waarvoor andere bronnen prijzen leveren.",
     "Forecast or price input expired": "Voorspellings- of prijsinvoer is verlopen",
+    "Household demand forecast expired": "Voorspelling huishoudelijk verbruik verlopen",
+    "The household consumption forecast used by planning expired before the plan could be published. Planning retries automatically. If this keeps happening, check the household forecast in Forecast quality and its latest update in Activity.": "De voorspelling van het huishoudelijk verbruik verliep voordat het plan kon worden gepubliceerd. De planning probeert het automatisch opnieuw. Als dit blijft gebeuren, controleer dan de huishoudprognose bij Voorspellingskwaliteit en de laatste update bij Activiteit.",
     "Check planning inputs": "Planningsinvoer controleren",
     "Required planning measurement expired": "Vereiste planningsmeting is verlopen",
     "Home Assistant measurement report expired": "Home Assistant-meetrapport is verlopen",
