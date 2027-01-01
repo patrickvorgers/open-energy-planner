@@ -166,22 +166,28 @@ def _native_window(start, now, duration=timedelta()):
     return earliest <= start and start + duration <= latest
 
 
+def _bounded_provider(provider, observed):
+    """Drop aged-out history while preserving the original provider receipt and step boundaries."""
+    steps = []
+    earliest = observed - FORECAST_HISTORY_ALLOWANCE
+    for step in provider["steps"]:
+        start = datetime.fromisoformat(step["start"])
+        if start < earliest:
+            continue
+        if not _native_window(start, observed, timedelta(hours=step["duration_h"])):
+            return None
+        steps.append(step)
+    return {**provider, "steps": steps} if steps else None
+
+
 def _bounded_capture(groups):
     """Use the same observation time for the shared payload and each meter's coverage check."""
     observed = dt_util.utcnow()
-    bounded = [
-        group
-        for group in groups
-        if all(
-            _native_window(
-                datetime.fromisoformat(step["start"]),
-                observed,
-                timedelta(hours=step["duration_h"]),
-            )
-            for provider in group["providers"]
-            for step in provider["steps"]
-        )
-    ]
+    bounded = []
+    for group in groups:
+        providers = [_bounded_provider(provider, observed) for provider in group["providers"]]
+        if all(providers):
+            bounded.append({**group, "providers": providers})
     return {"observed_at": observed.isoformat(), "groups": bounded}
 
 

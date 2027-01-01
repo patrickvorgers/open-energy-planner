@@ -509,23 +509,33 @@ def test_unusable_open_meteo_forecast_keeps_other_meter_available(monkeypatch, d
 
 def test_temporary_solar_provider_failure_keeps_only_the_same_configuration_receipt(monkeypatch):
     """Retry reads without making old evidence fresh or carrying it across configuration changes."""
-    monkeypatch.setattr(dt_util, "utcnow", lambda: NOW)
+    observed = NOW
+    monkeypatch.setattr(dt_util, "utcnow", lambda: observed)
     solcast, meteo = solcast_entry(), open_meteo_entry()
     cache = open_meteo_cache()
+    oldest = NOW - timedelta(days=1)
+    cache.data.wh_period_15m[oldest] = 100
     hass = fixture_hass(solcast, meteo, meteo_cache=cache)
     bridge = SolarForecastBridge(hass)
     selected = [selection(hass, meteo.entry_id, meter="sensor.solar")]
 
     async def scenario():
         """Observe a real refresh, then the same provider's unsuccessful update."""
+        nonlocal observed
         await bridge.capture(selected, NOW)
         cache._last_successful_update = NOW
         cache.notify()
-        accepted = (await bridge.capture(selected, NOW))["groups"]
-        assert accepted[0]["providers"][0]["provider_refreshed_at"] == NOW.isoformat()
+        body = await bridge.capture(selected, NOW)
+        accepted = parse_ha_predictions(body, selected, NOW)["sensor.solar"][0]
+        assert accepted.steps[0].start == oldest
+        assert accepted.provider_refreshed_at == NOW
         cache.last_update_success = False
         cache.notify()
-        assert (await bridge.capture(selected, NOW + timedelta(minutes=5)))["groups"] == accepted
+        observed = NOW + timedelta(minutes=5)
+        body = await bridge.capture(selected, observed)
+        retained = parse_ha_predictions(body, selected, observed)["sensor.solar"][0]
+        assert retained.steps == accepted.steps[1:]
+        assert retained.provider_refreshed_at == NOW
         assert (await bridge.capture(selected, NOW + timedelta(hours=2)))["groups"] == []
         meteo.modified_at += timedelta(minutes=1)
         assert (await bridge.capture(selected, NOW + timedelta(minutes=10)))["groups"] == []

@@ -34,6 +34,7 @@ from .policy import (
     FORECAST_OUTAGE_NOTICE,
     FORECAST_REFRESH_INTERVAL_HOURS,
     FORECAST_REFRESH_PERIODS,
+    FORECAST_STANDBY_RETRY_HOURS,
     LEAD_BUCKET_COUNT,
     LEAD_BUCKET_HOURS,
     MAE_WINDOW_DAYS,
@@ -746,8 +747,10 @@ class PriceService:
         if self.issues.get(key) == "price_http_429":
             return attempted_at + timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
         if source_id not in used and not gap:
-            cadence = timedelta(hours=2 if key in self.issues else FORECAST_COMPARISON_HOURS)
-            return attempted_at + cadence
+            hours = (
+                FORECAST_STANDBY_RETRY_HOURS if key in self.issues else FORECAST_COMPARISON_HOURS
+            )
+            return attempted_at + timedelta(hours=hours)
         return self._active_forecast_due(
             source_id, attempted_at, overlap=gap or source_id in needed
         )
