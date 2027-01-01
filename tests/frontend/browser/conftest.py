@@ -374,6 +374,10 @@ def app_site(request, savings_now):
                 )
             finally:
                 repository.close()
+        if getattr(request, "param", None) == "island_plan":
+            from tests.frontend.browser.island_plan_fixture import seed as seed_island
+
+            seed_island(Path(directory))
         if getattr(request, "param", None) == "solar_boundaries":
             from tests.frontend.browser.solar_balance_fixture import seed as seed_solar
 

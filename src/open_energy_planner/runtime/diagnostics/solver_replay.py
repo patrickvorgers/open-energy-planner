@@ -205,6 +205,7 @@ def restore_problem(record):
         "connection_phases": None,
         "ev_phase_configured": False,
         "monthly_peak": None,
+        "islanded": False,
         **record,
     }
     for collection, defaults in (

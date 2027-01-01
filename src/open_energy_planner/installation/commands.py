@@ -17,7 +17,7 @@ from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
 from .grid_power_projection import grid_power_projection
 from .surplus_following import mark_solar_surplus_step
-from .validation import DEFAULT_VALIDATION_TOLERANCE
+from .validation import DEFAULT_VALIDATION_TOLERANCE, island_command_power
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -109,9 +109,11 @@ class _BatteryGroup:
             self.calibration_import[identity] = self.calibration_import.get(identity, 0) + imports
 
 
-def _battery_power_w(unit, battery, duration_h, calibration_charge):
+def _battery_power_w(unit, battery, duration_h, calibration_charge, *, islanded=False):
     """Round only the bounded final calibration charge before validating whole watts."""
     power = (battery.discharge_kwh - battery.charge_kwh) * WATTS_PER_KW / duration_h
+    if islanded and not unit.calibration_charge:
+        return island_command_power(power)
     if (
         calibration_charge
         and power <= 0
@@ -124,13 +126,15 @@ def _battery_power_w(unit, battery, duration_h, calibration_charge):
     return rounded
 
 
-def _battery_commands(units, batteries, interval, group, routes, *, grid_connected):
+def _battery_commands(units, batteries, interval, group, routes, *, grid_connected, islanded):
     """Map terminal DC energy to signed whole watts, keeping one calibration target per group."""
     commands = {}
     for battery in batteries:
         unit = units[battery.device_id]
         calibration_charge = unit.calibration_charge and battery.device_id in group.restricted
-        power = _battery_power_w(unit, battery, interval.duration_h, calibration_charge)
+        power = _battery_power_w(
+            unit, battery, interval.duration_h, calibration_charge, islanded=islanded
+        )
         if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
@@ -228,6 +232,7 @@ def _same_controls(previous, step, require_adjacency):
 def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
+    grid_connected = grid_connected and not problem.islanded
     units = {unit.device_id: unit for unit in problem.batteries}
     groups = _battery_groups(
         problem,
@@ -247,6 +252,7 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
             group,
             route,
             grid_connected=grid_connected,
+            islanded=problem.islanded,
         )
         _add_non_battery_commands(problem, flow, commands, interval.duration_h)
         step = {

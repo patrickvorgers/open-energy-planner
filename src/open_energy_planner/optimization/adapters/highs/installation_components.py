@@ -287,6 +287,7 @@ class BusBattery:
     """Own terminal limits, internal energy, reserve and exact whole-watt dispatch for one battery."""
 
     unit: BatteryState
+    islanded: bool = False
 
     def declare_variables(self, context):
         """Keep all storage variables isolated under this battery's stable identity."""
@@ -478,7 +479,11 @@ class BusBattery:
         power = context.native.addVariable(
             lb=-charge_cap,
             ub=discharge_cap,
-            type=highspy.HighsVarType.kInteger,
+            type=(
+                highspy.HighsVarType.kContinuous
+                if self.islanded and not self.unit.calibration_charge
+                else highspy.HighsVarType.kInteger
+            ),
             name=f"power:{self.unit.device_id}[{interval_index}]",
         )
         if self.unit.charge_soc_limits:

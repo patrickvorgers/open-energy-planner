@@ -178,6 +178,7 @@ class ProcessSolver:
         battery_directions=(),
         financial_tolerance=None,
         solver_budget_s=None,
+        worker_budget_s=None,
     ):
         """Offload child-process orchestration to a thread instead of blocking the event loop."""
         options = SolveOptions(
@@ -186,9 +187,10 @@ class ProcessSolver:
             battery_directions,
             financial_tolerance,
         )
-        result = await asyncio.to_thread(
-            self._run, problem, options.strategy, **self._primary_hints(options)
-        )
+        hints = self._primary_hints(options)
+        if worker_budget_s is not None:
+            hints["timeout_s"] = min(worker_budget_s, self._primary_timeout(options))
+        result = await asyncio.to_thread(self._run, problem, options.strategy, **hints)
         return result if self._shutdown.is_set() else await self._capture(problem, options, result)
 
     async def solve_with_ev_fallback(
