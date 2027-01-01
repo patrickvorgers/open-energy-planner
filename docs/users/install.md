@@ -322,24 +322,35 @@ Python installation, Dev Container or synthetic demonstration.
 
 ## Updates and existing installations
 
-Marketplace checks for updates to the OEP integration. Supervisor checks for
-updates to the OEP planner app from its own repository. Once Home Assistant offers
-the same release for both components, update them together.
-The Apps update can still show **Open Energy Planner** until the version that
-introduces the **Open Energy Planner App** name is installed.
+On Home Assistant OS, a running integration that supports coordinated updates can
+follow an update of either component when the planner app is paired from the
+official app store. Keep independent app auto-updates off. Back up Home
+Assistant and the planner data before updating. Back up any external database
+separately.
 
-1. Back up Home Assistant and the planner data, including the active database.
-   Back up an external database separately.
-2. In **Settings > Apps**, open the installed planner and select **Stop**.
-3. Open the [Updates page](https://my.home-assistant.io/redirect/updates/) in
-   Home Assistant and install the **Open Energy Planner Integration** update.
-   Apply the **Open Energy Planner App** update from its installed app page in **Settings > Apps**.
-4. Restart Home Assistant to load the new integration. Start the updated planner
-   and [verify the connection and loaded versions](#4-open-the-app-and-check-the-connection).
+| What you update first | What happens next |
+| --- | --- |
+| **Open Energy Planner Integration** in Marketplace | After Marketplace installs the integration files, OEP looks for the same app version in Supervisor and requests it when offered. If the app store is behind or offers a different version, OEP refreshes it once for this release. Supervisor can only install its current offer. |
+| **Open Energy Planner App** in Settings > Apps | The integration waits for the updated app to respond after startup. If the official Marketplace entry offers the exact newer release, OEP requests that version of the integration. If the offer is absent or different, OEP refreshes its Marketplace information once for this release. If the exact release is still missing, the update notification names it and OEP continues checking for it. |
+| An older integration without coordinated updates, a standalone Docker app or an administrator-managed installation | Update both components to the same release and build through their original channels. No automatic follow-up is started. |
 
-An in-place update retains the existing integration entry, virtual devices and
-planner data. Keep independent automatic updates off so the two components stay
-on the same release.
+Watch the Home Assistant notification for installation status. After the new
+integration files are installed, **restart Home Assistant Core** yourself to
+load them. If you restart before Marketplace finishes installing the files,
+check the installed version and restart again if the old integration is still
+loaded. OEP checks the result of earlier update requests before taking further
+action. If installation is uncertain, check **Settings > Marketplace** for the
+integration or **Settings > Apps** for the app.
+
+A release without a database schema change can resume after normal startup.
+An app schema upgrade can continue while Core restarts if the planner app and
+its database stay running. The app shows upgrade progress and keeps its normal
+planning API unavailable until startup succeeds. Leave the host, app and
+database running until the conversion ends. If startup fails, use the app's
+database upgrade recovery guidance. OEP only resumes the Home Assistant
+exchange after the app is ready and the loaded release and build agree. A
+confirmed mismatch withdraws integration commands. A same-version build
+mismatch requires the matching pair from the original update channel.
 
 These steps apply to the planner installed from the public app repository. An
 administrator-managed app can have a separate Supervisor identity and update

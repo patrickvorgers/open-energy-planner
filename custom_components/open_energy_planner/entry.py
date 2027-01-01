@@ -11,6 +11,7 @@ from .coordinator import PlanCoordinator
 from .ev_services import register_services as register_ev_services
 from .subentries import register_group_recovery, retire_empty_groups
 from .supervisor import register
+from .supervisor.marketplace import start as start_marketplace_updates
 
 
 async def setup_entry(hass, entry):
@@ -51,5 +52,6 @@ async def setup_entry(hass, entry):
 
     retire_empty_groups(coordinator)
     register_group_recovery(coordinator)
+    start_marketplace_updates(hass, entry)
     coordinator.start()
     return True
