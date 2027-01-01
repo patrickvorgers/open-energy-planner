@@ -1,9 +1,8 @@
 # deploy_on_ha.sh
 
 Deploy the Open Energy Planner app and integration to a personal Home Assistant host.
-This is an operator helper for a Synology/Docker app container. The app files are
-copied into the existing container, so Python dependencies still come from the
-container image. It is not part of the release workflow.
+This operator helper supports running Docker containers and recovery of stopped
+AMD64 Supervisor apps. It is not part of the release workflow.
 
 Run on the Home Assistant SSH terminal:
 
@@ -23,15 +22,20 @@ The script keeps all temporary files in a private per-run directory, detects the
 OEP container by name, including Supervisor names such as
 `app_35c3ba25_open_energy_planner`. If multiple containers match, including
 stopped ones, set `CONTAINER` to the app paired with the integration. The
-selected container must be running. The script backs up the installed app and
-integration before replacing them, restarts the container, verifies that the installed package
-imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
-failed deployment the backups stay in the printed temp directory for manual
-restore. It also updates `/config/custom_components/open_energy_planner`.
+helper copies app files into a running container and uses that image's Python
+dependencies. For a stopped Supervisor app, it requires the Home Assistant CLI,
+a matching image version, and a persistent `/data` mount. It builds a new image
+from the selected bundle, retains the previous image under a recovery tag, and
+starts the new image through Supervisor.
 
-The helper changes the running app container. If Supervisor recreates that
-container, it loads the original image again. Use the app store and Marketplace
-for permanent app and integration updates.
+The helper also installs the matching integration in
+`/config/custom_components/open_energy_planner`. It verifies the app's loaded
+build before printing `DEPLOY_DONE`. Restart Home Assistant Core to load the
+updated integration. Failed deployments retain the printed staging directory.
+
+Supervisor can recreate or rebuild an app. A recreation from the original image
+discards file overlays made to a running container. The store and Marketplace
+remain the supported channels for permanent release updates.
 
 In dev mode the script searches recent successful `checks.yaml` runs across branches
 in the Open Energy Planner repository. Automatic selection excludes fork runs.

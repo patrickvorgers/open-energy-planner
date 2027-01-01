@@ -28,9 +28,18 @@ if [ -z "$CONTAINER" ]; then
   exit 1
 fi
 RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER")
+HA_SLUG=""
 if [ "$RUNNING" != "true" ]; then
-  echo "OEP container $CONTAINER is stopped. Start it before deploying."
-  exit 1
+  if [[ "$CONTAINER" =~ ^(app|addon)_((local|[0-9a-f]+)_open_energy_planner)$ ]]; then
+    HA_SLUG="${BASH_REMATCH[2]}"
+  else
+    echo "OEP container $CONTAINER is stopped. Start it before deploying."
+    exit 1
+  fi
+  if ! command -v ha >/dev/null; then
+    echo "Stopped Supervisor apps must be deployed from the Home Assistant terminal."
+    exit 1
+  fi
 fi
 echo "Container: $CONTAINER"
 
@@ -180,32 +189,59 @@ if [ ! -f "$INT_NEW/manifest.json" ]; then
 fi
 set_version "$INT_NEW"
 
-echo "=== current build-info ==="
-docker exec "$CONTAINER" cat /app/src/open_energy_planner/build-info.json 2>/dev/null || true
+if [ -n "$HA_SLUG" ]; then
+  # Build from the tested payload so Supervisor can recreate the stopped app.
+  IMAGE=$(docker inspect -f '{{.Config.Image}}' "$CONTAINER")
+  OLD_IMAGE=$(docker inspect -f '{{.Image}}' "$CONTAINER")
+  DATA_MOUNT=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}{{end}}{{end}}' "$CONTAINER")
+  ARCH=$(docker image inspect -f '{{.Architecture}}' "$OLD_IMAGE")
+  if [[ "$IMAGE" != *":$VERSION" || ( "$DATA_MOUNT" != bind && "$DATA_MOUNT" != volume ) || "$ARCH" != amd64 ]]; then
+    echo "Cannot recover the stopped app without a matching image tag, persistent /data, and AMD64."
+    exit 1
+  fi
+  docker build --iidfile "$TMP_DIR/image-id" \
+    --label io.hass.arch=amd64 --label io.hass.type=app --label "io.hass.version=$VERSION" \
+    --label 'io.hass.name=Open Energy Planner App' \
+    --label 'io.hass.description=Local energy optimization for Home Assistant' \
+    --label "io.hass.url=https://github.com/$REPO" "$SRC_DIR"
+  NEW_IMAGE=$(cat "$TMP_DIR/image-id")
+  ROLLBACK_TAG="oep-deploy-previous:${TMP_DIR##*.}"
+  docker tag "$OLD_IMAGE" "$ROLLBACK_TAG"
+  echo "Previous image retained as $ROLLBACK_TAG."
+  docker tag "$NEW_IMAGE" "$IMAGE"
+  ha apps start "$HA_SLUG"
+  if [ "$(docker inspect -f '{{.Image}}' "$CONTAINER")" != "$NEW_IMAGE" ]; then
+    echo "Verification failed: Supervisor did not start the new image."
+    exit 1
+  fi
+else
+  echo "=== current build-info ==="
+  docker exec "$CONTAINER" cat /app/src/open_energy_planner/build-info.json 2>/dev/null || true
 
-# Keep a recoverable copy of the installed app before replacing it.
-APP_BACKUP="$TMP_DIR/app-backup"
-echo "Backing up installed app..."
-docker cp "$CONTAINER:$CONTAINER_PATH" "$APP_BACKUP"
+  # Keep a recoverable copy of the installed app before replacing it.
+  APP_BACKUP="$TMP_DIR/app-backup"
+  echo "Backing up installed app..."
+  docker cp "$CONTAINER:$CONTAINER_PATH" "$APP_BACKUP"
 
-restore_app() {
-  echo "Restoring previous app files..."
-  docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete || true
-  docker cp "$APP_BACKUP/." "$CONTAINER:$CONTAINER_PATH/" || true
-}
+  restore_app() {
+    echo "Restoring previous app files..."
+    docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete || true
+    docker cp "$APP_BACKUP/." "$CONTAINER:$CONTAINER_PATH/" || true
+  }
 
-echo "Replacing files in container..."
-if ! docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete; then
-  restore_app
-  exit 1
+  echo "Replacing files in container..."
+  if ! docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete; then
+    restore_app
+    exit 1
+  fi
+  if ! docker cp "$SRC_DIR/." "$CONTAINER:$CONTAINER_PATH/"; then
+    restore_app
+    exit 1
+  fi
+
+  echo "Restarting container..."
+  docker restart "$CONTAINER" >/dev/null
 fi
-if ! docker cp "$SRC_DIR/." "$CONTAINER:$CONTAINER_PATH/"; then
-  restore_app
-  exit 1
-fi
-
-echo "Restarting container..."
-docker restart "$CONTAINER" >/dev/null
 
 # Install the matching integration (custom_components) with a recoverable copy.
 INT_BACKUP="$TMP_DIR/integration-backup"

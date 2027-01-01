@@ -436,8 +436,8 @@ def test_github_get_bounds_request_timeout(monkeypatch):
             "",
             "false",
             "",
-            1,
-            "is stopped. Start it before deploying.",
+            78,
+            "Container: app_35c3ba25_open_energy_planner",
         ),
         ("", "custom-oep", "true", "ps", 78, "Container: custom-oep"),
         ("", "custom-oep", "false", "ps", 1, "is stopped. Start it before deploying."),
@@ -445,7 +445,7 @@ def test_github_get_bounds_request_timeout(monkeypatch):
         ("app_35c3ba25_open_energy_planner", "", "true", "inspect", 42, ""),
     ],
 )
-def test_deploy_selects_one_running_container_before_download(
+def test_deploy_selects_one_eligible_container_before_download(
     tmp_path, names, override, running, docker_error, exit_code, message
 ):
     """Run the real entry point, stopping at its first download on a valid target."""
@@ -460,6 +460,7 @@ docker() {
         *) exit 99 ;;
     esac
 }
+ha() { exit 99; }
 mktemp() { printf '%s\\n' "$TEST_TEMP_DIR"; }
 curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
 """,
@@ -489,3 +490,80 @@ curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
         assert message in completed.stdout
     else:
         assert not completed.stdout
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize("data_mount", ["", "bind"])
+def test_stopped_supervisor_deploy_checks_storage_and_starts_the_selected_image(
+    tmp_path, data_mount
+):
+    """Protect /data and refuse to install the integration if Supervisor starts another image."""
+    mocks = tmp_path / "recovery.sh"
+    mocks.write_text(
+        """\
+docker() {
+    printf '%s\\n' "$*" >>"$TRACE"
+    case "$1 $2" in
+        "inspect -f")
+            case "$3" in
+                '{{.State.Running}}') echo false ;;
+                '{{.Config.Image}}') echo test/oep:2026.12.6 ;;
+                '{{.Image}}') echo sha256:old ;;
+                *Mounts*) echo "$DATA_MOUNT" ;;
+                *) exit 99 ;;
+            esac ;;
+        "image inspect") echo amd64 ;;
+        "build --iidfile") echo sha256:new >"$3" ;;
+        tag*) ;;
+        *) exit 99 ;;
+    esac
+}
+ha() { printf 'ha %s\\n' "$*" >>"$TRACE"; }
+curl() {
+    if [ "$2" = '-o' ]; then
+        printf 'hash  ha-app-repository.tar.gz\\n' >"$3"
+    else
+        echo '{"tag_name":"v2026.12.6"}'
+    fi
+}
+sha256sum() { cat >/dev/null; }
+tar() {
+    mkdir -p "$4/src/open_energy_planner"
+    echo '{"version":"0.0.0.dev0","build":"42.1"}' >"$4/src/open_energy_planner/build-info.json"
+}
+unzip() { echo '{"version":"0.0.0.dev0"}' >"$5/manifest.json"; }
+""",
+        encoding="utf-8",
+    )
+    trace = tmp_path / "trace"
+    script = Path(__file__).resolve().parents[2] / "tools" / "deploy_on_ha.sh"
+    completed = subprocess.run(
+        ["bash", str(script)],
+        env={
+            **os.environ,
+            "BASH_ENV": str(mocks),
+            "CONTAINER": "app_35c3ba25_open_energy_planner",
+            "DATA_MOUNT": data_mount,
+            "GITHUB_TOKEN": "",
+            "TMPDIR": str(tmp_path),
+            "TRACE": str(trace),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 1, completed
+    commands = trace.read_text(encoding="utf-8")
+    if data_mount:
+        assert "test/oep:2026.12.6" in commands
+        assert (
+            "tag sha256:new test/oep:2026.12.6\nha apps start 35c3ba25_open_energy_planner"
+            in commands
+        )
+        assert "Supervisor did not start the new image" in completed.stdout
+    else:
+        assert "persistent /data" in completed.stdout
+        assert "build --iidfile" not in commands
+        assert "ha apps start" not in commands
+    assert "Installing integration" not in completed.stdout
