@@ -287,7 +287,8 @@ else
   "$OEP_RECREATE" "$CONTAINER" "$IMAGE"
 fi
 
-if [[ "$(docker_field '{{.Image}}')" != "$NEW_IMAGE" ||
+if [[ "$(docker_field '{{.Id}}')" == "$CONTAINER_ID" ||
+      "$(docker_field '{{.Image}}')" != "$NEW_IMAGE" ||
       "$(docker_field '{{.State.Running}}')" != "true" || "$(data_mount)" != "$DATA_MOUNT" ]]; then
   echo "Verification failed: expected a running replacement with the new image and original /data."
   exit 1

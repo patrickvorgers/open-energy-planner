@@ -503,7 +503,12 @@ docker() {
     case "$1 $2" in
         "inspect -f")
             case "$3" in
-                '{{.Id}}') echo container-id ;;
+                '{{.Id}}')
+                    if [ -e "$SWITCHED" ] && [ "$FAILURE" != reused-container ]; then
+                        echo replacement-id
+                    else
+                        echo container-id
+                    fi ;;
                 '{{.State.Running}}')
                     if [ -e "$SWITCHED" ]; then echo true; else echo "$DOCKER_RUNNING"; fi ;;
                 '{{.Config.Image}}') echo test/oep:2026.12.5 ;;
@@ -677,6 +682,7 @@ def test_deploy_recreates_target_before_integration(
         ("supervisor", "wrong-build", "does not load the expected build", True, False),
         ("supervisor", "no-mount", "persistent, writable /data", False, False),
         ("supervisor", "wrong-image", "expected a running replacement", True, True),
+        ("supervisor", "reused-container", "expected a running replacement", True, True),
         ("compose", "changed-mount", "expected a running replacement", True, True),
         ("compose", "changed-config", "original configuration", False, False),
         ("direct", "no-recipe", "Set OEP_RECREATE", False, False),
