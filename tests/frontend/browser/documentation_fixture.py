@@ -142,6 +142,7 @@ def _validated_example(
     connected_vehicle=False,
     mixed_solar=False,
     battery_power_windows=(),
+    reserve_recovery=False,
 ):
     """Solve and independently validate the fixed teaching example once per process.
 
@@ -165,6 +166,10 @@ def _validated_example(
     mixed_solar = mixed_solar or two_batteries
     intervals, tariffs = _teaching_household_timeline(schedule, two_batteries, mixed_solar)
     problem = _teaching_installation_problem(intervals, two_batteries, grid_follow, mixed_solar)
+    if reserve_recovery:
+        unit, *remaining = problem.batteries
+        recovering = replace(unit.battery, initial_kwh=0.4, recover_reserve=True)
+        problem = replace(problem, batteries=(replace(unit, battery=recovering), *remaining))
     if battery_power_windows:
         problem = _with_battery_power_windows(problem, battery_power_windows)
     if calibration:
@@ -221,6 +226,7 @@ def seed(
     connected_vehicle=False,
     mixed_solar=False,
     battery_power_windows=(),
+    reserve_recovery=False,
 ):
     """Copy the validated example into a fresh store, optionally with an inactive historical plan."""
     document, schedule = _validated_example(
@@ -229,6 +235,7 @@ def seed(
         connected_vehicle=connected_vehicle,
         mixed_solar=mixed_solar,
         battery_power_windows=battery_power_windows,
+        reserve_recovery=reserve_recovery,
     )
     repository = SqlPlanRepository(directory)
     try:

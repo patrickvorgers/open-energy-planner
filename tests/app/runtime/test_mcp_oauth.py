@@ -669,3 +669,50 @@ def test_network_save_hides_private_error_values(tmp_path, monkeypatch, caplog, 
         assert ": invalid" in caplog.text
 
     asyncio.run(scenario())
+
+
+def test_mcp_policy_and_oauth_writes_leave_the_loop(tmp_path, monkeypatch):
+    """Apply policy, register over the actual bridge and ensure file access runs off-loop."""
+    from threading import get_ident
+
+    from open_energy_planner.mcp import network_access, oauth
+
+    loop_thread = get_ident()
+    accessed = set()
+
+    def inspect(operation, name):
+        """Record storage calls only when the request loop is free to do other work."""
+
+        def run(*args, **kwargs):
+            """Keep the original file operation and its error behavior."""
+            assert get_ident() != loop_thread
+            accessed.add(name)
+            return operation(*args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(
+        network_access.NetworkAccess,
+        "read",
+        inspect(network_access.NetworkAccess.read, "policy read"),
+    )
+    monkeypatch.setattr(
+        network_access, "atomic_json", inspect(network_access.atomic_json, "policy write")
+    )
+    monkeypatch.setattr(oauth, "atomic_json", inspect(oauth.atomic_json, "OAuth write"))
+
+    async def scenario():
+        """Use an ingress administrator and the paired bridge with a synthetic local policy."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            await _start(client)
+            await _save_local_networks(client, ["192.168.10.0/24"])
+            assert (await _bridge(client, "resource", source="192.168.10.12"))["status"] == 200
+
+    asyncio.run(scenario())
+    assert accessed == {"policy read", "policy write", "OAuth write"}

@@ -654,7 +654,7 @@ def test_pending_browser_request_cannot_restore_trust(tmp_path, operation, pendi
                     if operation == "retry-sign-out":
                         changes = app[BROWSER_SESSION_CHANGES]
 
-                        def fail_persistence():
+                        def fail_persistence(_snapshot):
                             raise OSError("Synthetic failure")
 
                         changes.save_revocations = fail_persistence

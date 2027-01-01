@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
+from aiohttp import ClientSession
 
 pytest.importorskip("homeassistant")
 
@@ -18,6 +19,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.tariff_scripts import TariffScriptBridge
+from tests.custom_component.support.chain import TOKEN, running_chain
 
 
 def test_documented_script_rates_cross_the_night_boundary(tmp_path):
@@ -81,5 +83,37 @@ def test_documented_script_rates_cross_the_night_boundary(tmp_path):
         finally:
             dt_util.set_default_time_zone(timezone)
             await hass.async_stop(force=True)
+
+    asyncio.run(scenario())
+
+
+def test_paired_gateway_delivers_home_assistant_tariff_catalogue():
+    """Publish the real integration currency and script names through the paired TLS gateway."""
+
+    async def scenario():
+        """Compare paired discovery with the unpaired app administrator route."""
+        async with (
+            running_chain(live=True, peer_gateway=True) as (hass, entry, url, _root),
+            ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
+        ):
+            hass.config.currency = "DKK"
+            hass.states.async_set(
+                "script.fixture_tariff", "off", {"friendly_name": "Fixture tariff"}
+            )
+            coordinator = entry.runtime_data
+            await coordinator.tariff_scripts.transfer(True, (), coordinator.client)
+
+            async with session.get(url + "/v1/contracts") as response:
+                assert response.ok, await response.text()
+                contract = await response.json()
+            assert contract["home_assistant_currency"] == "DKK"
+            assert {"entity_id": "script.fixture_tariff", "name": "Fixture tariff"} in contract[
+                "tariff_scripts"
+            ]
+
+            async with session.post(
+                url + "/v1/ha/tariff-scripts", json={"scripts": [], "currency": "EUR"}
+            ) as response:
+                assert response.status == 403
 
     asyncio.run(scenario())

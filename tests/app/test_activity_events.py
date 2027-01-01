@@ -920,3 +920,35 @@ def test_recalculation_preserves_the_last_established_planning_health(tmp_path, 
             repository.close()
 
     asyncio.run(scenario())
+
+
+def test_activity_loads_a_cold_timezone_in_a_worker(tmp_path, monkeypatch):
+    """The actual authenticated history route resolves its timezone off the request loop."""
+    from threading import get_ident
+    from zoneinfo import ZoneInfo
+
+    from open_energy_planner.activities import api
+
+    loop_thread = get_ident()
+    calls = []
+
+    def load_zone(name):
+        """Read a fresh timezone and retain the calling thread for the assertion."""
+        calls.append((name, get_ident()))
+        return ZoneInfo.no_cache(name)
+
+    monkeypatch.setattr(api, "ZoneInfo", load_zone)
+
+    async def scenario():
+        """Exercise the route and confirm that the same timezone still governs its response."""
+        app = create_app(tmp_path, TOKEN)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                "/v1/activities", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+            assert response.status == 200
+            assert (await response.json())["timezone"] == "UTC"
+
+    asyncio.run(scenario())
+    assert len(calls) == 1
+    assert calls[0][0] == "UTC" and calls[0][1] != loop_thread

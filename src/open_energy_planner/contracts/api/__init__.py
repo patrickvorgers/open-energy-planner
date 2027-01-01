@@ -33,7 +33,7 @@ from open_energy_planner.contracts.wire import (
     parse_counters,
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
-from open_energy_planner.home_assistant.routes import authorized_recorder_peer
+from open_energy_planner.home_assistant.routes import TARIFF_SCRIPTS_PATH, authorized_recorder_peer
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.prices.adapters.home_assistant_tariffs import catalogue_document
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
@@ -274,7 +274,7 @@ class ContractAPI:
         app.router.add_post("/v1/contracts/preview", self.preview_contract)
         app.router.add_post("/v1/contracts/script-test", self.start_script_test)
         app.router.add_get("/v1/contracts/script-test/{request_id}", self.read_script_test)
-        app.router.add_post("/v1/ha/tariff-scripts", self.receive_tariff_scripts)
+        app.router.add_post(TARIFF_SCRIPTS_PATH, self.receive_tariff_scripts)
         app.router.add_put("/v1/contracts", self.configure_contract)
         app.router.add_get("/v1/bonus-counters", self.counter_settings)
         app.router.add_put("/v1/bonus-counters", self.configure_counters)
@@ -474,18 +474,23 @@ class ContractAPI:
         cache. Only saved rules and confirmed counters can affect planning.
         """
         try:
-            candidate = parse_contract(
-                await request.json(),
-                datetime.now(UTC),
-                installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
-            )
+            body = await request.json()
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise _contract_validation_error(error) from None
         async with self.lock:
+            try:
+                candidate = await asyncio.to_thread(
+                    parse_contract,
+                    body,
+                    datetime.now(UTC),
+                    installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
+                )
+            except (ValueError, TypeError, KeyError, OverflowError) as error:
+                raise _contract_validation_error(error) from None
             self.validate_contract_identity(candidate)
             now = datetime.now(UTC)
             self.bonus_preview.update(candidate, now)
-            result = contract_document(candidate)
+            result = await asyncio.to_thread(contract_document, candidate)
             result["bonus_budget_preview"] = [
                 self.bonus_budget_row(
                     candidate,
@@ -541,14 +546,18 @@ class ContractAPI:
         """Persist a validated rule revision before using it for new planning. Preserve original plans."""
         try:
             body = await request.json()
-            candidate = parse_contract(
-                body,
-                datetime.now(UTC),
-                installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
-            )
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise _contract_validation_error(error) from None
         async with self.lock:
+            try:
+                candidate = await asyncio.to_thread(
+                    parse_contract,
+                    body,
+                    datetime.now(UTC),
+                    installation_timezone=(self.setup_catalogue.value or {}).get("timezone"),
+                )
+            except (ValueError, TypeError, KeyError, OverflowError) as error:
+                raise _contract_validation_error(error) from None
             self.validate_contract_identity(candidate)
             if self.contracts.issue:
                 raise web.HTTPConflict(text="Recover stored contract evidence before saving")
