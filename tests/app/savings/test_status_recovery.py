@@ -189,3 +189,78 @@ def test_capture_request_recovery_clears_only_its_own_failure(tmp_path, monkeypa
 
     with closing(SqlPlanRepository(tmp_path)) as repository:
         asyncio.run(scenario(repository))
+
+
+def test_settlement_balance_recovery_requires_the_same_interval(tmp_path, monkeypatch, caplog):
+    """The worker should only report recovery for a previously blocked interval that is covered."""
+    start = START.isoformat()
+    end = END.isoformat()
+    day = START.date().isoformat()
+    other_day = (START + timedelta(days=1)).date().isoformat()
+    negative = "Measured household balance is negative"
+    gap = {
+        "start": start,
+        "end": end,
+        "reason": (
+            "The energy meters imply negative household consumption. "
+            "Check that the battery, grid and solar counters cover the same interval."
+        ),
+    }
+
+    def report(report_day, missing):
+        """Build the settlement report shape emitted by the daily worker."""
+        return {
+            "day": report_day,
+            "finalized_at": None,
+            "scenarios": {"without_battery": {"missing": missing}},
+        }
+
+    rounds = enumerate(
+        [
+            (report(day, [gap]), negative),
+            (report(other_day, []), None),
+            (report(day, [gap]), negative),
+            (report(day, [{**gap, "reason": "Measured energy is missing."}]), None),
+            (report(day, []), None),
+            (report(day, []), None),
+        ]
+    )
+    finished = False
+    recovered_early = None
+
+    def process(daily, *args):
+        """Feed successive persisted day results through the normal background worker."""
+        nonlocal finished, recovered_early
+        outcome = next(rounds, None)
+        if outcome is None:
+            finished = True
+            return None
+        index, (result, daily.runtime.issue) = outcome
+        if index == 4:
+            recovered_early = any("usable again" in record.message for record in caplog.records)
+        return result
+
+    monkeypatch.setattr(DailySavings, "process", process)
+    monkeypatch.setattr(savings_api.PlanValuations, "process", lambda *_arguments: None)
+    monkeypatch.setattr(savings_api, "SAVINGS_WORKER_SECONDS", 0.01)
+
+    async def scenario(repository):
+        """Observe the application's emitted settlement messages."""
+        app, _, _ = settlement_service(repository, [SiteLocation(52, 6, "UTC")])
+        with caplog.at_level("INFO", logger=savings_api.__name__):
+            async with TestServer(app), asyncio.timeout(5):
+                while not finished:
+                    await asyncio.sleep(0.01)
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == savings_api.__name__
+            and ("Measured household balance" in record.message or "usable again" in record.message)
+        ]
+        assert len(messages) == 2, messages
+        assert recovered_early is False
+        assert negative in messages[0] and start in messages[0] and end in messages[0]
+        assert "usable again" in messages[1] and start in messages[1] and end in messages[1]
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        asyncio.run(scenario(repository))
