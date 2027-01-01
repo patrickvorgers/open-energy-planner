@@ -42,7 +42,7 @@ flowchart LR
 
 ## Combining prices
 
-Use final published prices wherever they cover the requested market area/currency. Fill the remaining intervals with unexpired forecasts. For forecast overlaps, use the per-area/lead-bucket preference, with immediate availability fallback. Within equal preference, newer issue time wins (receipt when issue time is genuinely absent). Published prices always lead, including beyond 24 hours. See [forecast selection](PRICE-FORECAST-SELECTION.md) for matched MAE evidence, stable switching, the 72-hour valuation tail and Active price sources display. Never mix currencies or market areas, extrapolate missing values or turn a missing price into zero. Negative prices are valid.
+Use final published prices wherever they cover the requested market area/currency. Fill the remaining intervals with unexpired forecasts. In planning only, a previously accepted market forecast can fill an otherwise uncovered interval for up to 24 hours after expiry. For forecast overlaps, use the per-area/lead-bucket preference, with immediate availability fallback. Within equal preference, newer issue time wins (receipt when issue time is genuinely absent). Published prices always lead, including beyond 24 hours. See [forecast selection](PRICE-FORECAST-SELECTION.md) for matched MAE evidence, stable switching, the 72-hour valuation tail and Active price sources display. Never mix currencies or market areas, extrapolate missing values or turn a missing price into zero. Negative prices are valid.
 
 Return a contiguous usable prefix of the requested rolling 48-hour window. A gap ends usable coverage: report `shortened_horizon`, or `unavailable` for a gap at the start. Both provenance and native resolution remain on each resulting interval. An hourly forecast remains an hourly forecast even when published quarters split its displayed coverage. The API does not label repeated forecast values as genuine quarter-hour predictions.
 
@@ -97,9 +97,11 @@ The following automatic market policy is confirmed. The scheduler checks due wor
 | Complete | Stop missing-day retries. |
 | 16:05 | One additional tomorrow-price correction check. A failed correction retries at 30-minute intervals. |
 | Forecast source startup | Fetch each configured, market-compatible forecast source immediately, independently of planning. |
-| Forecast source whose previous attempt succeeded | Fetch each source again no sooner than 60 minutes after that attempt started. This applies to Energy Price Forecast EU, Epex Predictor and Jeroen.nl where available. |
-| Forecast source whose previous attempt failed | Retry that source no sooner than 30 minutes after that attempt started. Keep usable cached data within its original expiry. |
+| Market-price forecast source | Use the provider's normal refresh cadence and bring the next attempt forward when needed coverage approaches its deadline. Use shared comparison rounds every 12 hours. |
+| Forecast request failed | Retry needed inputs every ten minutes in the overlap and after expiry while coverage is missing. Keep the existing backoff for rate limits and use slower retries for a standby provider. |
 | Installation price-source status | Read the OEP cache again 30 seconds after the previous screen refresh completes. This does not fetch provider prices. |
+
+See the [external input refresh decision](EXTERNAL-INPUT-REFRESH.md) for overlap and recovery.
 
 The screen shows the market area without an update-frequency claim. The status
 polling interval is not the price-fetch interval. Hourly fetching also does not

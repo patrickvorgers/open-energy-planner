@@ -1,5 +1,9 @@
 # Local solar forecasting
 
+The [external input refresh decision](EXTERNAL-INPUT-REFRESH.md) describes how
+live weather and Home Assistant source receipts recover without extending
+their validity.
+
 This reference defines the solar forecasting contracts for FORE-11–14 and FORE-16
 in the app/integration chain. For setup and interpretation, start with the
 [user forecast guide](../users/forecasts.md). Installation compilation and UI

@@ -176,9 +176,9 @@ def connection_app(pairing, token, upstream, ui_url):
     return app
 
 
-async def _advertised_address():
-    """Resolve the listener address and use the multicast route on loopback hosts."""
-    address = await asyncio.to_thread(socket.gethostbyname, socket.gethostname())
+def _advertised_address():
+    """Resolve the listener and probe the multicast route in the caller's worker."""
+    address = socket.gethostbyname(socket.gethostname())
     if ipaddress.ip_address(address).is_loopback:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("224.0.0.251", MDNS_PORT))
@@ -242,12 +242,12 @@ def advertise(
         try:
             await web.TCPSite(runner, "0.0.0.0", port, ssl_context=context).start()
             try:
-                address = await _advertised_address()
+                address = await asyncio.to_thread(_advertised_address)
             except OSError:
                 LOG.warning("Local address discovery unavailable. Application remains available")
                 yield
                 return
-            access = supervisor_access()
+            access = await asyncio.to_thread(supervisor_access)
             if access:
                 endpoint = SupervisorEndpoint(address, port, pin)
                 supervisor_task = asyncio.create_task(

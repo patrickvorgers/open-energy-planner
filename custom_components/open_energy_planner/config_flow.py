@@ -25,6 +25,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .client import LocalClient
+from .connection_lifecycle import reset_projection
 from .const import DOMAIN, RELEASE, projection_id
 
 PAIRING_CREDENTIAL_ENTROPY_BYTES = 32
@@ -365,8 +366,6 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _replace_entry(self, manager, entry, instance, data):
         """Replace a verified peer under the entry setup lock and report whether binding can continue."""
-        from .connection_lifecycle import reset_projection
-
         async with entry.setup_lock:
             if not await manager.async_unload(entry.entry_id, _lock=False):
                 return False

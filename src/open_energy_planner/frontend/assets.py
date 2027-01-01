@@ -1,5 +1,6 @@
 """Serve app pages and assets using the existing ingress policy and browser security headers."""
 
+import asyncio
 import re
 from hashlib import sha256
 from html import escape
@@ -84,9 +85,8 @@ def _hide_standalone_forms(html):
     return html
 
 
-def _navigation_partial(filename):
+def _navigation_partial(navigation, filename):
     """Render build details and mark the active page when the server owns navigation."""
-    navigation = (PARTIALS / "navigation.html").read_text(encoding="utf-8")
     navigation = navigation.replace(
         "__OEP_VERSION__",
         escape(BUILD_INFO["version"] if BUILD_INFO["release_tag"] else "Development"),
@@ -105,17 +105,16 @@ def _navigation_partial(filename):
     )
 
 
-def _render_navigation(html, filename, route):
+def _render_navigation(html, filename, route, partials):
     """Insert shared menus and token-form content while keeping Workspace inert until startup."""
-    html = html.replace("<!-- OEP_NAVIGATION -->", _navigation_partial(filename))
+    navigation, settings, trust_browser = partials
+    html = html.replace("<!-- OEP_NAVIGATION -->", _navigation_partial(navigation, filename))
     if filename == "workspace.html":
         html = html.replace('class="sidebar"', 'class="sidebar" inert aria-busy="true"', 1)
-    settings = (PARTIALS / "appliance-settings-navigation.html").read_text(encoding="utf-8")
     settings = settings.replace(f'href="{route}"', f'href="{route}" aria-current="page"')
-    trust_browser = (PARTIALS / "trust-browser.html").read_text(encoding="utf-8").strip()
     html = html.replace("<!-- OEP_APPLIANCE_SETTINGS -->", settings)
     return TOKEN_FORM_BUTTON.sub(
-        lambda match: match.group(1) + trust_browser + match.group(2),
+        lambda match: match.group(1) + trust_browser.strip() + match.group(2),
         html,
     )
 
@@ -234,13 +233,34 @@ def register(app, installation, demand, solar):
         return "/setup"
 
     language_available = "app-language.js" in public_files
+    templates = {}
+
+    def read_templates():
+        """Read each registered page and shared partial once for this app instance."""
+        pages = {path: path.read_text(encoding="utf-8") for path in set(routes.values())}
+        partials = tuple(
+            (PARTIALS / name).read_text(encoding="utf-8")
+            for name in (
+                "navigation.html",
+                "appliance-settings-navigation.html",
+                "trust-browser.html",
+            )
+        )
+        return pages, partials
+
+    async def load_templates(_app):
+        """Complete the immutable HTML bundle before serving registered pages."""
+        pages, partials = await asyncio.to_thread(read_templates)
+        templates.update(pages=pages, partials=partials)
+
+    app.on_startup.append(load_templates)
 
     def render_html(request, page, filename):
         """Render the registered page with its ingress and embedding context."""
         from ..ingress import prefix
 
         base = prefix(request) or ""
-        html = _module_preloads(page.read_text(encoding="utf-8"), filename)
+        html = _module_preloads(templates["pages"][page], filename)
         html = html.replace("__OEP_LANGUAGE_MODULE__", "available" if language_available else "")
         embedded = filename != "workspace.html" and request.query.get("embedded") == "1"
         if filename == "workspace.html":
@@ -253,7 +273,9 @@ def register(app, installation, demand, solar):
             html = html.replace('<body class="', '<body class="embedded-workspace ')
         if base:
             html = _hide_standalone_forms(html)
-        html = _render_navigation(html, filename, escape(request.path, quote=True))
+        html = _render_navigation(
+            html, filename, escape(request.path, quote=True), templates["partials"]
+        )
         escaped_base = escape(base, quote=True)
         html = _prefix_document_urls(html, escaped_base, asset_prefix)
         return _keep_embedded_links(html, escaped_base, content_routes) if embedded else html

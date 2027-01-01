@@ -666,7 +666,7 @@ def _create_http_application(token, repository, lock, save_state):
             generation = changes.generation
             response = await handler(request)
             if login:
-                set_session_cookie(
+                await set_session_cookie(
                     response,
                     request,
                     token,
@@ -1782,6 +1782,12 @@ class _ApplicationSetup:
         self.prices = service
         service.persistence_lock = self.savings_mutation_lock
         service.events = self.events
+        service.forecasts_for_planning = self.market_forecasts_for_planning
+
+    def market_forecasts_for_planning(self):
+        """Keep market forecasts in standby when the contract uses effective script rates."""
+        current = self.contracts.current
+        return bool(current and not current.tariff_script)
 
     def prepare_contract_api(self, price_factory):
         """Bind contract persistence to paired script work and the planning input basis."""

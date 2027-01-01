@@ -75,7 +75,8 @@ STORAGE_HISTORY = web.AppKey("storage_history", Callable)
 
 async def _history_projection(history, period, requested_days, zone):
     """Read the chart window, its latest measurement and the full selectable calendar."""
-    today = datetime.now(UTC).astimezone(ZoneInfo(zone)).date()
+    local_zone = await asyncio.to_thread(ZoneInfo, zone)
+    today = datetime.now(UTC).astimezone(local_zone).date()
     period, start, end = _history_window(period, requested_days, today)
     start_day, end_day = start.isoformat() if start else None, end.isoformat()
     rows = await asyncio.to_thread(history.read, start_day, end_day)

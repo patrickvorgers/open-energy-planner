@@ -31,7 +31,7 @@ class EpexPredictor:
 
         The API has no model issue timestamp. Retain that uncertainty and allow
         the received response for two hours only. Receipt is not model freshness.
-        Hourly refresh and a 30-minute failure retry fit before this bound.
+        The runtime starts recovery before this bound when needed.
         The inclusive endpoint can return a 73rd hour, which is discarded.
         """
         if self.market_area not in self.SUPPORTED_MARKETS:

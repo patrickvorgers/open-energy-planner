@@ -17,6 +17,10 @@ These instructions apply to the entire repository. Read the requirements, releas
 - Apply separation of concerns when designing or changing modules and APIs. Give data, decisions and workflows clear owners. Separate operations with independent consistency, timing or failure requirements. Keep operations that share an atomic invariant together and document the reason for shared transactions or locks in the relevant design.
 - Preserve original plans, independent scenario expectations and measurement/source evidence. Do not regenerate expected results merely to make a changed solver pass.
 
+## Event loop
+
+- Keep blocking I/O off the planner app and Home Assistant event loops, including filesystem reads and writes, synchronous database and network calls, cold imports and the initial load of timezone data. Reuse an async API, load immutable inputs before serving requests or move the complete blocking operation to a worker. For writes, preserve serialization, cancellation and durable acknowledgement. Add a regression that verifies execution stays off the event loop for corrected paths.
+
 ## Change validation
 
 - Prefer tests that execute behavior and assert independently specified outcomes. Do not prove functionality by searching for source-code literals, identifiers or generated HTML fragments. Use browser interaction for UI behavior and decode persisted documents before checking their meaning or replaying them. Literal wire values and contractually important user text may be asserted directly. Retain explicit structural checks for import boundaries, packaging, security policies, translation parity and documentation coverage. Never import a production constant or enum as the sole oracle for its own external representation. Use existing enums or focused domain enums for closed decision states, preserving API and archive values. Do not turn arbitrary labels, identifiers or external JSON keys into enums.
