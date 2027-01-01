@@ -28,6 +28,15 @@ def _point(state):
     }
 
 
+def _after_sensor_gap(previous, current):
+    """Recognize a resuming sensor without interpreting unknown readings as idle."""
+    if previous is None or current is None or current.state in ("unknown", "unavailable"):
+        return False
+    return previous.state in ("unknown", "unavailable") or (
+        current.last_reported - previous.last_reported > 2 * HEARTBEAT_INTERVAL
+    )
+
+
 @dataclass
 class SourceReports:
     """Track only the selected pair's bounded original-time live frame."""
@@ -120,11 +129,18 @@ class ApplianceLiveReports:
             return
         if self.sources.keys() != pairs:
             self._bind(pairs)
-        now = dt_util.utcnow()
+        self._queue_heartbeats(dt_util.utcnow())
+        self._schedule_recovery()
+
+    def _queue_heartbeats(self, now):
+        """Keep idle observations fresh without reading Recorder."""
         for pair, source in self.sources.items():
             if source.last_sent is None or now - source.last_sent >= HEARTBEAT_INTERVAL:
                 self.pending.add(pair)
         self._schedule_upload()
+
+    def _schedule_recovery(self):
+        """Admit one owner for Recorder gap recovery across the selected sources."""
         if self.recovery_task is None or self.recovery_task.done():
             candidates = [source for source in self.sources.values() if source.recover]
             if candidates:
@@ -171,6 +187,7 @@ class ApplianceLiveReports:
         """Record both sensor streams immediately and defer their network transport."""
         entity = event.data["entity_id"]
         state = event.data.get("new_state")
+        recover = _after_sensor_gap(event.data.get("old_state"), state)
         for pair, source in self.sources.items():
             if entity not in pair:
                 continue
@@ -181,6 +198,7 @@ class ApplianceLiveReports:
                 )
             else:
                 source.append(entity, _point(state))
+                source.recover |= recover
             self.pending.add(pair)
         self._schedule_upload()
 

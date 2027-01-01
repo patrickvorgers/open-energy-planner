@@ -872,7 +872,7 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
             names = ("washer", "dryer", "dishwasher")
             pairs = [(f"sensor.{name}_energy", f"sensor.{name}_power") for name in names]
             started, release = asyncio.Event(), asyncio.Event()
-            reported, reads, summaries = [], [], []
+            reported, reads, summaries, recoveries = [], [], [], []
             now = dt_util.utcnow()
             rows = [
                 {
@@ -923,10 +923,19 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
             )
             monkeypatch.setattr(appliance_history, "capture_range", range_read)
             monkeypatch.setattr(appliance_history, "historical", lookup)
+
+            async def recover(_coordinator, entity, power, synthetic):
+                """Count bounded recoveries independently of the ordinary state-driven uploader."""
+                recoveries.append((entity, power))
+
+            monkeypatch.setattr(appliance_live, "capture", recover)
             reports = appliance_live.ApplianceLiveReports(coordinator)
-            reports._bind(set(pairs))
-            for source in reports.sources.values():
-                source.recover = False
+            await reports.sync()
+            await reports.recovery_task
+            assert set(recoveries) == set(pairs)
+            reports.debounce.cancel()
+            reports.debounce = None
+            reports.pending.clear()
             task = asyncio.create_task(appliance_history.process(coordinator))
             try:
                 await asyncio.wait_for(started.wait(), 2)
@@ -942,6 +951,14 @@ def test_live_event_upload_does_not_wait_for_three_device_learning_round(monkeyp
                 assert reported[0]["power_states"][-1]["state"] == "1200"
                 assert reported[0]["observation_only"] is True
                 assert not task.done() and len(reads) == 1
+                hass.states.async_set(power, "unavailable", {"unit_of_measurement": "W"})
+                hass.states.async_set(power, "1100", {"unit_of_measurement": "W"})
+                await hass.async_block_till_done()
+                assert reports.sources[pairs[2]].recover
+                await reports.sync()
+                await reports.recovery_task
+                assert recoveries.count(pairs[2]) == 2
+                assert all(recoveries.count(pair) == 1 for pair in pairs[:2])
             finally:
                 release.set()
                 await task

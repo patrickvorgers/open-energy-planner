@@ -96,6 +96,17 @@ def separate_progress(state):
     return archived, {"devices": progress}
 
 
+@dataclass(frozen=True)
+class SampledLearning:
+    """One source-bound history read with an optional daily query boundary."""
+
+    pair: tuple[str, str]
+    rows: list
+    synthetic: bool
+    sample_seconds: int
+    daily_until: datetime | None = None
+
+
 class ApplianceService:
     """Keep hardware authority in HA while persisting exact task/attempt transitions in the app."""
 
@@ -434,8 +445,12 @@ class ApplianceService:
         *,
         sample_seconds=SAMPLE_SECONDS,
         processing_started=None,
-        daily_until=None,
     ):
+        """Keep legacy sampled learning and its recent-observation behavior."""
+        reading = SampledLearning((entity, power_entity), rows, synthetic, sample_seconds)
+        self.learn_sampled(reading, now, processing_started=processing_started)
+
+    def learn_sampled(self, reading, now, *, processing_started=None):
         """Use the first complete cycle and refine all distinct source-bound observations.
 
         Fine observations replace overlapping hourly estimates. Both raw views
@@ -451,9 +466,10 @@ class ApplianceService:
         from .observed import HistoryObservation
 
         processing_started = monotonic() if processing_started is None else processing_started
-        self._require_sampled_history_source(entity, power_entity, synthetic)
-        if daily_until is not None and not now - timedelta(days=1) <= daily_until <= now:
-            raise ValueError("Invalid daily appliance history boundary")
+        entity, power_entity = reading.pair
+        rows, sample_seconds = reading.rows, reading.sample_seconds
+        self._require_sampled_history_source(entity, power_entity, reading.synthetic)
+        self._validate_daily_boundary(reading, now)
         activity = {}
         cycles = detect_cycles(rows, now, sample_seconds=sample_seconds, activity=activity)
         self.sync_sources()
@@ -461,20 +477,18 @@ class ApplianceService:
             entity,
             power_entity,
             cycles,
-            synthetic,
+            reading.synthetic,
             hourly=sample_seconds == HOURLY_SAMPLE_SECONDS,
             rows=rows if sample_seconds == SAMPLE_SECONDS else None,
         )
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
-        if daily_until is not None:
-            self._apply_daily_learning(
-                data, entity, (power_entity, sample_seconds), records, daily_until
-            )
+        if reading.daily_until is not None:
+            self._apply_daily_learning(data, reading, records)
             settings = data["devices"][entity]
         elif changed:
             refine(settings, list(records.values()))
-        if daily_until is None and sample_seconds == SAMPLE_SECONDS:
+        if reading.daily_until is None and sample_seconds == SAMPLE_SECONDS:
             self.observe_history(
                 data,
                 HistoryObservation((entity, power_entity), rows, cycles, activity),
@@ -482,18 +496,26 @@ class ApplianceService:
                 processing_started=processing_started,
             )
         summary = history_evidence(rows, len(cycles), sample_seconds=sample_seconds)
-        summary["power_entity"], summary["synthetic"] = power_entity, synthetic
+        summary["power_entity"], summary["synthetic"] = power_entity, reading.synthetic
         settings[
             "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
         ] = summary
         self._commit_sampled_history(data, (entity, power_entity), records, extra)
 
-    def _apply_daily_learning(self, data, entity, source, records, deadline):
+    @staticmethod
+    def _validate_daily_boundary(reading, now):
+        """Require a recently completed daily query."""
+        deadline = reading.daily_until
+        if deadline is not None and not now - timedelta(days=1) <= deadline <= now:
+            raise ValueError("Invalid daily appliance history boundary")
+
+    def _apply_daily_learning(self, data, reading, records):
         """Refit both archived and newly sampled cycles and advance the queried boundary."""
-        power_entity, sample_seconds = source
+        entity, power_entity = reading.pair
+        deadline = reading.daily_until
         settings = data["devices"][entity]
         progress = settings.get("daily_learning", {"power_entity": power_entity})
-        key = str(sample_seconds)
+        key = str(reading.sample_seconds)
         if key in progress and instant(progress[key]) >= deadline:
             return
         candidate = self._raw_profile_candidate(data, entity, settings, records)

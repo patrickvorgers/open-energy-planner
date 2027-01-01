@@ -170,15 +170,22 @@ async def process(coordinator):
     state = await coordinator.client.request("GET", "/v1/appliances")
     if state.get("background_paused"):
         return
+    due = _due_sources(coordinator, consumers, state, now)
+    results = await _learn_due_sources(coordinator, due, now)
+    if results and not coordinator.closed:
+        await coordinator.client.request("POST", "/v1/appliances/learning_round", results)
+
+
+async def _learn_due_sources(coordinator, due, now):
+    """Allow other work between durable per-device history writes."""
     results = {}
-    for index, (key, device) in enumerate(_due_sources(coordinator, consumers, state, now)):
+    for index, (key, device) in enumerate(due):
         if index:
             current = await coordinator.client.request("GET", "/v1/appliances")
             if coordinator.closed or current.get("background_paused"):
                 break
         results[key[0]] = await _refresh_source(coordinator, key, device, now)
-    if results and not coordinator.closed:
-        await coordinator.client.request("POST", "/v1/appliances/learning_round", results)
+    return results
 
 
 def _due_sources(coordinator, consumers, state, now):
