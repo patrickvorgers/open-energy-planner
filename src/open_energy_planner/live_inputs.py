@@ -437,16 +437,7 @@ class LiveInputs:
         captured = self._capture_refresh(price_cutoff=price_cutoff)
         if captured is None:
             return None
-        worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
-        cancellation = None
-        while True:
-            try:
-                prepared = await asyncio.shield(worker)
-                break
-            except asyncio.CancelledError as error:
-                if worker.cancelled():
-                    raise
-                cancellation = error
+        prepared, cancellation = await self._prepare_async(captured)
         retry_at = None
         if not self.planner.closed and (cancellation is None or commit_on_cancel):
             retry_at = self._install(prepared, force=force, boundary=boundary)
@@ -561,6 +552,18 @@ class LiveInputs:
             island_mode=True,
             island_start_entities=permissions,
         )
+
+    async def _prepare_async(self, captured):
+        """Drain appliance preparation before the caller can release its state lock."""
+        worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
+        cancellation = None
+        while True:
+            try:
+                return await asyncio.shield(worker), cancellation
+            except asyncio.CancelledError as error:
+                if worker.cancelled():
+                    raise
+                cancellation = error
 
     def _prepare(self, captured):
         """Prepare appliances on the worker without reading event-loop-owned source caches.
