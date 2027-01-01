@@ -2,7 +2,7 @@
 # Run this ON Home Assistant (via the SSH app / terminal).
 # Mode A (dev build): set GITHUB_TOKEN (and optional RUN_ID).
 # Mode B (release): leave GITHUB_TOKEN empty to use the latest GitHub release.
-# Optional: set CONTAINER to force the target container name.
+# Optional: CONTAINER selects the target, OEP_RECREATE supplies a direct Docker launch recipe.
 
 set -euo pipefail
 
@@ -27,17 +27,12 @@ if [ -z "$CONTAINER" ]; then
   echo "OEP container not found. Set CONTAINER to the exact container name."
   exit 1
 fi
-RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER")
+CONTAINER_ID=$(docker inspect -f '{{.Id}}' "$CONTAINER")
 HA_SLUG=""
-if [ "$RUNNING" != "true" ]; then
-  if [[ "$CONTAINER" =~ ^(app|addon)_((local|[0-9a-f]+)_open_energy_planner)$ ]]; then
-    HA_SLUG="${BASH_REMATCH[2]}"
-  else
-    echo "OEP container $CONTAINER is stopped. Start it before deploying."
-    exit 1
-  fi
+if [[ "$CONTAINER" =~ ^(app|addon)_((local|[0-9a-f]+)_open_energy_planner)$ ]]; then
+  HA_SLUG="${BASH_REMATCH[2]}"
   if ! command -v ha >/dev/null; then
-    echo "Stopped Supervisor apps must be deployed from the Home Assistant terminal."
+    echo "Supervisor apps must be deployed from the Home Assistant terminal."
     exit 1
   fi
 fi
@@ -189,58 +184,122 @@ if [ ! -f "$INT_NEW/manifest.json" ]; then
 fi
 set_version "$INT_NEW"
 
+docker_field() {
+  docker inspect -f "$1" "$CONTAINER"
+}
+
+data_mount() {
+  docker_field '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}|{{.Name}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+}
+
+IMAGE=$(docker_field '{{.Config.Image}}')
+OLD_IMAGE=$(docker_field '{{.Image}}')
+DATA_MOUNT=$(data_mount)
+ARCH=$(docker image inspect -f '{{.Architecture}}' "$OLD_IMAGE")
+if [[ ! "$DATA_MOUNT" =~ ^(bind|volume)\|[^\|]*\|[^\|]+\|true$ ]]; then
+  echo "Deployment requires a persistent, writable /data mount."
+  exit 1
+fi
+if [[ -z "$IMAGE" || "$IMAGE" == *@* || "$IMAGE" == sha256:* ]]; then
+  echo "Deployment requires a taggable image reference."
+  exit 1
+fi
+
+case "$ARCH" in
+  amd64) HA_ARCH=amd64 ;;
+  arm64) HA_ARCH=aarch64 ;;
+  *)
+    echo "Deployment requires AMD64 or ARM64."
+    exit 1 ;;
+esac
+
+COMPOSE=()
+APP_LABELS=()
 if [ -n "$HA_SLUG" ]; then
-  # Build from the tested payload so Supervisor can recreate the stopped app.
-  IMAGE=$(docker inspect -f '{{.Config.Image}}' "$CONTAINER")
-  OLD_IMAGE=$(docker inspect -f '{{.Image}}' "$CONTAINER")
-  DATA_MOUNT=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}{{end}}{{end}}' "$CONTAINER")
-  ARCH=$(docker image inspect -f '{{.Architecture}}' "$OLD_IMAGE")
-  if [[ "$IMAGE" != *":$VERSION" || ( "$DATA_MOUNT" != bind && "$DATA_MOUNT" != volume ) || "$ARCH" != amd64 ]]; then
-    echo "Cannot recover the stopped app without a matching image tag, persistent /data, and AMD64."
+  if [[ "${IMAGE##*/}" != *:* ]]; then
+    echo "Expected a versioned Supervisor image tag."
     exit 1
   fi
-  docker build --iidfile "$TMP_DIR/image-id" \
-    --label io.hass.arch=amd64 --label io.hass.type=app --label "io.hass.version=$VERSION" \
-    --label 'io.hass.name=Open Energy Planner App' \
-    --label 'io.hass.description=Local energy optimization for Home Assistant' \
-    --label "io.hass.url=https://github.com/$REPO" "$SRC_DIR"
-  NEW_IMAGE=$(cat "$TMP_DIR/image-id")
-  ROLLBACK_TAG="oep-deploy-previous:${TMP_DIR##*.}"
-  docker tag "$OLD_IMAGE" "$ROLLBACK_TAG"
-  echo "Previous image retained as $ROLLBACK_TAG."
-  docker tag "$NEW_IMAGE" "$IMAGE"
-  ha apps start "$HA_SLUG"
-  if [ "$(docker inspect -f '{{.Image}}' "$CONTAINER")" != "$NEW_IMAGE" ]; then
-    echo "Verification failed: Supervisor did not start the new image."
-    exit 1
-  fi
+  # The Supervisor still owns its installed release and expects its original tag.
+  APP_LABELS=(--label "io.hass.arch=$HA_ARCH" --label io.hass.type=app
+    --label "io.hass.version=${IMAGE##*:}" --label 'io.hass.name=Open Energy Planner App'
+    --label 'io.hass.description=Local energy optimization for Home Assistant'
+    --label "io.hass.url=https://github.com/$REPO")
 else
-  echo "=== current build-info ==="
-  docker exec "$CONTAINER" cat /app/src/open_energy_planner/build-info.json 2>/dev/null || true
-
-  # Keep a recoverable copy of the installed app before replacing it.
-  APP_BACKUP="$TMP_DIR/app-backup"
-  echo "Backing up installed app..."
-  docker cp "$CONTAINER:$CONTAINER_PATH" "$APP_BACKUP"
-
-  restore_app() {
-    echo "Restoring previous app files..."
-    docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete || true
-    docker cp "$APP_BACKUP/." "$CONTAINER:$CONTAINER_PATH/" || true
-  }
-
-  echo "Replacing files in container..."
-  if ! docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete; then
-    restore_app
+  PROJECT=$(docker_field '{{index .Config.Labels "com.docker.compose.project"}}')
+  if [ -n "$PROJECT" ]; then
+    SERVICE=$(docker_field '{{index .Config.Labels "com.docker.compose.service"}}')
+    WORKING_DIR=$(docker_field '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')
+    IFS=, read -ra CONFIG_FILES <<<"$(docker_field '{{index .Config.Labels "com.docker.compose.project.config_files"}}')"
+    if [[ -z "$SERVICE" || ! -d "$WORKING_DIR" || "${#CONFIG_FILES[@]}" -eq 0 ]]; then
+      echo "The original Compose configuration is required on this host."
+      exit 1
+    fi
+    COMPOSE=(docker compose --project-name "$PROJECT" --project-directory "$WORKING_DIR")
+    for config_file in "${CONFIG_FILES[@]}"; do
+      COMPOSE+=(-f "$config_file")
+    done
+    EXPECTED_HASH=$(docker_field '{{index .Config.Labels "com.docker.compose.config-hash"}}')
+    CONFIG_HASH=$("${COMPOSE[@]}" config --hash "$SERVICE")
+    if [[ -z "$EXPECTED_HASH" || "$CONFIG_HASH" != "$SERVICE $EXPECTED_HASH" ||
+          "$("${COMPOSE[@]}" ps --all --quiet "$SERVICE")" != "$CONTAINER_ID" ]]; then
+      echo "Compose must resolve to the original configuration for exactly this container."
+      exit 1
+    fi
+  elif [ -z "${OEP_RECREATE:-}" ] || [ ! -x "$OEP_RECREATE" ]; then
+    echo "Set OEP_RECREATE to the executable Docker launch recipe for $CONTAINER."
     exit 1
   fi
-  if ! docker cp "$SRC_DIR/." "$CONTAINER:$CONTAINER_PATH/"; then
-    restore_app
-    exit 1
-  fi
+  # The Supervisor entry point reads Supervisor options. Standalone uses its own app command.
+  cat >>"$SRC_DIR/Dockerfile" <<'DOCKERFILE'
 
-  echo "Restarting container..."
-  docker restart "$CONTAINER" >/dev/null
+USER planner
+CMD ["python", "-m", "open_energy_planner.app", "--live", "--host", "0.0.0.0", "--port", "8099", "--data", "/data"]
+DOCKERFILE
+fi
+
+echo "Building replacement image before switching the app..."
+docker build --iidfile "$TMP_DIR/image-id" --platform "linux/$ARCH" "${APP_LABELS[@]}" "$SRC_DIR"
+NEW_IMAGE=$(cat "$TMP_DIR/image-id")
+BUILD_COMMAND='from open_energy_planner.build_info import BUILD_INFO; print(BUILD_INFO["build"])'
+if [[ -z "$NEW_BUILD" ||
+      "$(docker run --rm --network none --entrypoint python3 "$NEW_IMAGE" -c "$BUILD_COMMAND")" != "$NEW_BUILD" ]]; then
+  echo "Verification failed: replacement image does not load the expected build."
+  exit 1
+fi
+if [[ "$(docker_field '{{.Id}}')" != "$CONTAINER_ID" || "$(data_mount)" != "$DATA_MOUNT" ]]; then
+  echo "The target container or its data mount changed during the build."
+  exit 1
+fi
+
+ROLLBACK_TAG="oep-deploy-previous:${TMP_DIR##*.}"
+docker tag "$OLD_IMAGE" "$ROLLBACK_TAG"
+echo "Previous image retained as $ROLLBACK_TAG."
+docker tag "$NEW_IMAGE" "$IMAGE"
+if [ -n "$HA_SLUG" ]; then
+  if [ "$(docker_field '{{.State.Running}}')" = "true" ]; then
+    ha apps stop "$HA_SLUG"
+  fi
+  ha apps start "$HA_SLUG"
+elif [ "${#COMPOSE[@]}" -gt 0 ]; then
+  "${COMPOSE[@]}" up --detach --no-deps --force-recreate --no-build --pull never "$SERVICE"
+else
+  "$OEP_RECREATE" "$CONTAINER" "$IMAGE"
+fi
+
+if [[ "$(docker_field '{{.Image}}')" != "$NEW_IMAGE" ||
+      "$(docker_field '{{.State.Running}}')" != "true" || "$(data_mount)" != "$DATA_MOUNT" ]]; then
+  echo "Verification failed: expected a running replacement with the new image and original /data."
+  exit 1
+fi
+if ! LIVE_BUILD=$(docker exec -w "$CONTAINER_PATH" "$CONTAINER" python3 -c "$BUILD_COMMAND"); then
+  echo "Verification failed: the app package does not import in $CONTAINER. Check dependencies and logs."
+  exit 1
+fi
+echo "Loaded build identity: $LIVE_BUILD"
+if [ "$LIVE_BUILD" != "$NEW_BUILD" ]; then
+  echo "Verification failed: loaded build '$LIVE_BUILD' does not match expected build '$NEW_BUILD'."
+  exit 1
 fi
 
 # Install the matching integration (custom_components) with a recoverable copy.
@@ -261,29 +320,6 @@ if ! { rm -rf "$INTEGRATION_DIR" && mkdir -p "$INTEGRATION_DIR" && cp -a "$INT_N
   exit 1
 fi
 echo "Integration updated. Restart Home Assistant to load it."
-
-echo "Verifying..."
-RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)
-if [ "$RUNNING" != "true" ]; then
-  echo "Verification failed: container $CONTAINER is not running."
-  exit 1
-fi
-echo "=== build-info ==="
-if ! LIVE_INFO=$(docker exec "$CONTAINER" cat "$CONTAINER_PATH/src/open_energy_planner/build-info.json"); then
-  echo "Verification failed: build-info not readable in $CONTAINER."
-  exit 1
-fi
-echo "$LIVE_INFO"
-# Start a fresh process in the container so the installed files must import with the existing image dependencies.
-if ! LIVE_BUILD=$(docker exec -w "$CONTAINER_PATH" "$CONTAINER" python3 -c 'from open_energy_planner.build_info import BUILD_INFO; print(BUILD_INFO["build"])'); then
-  echo "Verification failed: the app package does not import in $CONTAINER. Check dependencies and logs."
-  exit 1
-fi
-echo "Loaded build identity: $LIVE_BUILD"
-if [ -n "$NEW_BUILD" ] && [ "$LIVE_BUILD" != "$NEW_BUILD" ]; then
-  echo "Verification failed: loaded build '$LIVE_BUILD' does not match expected build '$NEW_BUILD'."
-  exit 1
-fi
 
 echo "=== done ==="
 echo "DEPLOY_DONE"

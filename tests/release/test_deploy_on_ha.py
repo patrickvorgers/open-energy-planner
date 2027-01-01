@@ -440,7 +440,7 @@ def test_github_get_bounds_request_timeout(monkeypatch):
             "Container: app_35c3ba25_open_energy_planner",
         ),
         ("", "custom-oep", "true", "ps", 78, "Container: custom-oep"),
-        ("", "custom-oep", "false", "ps", 1, "is stopped. Start it before deploying."),
+        ("", "custom-oep", "false", "ps", 78, "Container: custom-oep"),
         ("", "", "true", "ps", 42, ""),
         ("app_35c3ba25_open_energy_planner", "", "true", "inspect", 42, ""),
     ],
@@ -456,7 +456,7 @@ docker() {
     if [[ "$1" == "$DOCKER_ERROR" ]]; then return 42; fi
     case "$*" in
         "ps -a --format {{.Names}}") printf '%s\\n' "$DOCKER_NAMES" ;;
-        "inspect -f {{.State.Running}} $EXPECTED_CONTAINER") printf '%s\\n' "$DOCKER_RUNNING" ;;
+        "inspect -f {{.Id}} $EXPECTED_CONTAINER") echo old-id ;;
         *) exit 99 ;;
     esac
 }
@@ -493,12 +493,29 @@ curl() { printf '%s\\n' '{"tag_name":"v1"}'; return 78; }
 
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
-@pytest.mark.parametrize("data_mount", ["", "bind"])
-def test_stopped_supervisor_deploy_checks_storage_and_starts_the_selected_image(
-    tmp_path, data_mount
+@pytest.mark.parametrize(
+    ("manager", "running", "dev", "failure", "architecture"),
+    [
+        ("supervisor", "true", True, "", "amd64"),
+        ("supervisor", "false", False, "", "arm64"),
+        ("compose", "true", False, "", "amd64"),
+        ("compose", "false", True, "", "amd64"),
+        ("direct", "true", True, "", "amd64"),
+        ("direct", "false", False, "", "amd64"),
+        ("supervisor", "true", False, "build", "amd64"),
+        ("supervisor", "true", False, "wrong-build", "amd64"),
+        ("supervisor", "false", False, "no-mount", "amd64"),
+        ("supervisor", "false", False, "wrong-image", "amd64"),
+        ("compose", "true", False, "changed-mount", "amd64"),
+        ("compose", "true", False, "changed-config", "amd64"),
+        ("direct", "true", False, "no-recipe", "amd64"),
+    ],
+)
+def test_deploy_builds_before_switching_and_verifies_before_installing(
+    tmp_path, manager, running, dev, failure, architecture
 ):
-    """Protect /data and refuse to install the integration if Supervisor starts another image."""
-    mocks = tmp_path / "recovery.sh"
+    """Exercise bundling and each switch through the operator entry point."""
+    mocks = tmp_path / "deploy.sh"
     mocks.write_text(
         """\
 docker() {
@@ -506,35 +523,100 @@ docker() {
     case "$1 $2" in
         "inspect -f")
             case "$3" in
-                '{{.State.Running}}') echo false ;;
-                '{{.Config.Image}}') echo test/oep:2026.12.6 ;;
-                '{{.Image}}') echo sha256:old ;;
-                *Mounts*) echo "$DATA_MOUNT" ;;
+                '{{.Id}}') echo container-id ;;
+                '{{.State.Running}}')
+                    if [ -e "$SWITCHED" ]; then echo true; else echo "$DOCKER_RUNNING"; fi ;;
+                '{{.Config.Image}}') echo test/oep:2026.12.5 ;;
+                '{{.Image}}')
+                    if [ -e "$SWITCHED" ] && [ "$FAILURE" != wrong-image ]; then
+                        echo sha256:new
+                    else
+                        echo sha256:old
+                    fi ;;
+                *Mounts*)
+                    if [ "$FAILURE" = changed-mount ] && [ -e "$SWITCHED" ]; then
+                        echo 'volume|new|/other/path|true'
+                    elif [ "$FAILURE" != no-mount ]; then
+                        echo 'bind||/original/data|true'
+                    fi ;;
+                *compose.project\\\"*) if [ "$MANAGER" = compose ]; then echo project; fi ;;
+                *compose.service*) echo app ;;
+                *compose.project.working_dir*) echo "$TEST_TEMP_DIR" ;;
+                *compose.project.config_files*) echo "$TEST_TEMP_DIR/compose.yaml" ;;
+                *compose.config-hash*) echo original ;;
                 *) exit 99 ;;
             esac ;;
-        "image inspect") echo amd64 ;;
-        "build --iidfile") echo sha256:new >"$3" ;;
+        "image inspect") echo "$ARCHITECTURE" ;;
+        "build --iidfile")
+            if [ "$FAILURE" = build ]; then return 42; fi
+            echo sha256:new >"$3" ;;
+        "run --rm")
+            if [ "$FAILURE" = wrong-build ]; then echo 41.1; else echo 42.1; fi ;;
+        "exec -w") echo 42.1 ;;
+        "compose --project-name")
+            case "$*" in
+                *' config --hash app')
+                    if [ "$FAILURE" = changed-config ]; then echo 'app changed'; else echo 'app original'; fi ;;
+                *' ps --all --quiet app') echo container-id ;;
+                *' up --detach --no-deps --force-recreate --no-build --pull never app')
+                    touch "$SWITCHED" ;;
+                *) exit 99 ;;
+            esac ;;
         tag*) ;;
         *) exit 99 ;;
     esac
 }
-ha() { printf 'ha %s\\n' "$*" >>"$TRACE"; }
+ha() {
+    printf 'ha %s\\n' "$*" >>"$TRACE"
+    if [ "$2" = start ]; then touch "$SWITCHED"; fi
+}
 curl() {
-    if [ "$2" = '-o' ]; then
-        printf 'hash  ha-app-repository.tar.gz\\n' >"$3"
-    else
-        echo '{"tag_name":"v2026.12.6"}'
-    fi
+    case "$*" in
+        *'/releases/latest') echo '{"tag_name":"v2026.12.6"}' ;;
+        *'/artifacts?per_page=100'*)
+            echo '{"artifacts":[{"name":"installation-bundle-amd64","expired":false,"id":43}]}' >"${@: -1}" ;;
+        *'/actions/artifacts/43/zip'*) touch "${@: -1}" ;;
+        *) printf 'hash  ha-app-repository.tar.gz\\n' >"$3" ;;
+    esac
 }
 sha256sum() { cat >/dev/null; }
 tar() {
     mkdir -p "$4/src/open_energy_planner"
     echo '{"version":"0.0.0.dev0","build":"42.1"}' >"$4/src/open_energy_planner/build-info.json"
+    echo 'FROM scratch' >"$4/Dockerfile"
 }
-unzip() { echo '{"version":"0.0.0.dev0"}' >"$5/manifest.json"; }
+unzip() {
+    if [[ "$5" == */artifact ]]; then
+        touch "$5/ha-app-repository.tar.gz" "$5/open_energy_planner.zip"
+    else
+        echo '{"version":"0.0.0.dev0"}' >"$5/manifest.json"
+    fi
+}
+rm() {
+    if [[ "${*: -1}" == /config/* ]]; then return 0; fi
+    command rm "$@"
+}
+mkdir() {
+    if [[ "${*: -1}" == /config/* ]]; then return 0; fi
+    command mkdir "$@"
+}
+cp() {
+    if [[ "${*: -1}" == /config/* ]]; then
+        grep -q '"version": "2026.12.6"' "${@: -2:1}/manifest.json"
+        printf 'integration installed\\n' >>"$TRACE"
+        return
+    fi
+    if [[ "${@: -2:1}" != /config/* ]]; then command cp "$@"; fi
+}
 """,
         encoding="utf-8",
     )
+    recipe = tmp_path / "recreate"
+    recipe.write_text(
+        '#!/bin/sh\nprintf "recipe %s %s\\n" "$1" "$2" >>"$TRACE"\ntouch "$SWITCHED"\n',
+        encoding="utf-8",
+    )
+    recipe.chmod(0o700)
     trace = tmp_path / "trace"
     script = Path(__file__).resolve().parents[2] / "tools" / "deploy_on_ha.sh"
     completed = subprocess.run(
@@ -542,28 +624,48 @@ unzip() { echo '{"version":"0.0.0.dev0"}' >"$5/manifest.json"; }
         env={
             **os.environ,
             "BASH_ENV": str(mocks),
-            "CONTAINER": "app_35c3ba25_open_energy_planner",
-            "DATA_MOUNT": data_mount,
-            "GITHUB_TOKEN": "",
-            "TMPDIR": str(tmp_path),
+            "CONTAINER": "app_35c3ba25_open_energy_planner" if manager == "supervisor" else "oep",
+            "DOCKER_RUNNING": running,
+            "FAILURE": failure,
+            "ARCHITECTURE": architecture,
+            "MANAGER": manager,
+            "OEP_RECREATE": "" if failure == "no-recipe" else str(recipe),
+            "GITHUB_TOKEN": "fixture-only" if dev else "",
+            "RUN_ID": "42",
+            "TEST_TEMP_DIR": str(tmp_path),
             "TRACE": str(trace),
+            "SWITCHED": str(tmp_path / "switched"),
         },
         capture_output=True,
         text=True,
         check=False,
-        timeout=10,
+        timeout=15,
     )
-    assert completed.returncode == 1, completed
     commands = trace.read_text(encoding="utf-8")
-    if data_mount:
-        assert "test/oep:2026.12.6" in commands
-        assert (
-            "tag sha256:new test/oep:2026.12.6\nha apps start 35c3ba25_open_energy_planner"
-            in commands
-        )
-        assert "Supervisor did not start the new image" in completed.stdout
+    assert "\ncp " not in commands
+    assert "restart oep" not in commands
+    if failure:
+        assert completed.returncode != 0, completed
+        assert "Installing integration" not in completed.stdout
+        if failure in {"no-mount", "no-recipe", "changed-config"}:
+            assert "build --iidfile" not in commands
+        if failure not in {"wrong-image", "changed-mount"}:
+            assert not (tmp_path / "switched").exists()
+            assert "ha apps stop" not in commands
+        return
+
+    assert completed.returncode == 0, completed
+    assert "DEPLOY_DONE" in completed.stdout
+    assert ("Dev mode" if dev else "Release mode") in completed.stdout
+    assert f"--platform linux/{architecture}" in commands
+    assert commands.index("build --iidfile") < commands.index("tag sha256:new test/oep:2026.12.5")
+    assert commands.index("exec -w /app") < commands.index("integration installed")
+    if manager == "supervisor":
+        expected_ha_arch = "aarch64" if architecture == "arm64" else "amd64"
+        assert f"--label io.hass.arch={expected_ha_arch}" in commands
+        assert "ha apps start 35c3ba25_open_energy_planner" in commands
+        assert ("ha apps stop 35c3ba25_open_energy_planner" in commands) == (running == "true")
+    elif manager == "compose":
+        assert "up --detach --no-deps --force-recreate --no-build --pull never app" in commands
     else:
-        assert "persistent /data" in completed.stdout
-        assert "build --iidfile" not in commands
-        assert "ha apps start" not in commands
-    assert "Installing integration" not in completed.stdout
+        assert "recipe oep test/oep:2026.12.5" in commands
