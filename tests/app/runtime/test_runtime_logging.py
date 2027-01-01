@@ -23,6 +23,7 @@ from open_energy_planner.planning import PlanningCoordinator
 from open_energy_planner.runtime.diagnostics.logging import (
     BackgroundLog,
     UTCFormatter,
+    log_application_identity,
     register_lifecycle,
     request_error_message,
 )
@@ -103,20 +104,12 @@ def test_lifecycle_messages_bracket_resources_and_graceful_stop(caplog):
             yield
             logging.getLogger("open_energy_planner.resource").info("resource drained")
 
-        from open_energy_planner.build_info import BUILD_INFO
-
         app.cleanup_ctx.append(resource)
         register_lifecycle(app, "test-release", "synthetic")
         async with TestServer(app):
             assert caplog.messages[-1] == "Open Energy Planner started"
-        build_line = (
-            f"Application version: test-release. Build number: "
-            f"{BUILD_INFO.get('build') or 'unversioned'}. "
-            f"Source revision: {BUILD_INFO.get('revision') or 'unversioned'}."
-        )
         assert caplog.messages == [
             "Open Energy Planner starting (release=test-release, source=synthetic)",
-            build_line,
             "resource ready",
             "Open Energy Planner started",
             "Open Energy Planner stopping",
@@ -140,22 +133,14 @@ def test_failed_initialization_does_not_report_started(caplog):
             raise RuntimeError("test initialization failure")
             yield
 
-        from open_energy_planner.build_info import BUILD_INFO
-
         app.cleanup_ctx.append(failure)
         register_lifecycle(app, "test-release", "synthetic")
         app.freeze()
         with pytest.raises(RuntimeError, match="initialization failure"):
             await app.startup()
         await app.cleanup()
-        build_line = (
-            f"Application version: test-release. Build number: "
-            f"{BUILD_INFO.get('build') or 'unversioned'}. "
-            f"Source revision: {BUILD_INFO.get('revision') or 'unversioned'}."
-        )
         assert caplog.messages == [
             "Open Energy Planner starting (release=test-release, source=synthetic)",
-            build_line,
             "Open Energy Planner stopped",
         ]
 
@@ -339,7 +324,8 @@ def test_expected_waiting_is_informational_and_build_identity_is_logged(monkeypa
     monkeypatch.setitem(BUILD_INFO, "revision", "test-revision")
 
     async def scenario():
-        """Start and close a real app lifecycle while recording immutable build metadata."""
+        """Log the immutable build identity before starting a real app lifecycle."""
+        log_application_identity("test-release")
         app = web.Application()
         register_lifecycle(app, "test-release", "synthetic")
         async with TestServer(app):
@@ -422,5 +408,10 @@ def test_app_sigterm_writes_timestamped_start_and_stop(tmp_path):
     times = [datetime.fromisoformat(stamp) for stamp, _ in events]
     assert all(value.tzinfo == UTC for value in times)
     assert times == sorted(times)
+    assert re.search(
+        r"INFO \[open_energy_planner\.runtime\.diagnostics\.logging\] Application version: "
+        r"[^\n]+ Build number: [^\n]+ Source revision: [^\n]+",
+        output,
+    ), output
     assert environment["OEP_API_TOKEN"] not in output
     assert "GET /v1/snapshot" not in output

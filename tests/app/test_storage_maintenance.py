@@ -1616,7 +1616,7 @@ def test_unsupported_schema_version_logs_owned_message_without_traceback(
             assert f"supports schema version {SCHEMA_VERSION}" in status["error"]
             assert host.runner is None and host.engine is None
 
-    with caplog.at_level(logging.ERROR, logger=maintenance.__name__):
+    with caplog.at_level(logging.INFO):
         asyncio.run(scenario())
     records = [record for record in caplog.records if record.name == maintenance.__name__]
     assert any(
@@ -1626,3 +1626,21 @@ def test_unsupported_schema_version_logs_owned_message_without_traceback(
     )
     assert all(record.exc_info is None for record in records)
     assert "Traceback" not in caplog.text
+    identity = [record for record in caplog.records if "Application version:" in record.message]
+    assert any(
+        "Build number:" in record.message and "Source revision:" in record.message
+        for record in identity
+    )
+
+
+def test_storage_durability_error_wins_over_stale_startup_error(tmp_path):
+    """A failed recovery save keeps its storage repair advice visible after an unsupported schema."""
+    from open_energy_planner.runtime import maintenance
+
+    host = maintenance.MaintenanceHost(tmp_path, TOKEN, create_app, {})
+    host.startup_error = "Database schema version 999 is not supported."
+    host.durability_error = True
+    status = host.status()
+    assert status["phase"] == "failed"
+    assert "durably saved" in status["error"]
+    assert "schema version 999" not in status["error"]

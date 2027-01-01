@@ -30,7 +30,11 @@ from open_energy_planner.frontend.session import (
 from open_energy_planner.ingress import INGRESS_PEER, prefix
 from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
 from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
-from open_energy_planner.runtime.diagnostics.logging import failure_trace, request_error_message
+from open_energy_planner.runtime.diagnostics.logging import (
+    failure_trace,
+    log_application_identity,
+    request_error_message,
+)
 from open_energy_planner.storage.adapters.lifecycle.files import BootstrapDurabilityError
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     INCOMPATIBLE_DESTINATION,
@@ -360,12 +364,15 @@ class MaintenanceHost:
     def status(self):
         """Project durable phases and truthful progress without credentials or raw exceptions."""
         journal = self.journal or {}
+        storage_error = (
+            self._status_error(journal) if self.bootstrap_error or self.durability_error else None
+        )
         return {
             "phase": MigrationPhase.FAILED
-            if self.bootstrap_error or self.startup_error
+            if self.bootstrap_error or self.durability_error or self.startup_error
             else journal.get("phase", "idle"),
             "released": journal.get("released", False),
-            "error": self.startup_error or self._status_error(journal),
+            "error": storage_error or self.startup_error or journal.get("error"),
             "running": self.accepting,
             **self._connection_status(journal),
             **({"schema_update": self.schema_progress["state"]} if self.schema_progress else {}),
@@ -546,6 +553,7 @@ class MaintenanceHost:
 
     async def _record_boot_failure(self, error):
         """Keep failed schema updates on their recovery page and other failures on their existing route."""
+        self.startup_error = None
         if isinstance(error, UnsupportedSchemaVersion):
             message = _unsupported_schema_message(error)
             logging.getLogger(__name__).error("%s", message)
@@ -601,6 +609,7 @@ class MaintenanceHost:
 
     async def transfer(self):
         """Drain fully, copy and verify off-loop, then persist release before starting any workers."""
+        self.startup_error = None
         source = target = None
         application = None
         try:
@@ -690,6 +699,7 @@ class MaintenanceHost:
 
     async def restart(self, restore=False):
         """Retry startup after release, or restore the source before release, without copying again."""
+        self.startup_error = None
         try:
             await self.stop_runtime()
             if restore:
@@ -937,6 +947,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     async def lifecycle(_app):
         """Keep the gateway serving independently of managed runtime failures."""
+        log_application_identity()
         try:
             host.boot_task = asyncio.create_task(host.boot())
             conversion_started = asyncio.create_task(host.schema_started.wait())

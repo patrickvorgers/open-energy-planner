@@ -200,6 +200,18 @@ def configure_logging():
     logging.getLogger("open_energy_planner").setLevel(logging.INFO)
 
 
+def log_application_identity(release=None):
+    """Log the packaged identity once at process startup, before any database work."""
+    from open_energy_planner.build_info import BUILD_INFO
+
+    logging.getLogger(__name__).info(
+        "Application version: %s. Build number: %s. Source revision: %s.",
+        release or BUILD_INFO["version"],
+        BUILD_INFO.get("build") or "unversioned",
+        BUILD_INFO.get("revision") or "unversioned",
+    )
+
+
 def register_lifecycle(app, release, source):
     """Report initialization and graceful shutdown, emitting stopped only after other cleanup contexts drain."""
     logger = logging.getLogger(__name__)
@@ -207,14 +219,6 @@ def register_lifecycle(app, release, source):
     async def lifetime(_app):
         """Bracket all resource contexts, including cleanup after an interrupted initialization."""
         logger.info("Open Energy Planner starting (release=%s, source=%s)", release, source)
-        from open_energy_planner.build_info import BUILD_INFO
-
-        logger.info(
-            "Application version: %s. Build number: %s. Source revision: %s.",
-            release,
-            BUILD_INFO.get("build") or "unversioned",
-            BUILD_INFO.get("revision") or "unversioned",
-        )
         try:
             yield
         finally:
