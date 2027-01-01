@@ -1,5 +1,6 @@
 """Expose bounded public setup metadata and browser-session credentials."""
 
+import asyncio
 import hmac
 import ipaddress
 import logging
@@ -7,7 +8,7 @@ import secrets
 import time
 from base64 import urlsafe_b64encode
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import formatdate
 from urllib.parse import urlsplit
 
@@ -18,6 +19,7 @@ from open_energy_planner.build_info import BUILD_STATUS, HEADER_FIELDS
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import energy_source_names
 from open_energy_planner.ingress import prefix
+from open_energy_planner.storage.writes import complete_write
 
 SESSION_COOKIE = "oep_session"
 BROWSER_SESSION_HEADER = "X-OEP-Browser-Session"
@@ -32,7 +34,8 @@ class BrowserSessionChanges:
     """Share login ordering and revocation durability across gateway and runtime."""
 
     generation: int = 0
-    save_revocations: Callable[[], None] | None = None
+    save_revocations: Callable[[dict[str, int]], None] | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 BROWSER_SESSION_CHANGES = web.AppKey("browser_session_changes", BrowserSessionChanges)
@@ -193,12 +196,11 @@ def _write_session_cookie(response, request, token, session):
     )
 
 
-def _check_sign_in_order(existing, revoked, changes, generation):
+async def _check_sign_in_order(existing, revoked, changes, generation):
     """Retire a stale credential's successor before rejecting an overlapping exchange."""
     if existing and existing.browser_id not in revoked and existing.credential_id in revoked:
         # A replacement may still be in transit, so invalidate the shared browser identity.
-        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
-        changes.generation += 1
+        await _revoke_session(existing.browser_id, existing.expires, revoked, changes, advance=True)
         raise web.HTTPConflict(
             text="The browser session changed while signing in. Sign in again.",
             headers={"Cache-Control": "no-store"},
@@ -210,34 +212,34 @@ def _check_sign_in_order(existing, revoked, changes, generation):
         )
 
 
-def _sign_in_session(existing, trusted, revoked, changes):
+async def _sign_in_session(existing, trusted, revoked, changes):
     """Issue a credential for the chosen persistence scope after checking ordering."""
     expiry = _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS
     if existing is None:
         return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
     if existing.browser_id in revoked:
-        _revoke_session(existing.browser_id, existing.expires, revoked, changes.save_revocations)
+        await _revoke_session(existing.browser_id, existing.expires, revoked, changes)
         return BrowserSession(secrets.token_hex(16), secrets.token_hex(16), expiry, trusted)
     if existing.trusted == trusted:
         return BrowserSession(existing.browser_id, existing.credential_id, expiry, trusted)
-    _revoke_session(existing.credential_id, existing.expires, revoked, changes.save_revocations)
-    changes.generation += 1
+    await _revoke_session(existing.credential_id, existing.expires, revoked, changes, advance=True)
     return BrowserSession(existing.browser_id, secrets.token_hex(16), expiry, trusted)
 
 
-def set_session_cookie(response, request, token, *, revoked, changes, generation=None):
+async def set_session_cookie(response, request, token, *, revoked, changes, generation=None):
     """Issue a revocable browser cookie, persistent only when opted in."""
-    if response.prepared and generation in (None, changes.generation):
-        return
-    if SESSION_REVOCATION_BLOCK_ALL in revoked:
-        raise web.HTTPServiceUnavailable(
-            text="Browser session revocations could not be loaded. Check application storage.",
-            headers={"Cache-Control": "no-store"},
-        )
-    existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
-    _check_sign_in_order(existing, revoked, changes, generation)
-    session = _sign_in_session(existing, _trust_requested(request), revoked, changes)
-    _write_session_cookie(response, request, token, session)
+    async with changes.lock:
+        if response.prepared and generation in (None, changes.generation):
+            return
+        if SESSION_REVOCATION_BLOCK_ALL in revoked:
+            raise web.HTTPServiceUnavailable(
+                text="Browser session revocations could not be loaded. Check application storage.",
+                headers={"Cache-Control": "no-store"},
+            )
+        existing = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
+        await _check_sign_in_order(existing, revoked, changes, generation)
+        session = await _sign_in_session(existing, _trust_requested(request), revoked, changes)
+        _write_session_cookie(response, request, token, session)
 
 
 def renew_session_cookie(response, request, token, *, now=None, revoked=None):
@@ -266,15 +268,19 @@ def clear_session_cookie(response, request):
     )
 
 
-def _revoke_session(session_id, expiry, revoked, save_revocations):
+async def _revoke_session(session_id, expiry, revoked, changes, *, advance=False):
     """Invalidate a browser or its old credential for the longest outstanding expiry."""
     revoked[session_id] = max(
         expiry, _timestamp() + BROWSER_SESSION_MAX_AGE_SECONDS, revoked.get(session_id, 0)
     )
-    if save_revocations is None:
-        return
+    cancellation = None
     try:
-        save_revocations()
+        if changes.save_revocations is not None:
+            now = _timestamp()
+            for identity, expires in tuple(revoked.items()):
+                if expires <= now:
+                    del revoked[identity]
+            cancellation = await complete_write(changes.save_revocations, revoked.copy())
     except OSError:
         logging.getLogger(__name__).error(
             "Could not persist browser session revocation. Check application storage."
@@ -284,8 +290,13 @@ def _revoke_session(session_id, expiry, revoked, save_revocations):
             headers={"Cache-Control": "no-store"},
         ) from None
 
+    if advance:
+        changes.generation += 1
+    if cancellation:
+        raise cancellation
 
-def sign_in_response(request, *, token, revoked, changes, expected_host=None):
+
+async def sign_in_response(request, *, token, revoked, changes, expected_host=None):
     """Establish browser trust only after a same-origin token exchange succeeds."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
@@ -293,19 +304,21 @@ def sign_in_response(request, *, token, revoked, changes, expected_host=None):
     if not _constant_time_text_equal(request.headers.get("Authorization", ""), f"Bearer {token}"):
         raise web.HTTPUnauthorized()
     response = web.Response(status=204, headers={"Cache-Control": "no-store"})
-    set_session_cookie(response, request, token, revoked=revoked, changes=changes)
+    await set_session_cookie(response, request, token, revoked=revoked, changes=changes)
     return response
 
 
-def redirect_after_sign_out(request, *, token, revoked, changes, expected_host=None):
+async def redirect_after_sign_out(request, *, token, revoked, changes, expected_host=None):
     """Revoke the browser session and raise the redirect with the cleared cookie."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
     session = _decode_session(request.cookies.get(SESSION_COOKIE, ""), token)
     if session is not None:
-        _revoke_session(session.browser_id, session.expires, revoked, changes.save_revocations)
-        changes.generation += 1
+        async with changes.lock:
+            await _revoke_session(
+                session.browser_id, session.expires, revoked, changes, advance=True
+            )
     response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)
@@ -351,7 +364,7 @@ def register(app, catalogue, token):
 
     async def sign_in(request):
         """Exchange a valid standalone token for a protected browser cookie."""
-        return sign_in_response(
+        return await sign_in_response(
             request,
             token=token,
             revoked=request.app[SESSION_REVOCATIONS],
@@ -360,7 +373,7 @@ def register(app, catalogue, token):
 
     async def sign_out(request):
         """Clear a standalone browser session through a same-origin POST."""
-        redirect_after_sign_out(
+        await redirect_after_sign_out(
             request,
             token=token,
             revoked=request.app[SESSION_REVOCATIONS],

@@ -7,7 +7,7 @@ import logging
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, time, timedelta
-from functools import partial
+from functools import cached_property, partial
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -112,9 +112,14 @@ class PublicationSchedule:
     correction: time = time(16, 5)
     retry: timedelta = timedelta(minutes=PUBLISHED_RETRY_MINUTES)
 
+    @cached_property
+    def zone(self):
+        """Retain the timezone for synchronous reads after the async service has prepared it."""
+        return ZoneInfo(self.timezone)
+
     def bounds(self, day):
         """Return UTC delivery-day bounds, including 23/25-hour daylight-saving days."""
-        zone = ZoneInfo(self.timezone)
+        zone = self.zone
         return (
             datetime.combine(day, time(), zone).astimezone(UTC),
             datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC),
@@ -339,11 +344,11 @@ class PriceService:
         """Keep failure/recovery episodes independent when the market area changes."""
         return f"prices:{getattr(source, 'SOURCE_ID', 'home_assistant')}:{self.market_area}"
 
-    def publish_schedule(self, now):
+    async def publish_schedule(self, now):
         """Project existing publication, correction and retry clocks without running providers."""
         if not self.events or self.published is None:
             return
-        local = now.astimezone(ZoneInfo(self.schedule.timezone))
+        local = now.astimezone(await asyncio.to_thread(getattr, self.schedule, "zone"))
         today = local.date()
         tomorrow = today + timedelta(days=1)
         due = [datetime.combine(tomorrow, self.schedule.publication, local.tzinfo)]
@@ -520,7 +525,7 @@ class PriceService:
                     len(current_timeline.entries),
                 )
             self.last_coverage = current_coverage
-            self.publish_schedule(now)
+            await self.publish_schedule(now)
             if self.events:
                 from ..activities.events import Health
 
@@ -537,7 +542,7 @@ class PriceService:
 
     async def _refresh_published_prices(self, now):
         """Request expected delivery days and retire their obsolete diagnostics."""
-        local = now.astimezone(ZoneInfo(self.schedule.timezone))
+        local = now.astimezone(await asyncio.to_thread(getattr, self.schedule, "zone"))
         today = local.date()
         await self._retire_expired_publications(today)
         self.issues = _today_diagnostics(self.issues, today)
@@ -582,7 +587,7 @@ class PriceService:
             return True
         if not correction:
             return False
-        local_previous = previous.astimezone(ZoneInfo(self.schedule.timezone))
+        local_previous = previous.astimezone(self.schedule.zone)
         return local_previous.time() < self.schedule.correction
 
     async def _refresh_published_day(self, now, day, correction):
@@ -688,7 +693,7 @@ class PriceService:
     async def assess(self, now, paired=()):
         """Own the comparison writer through completion. Failed storage retains the previous preference."""
         if self.selection is not None:
-            day = now.astimezone(ZoneInfo("UTC")).date().isoformat()
+            day = now.astimezone(UTC).date().isoformat()
             if (
                 not paired
                 and self.selection_input_version == self.version

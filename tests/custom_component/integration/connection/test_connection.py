@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from threading import get_ident
 from uuid import uuid4
 
 import pytest
@@ -709,5 +710,42 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
         peer.history_failures["/v1/settlement"] = (0, True, "TimeoutError")
         PlanCoordinator._observe_settlement_start(peer, "/v1/settlement", {"start": "later"})
         assert "/v1/settlement" not in peer.history_failures
+
+    asyncio.run(scenario())
+
+
+def test_integration_bootstrap_imports_outside_the_event_loop(monkeypatch):
+    """Real Home Assistant loads OEP bootstrap and config-entry implementation off-loop."""
+    from homeassistant.core import HomeAssistant
+
+    imported = []
+    executor = HomeAssistant.async_add_executor_job
+
+    def track_executor(hass, target, *args):
+        """Record OEP module loading when the real executor actually runs it."""
+        if not (
+            getattr(target, "__module__", None) == "importlib"
+            and args
+            and isinstance(args[0], str)
+            and args[0].startswith(f"custom_components.{DOMAIN}.")
+        ):
+            return executor(hass, target, *args)
+
+        def track_import():
+            """Invoke the actual module loader from the executor thread."""
+            imported.append((args[0].rsplit(".", 1)[-1], get_ident()))
+            return target(*args)
+
+        return executor(hass, track_import)
+
+    monkeypatch.setattr(HomeAssistant, "async_add_executor_job", track_executor)
+
+    async def scenario():
+        """Set up an authenticated entry using the installed Home Assistant."""
+        owner = get_ident()
+        async with running_chain() as (_hass, entry, _url, _root):
+            assert entry.state.value == "loaded"
+            assert {"supervisor", "mcp_https", "entry"} <= {name for name, _ in imported}
+            assert all(thread != owner for _, thread in imported)
 
     asyncio.run(scenario())

@@ -4,6 +4,7 @@ from math import floor
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.components.energy import data as energy_data
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import PERCENTAGE, UnitOfPower
 from homeassistant.core import callback
@@ -504,9 +505,7 @@ def _device_sensor(coordinator, device: dict, key: str) -> PlannerEntity:
 async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
     """Add/remove entity capabilities as the app-owned catalogue changes, using stable IDs and subscriptions."""
     coordinator = entry.runtime_data
-    from homeassistant.components.energy.data import async_get_manager
-
-    energy = await async_get_manager(hass)
+    energy = await energy_data.async_get_manager(hass)
     entities = {}
     pending = {}
 
