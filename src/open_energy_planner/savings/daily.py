@@ -21,6 +21,7 @@ from .meter_timing import read_timing, timed_rows
 from .model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
+    DAILY_PROGRESS_DOCUMENT,
     MISSING_MEASUREMENTS,
     PendingSettlement,
     parse_frame,
@@ -367,8 +368,8 @@ class DailySavings:
     def _daily_progress(self, timezone, today):
         """Prepare the chronological cursor and freeze the original local calendar."""
         progress = (
-            self.documents.read("daily-progress.json")
-            if self.documents.exists("daily-progress.json")
+            self.documents.read(DAILY_PROGRESS_DOCUMENT)
+            if self.documents.exists(DAILY_PROGRESS_DOCUMENT)
             else None
         )
         if progress and progress["timezone"] != timezone:

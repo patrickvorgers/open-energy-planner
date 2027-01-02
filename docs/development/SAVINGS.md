@@ -243,9 +243,10 @@ archived configuration for that day. A configuration change or one missing
 battery boundary suppresses the complete kWh total.
 
 Settlement's existing trusted channel offers the inventory work separately from
-meter capture. The app prioritizes the latest completed day initially,
-then scans earlier days and new days without requiring a browser visit. The
-separate compact inventory documents do not revise metering frames, measured
-cash or finalized Savings. The daily and monthly chart bins use the same
+meter capture. After the measured Savings calendar has been established, the
+app prioritizes the latest completed day, then scans previous and new days. A
+Home Assistant timezone change pauses inventory capture and leaves the original
+daily keys intact. Unavailable inventory documents leave gaps while the cash
+results remain readable. The daily and monthly chart bins use the same
 timeline. A monthly inventory bar requires all daily inventory results within
 its bin.

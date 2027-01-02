@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
+    DAILY_PROGRESS_DOCUMENT,
     MAX_BATCH_INTERVALS,
 )
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
@@ -125,7 +126,7 @@ def _replace_daily_cash(connection, day_id, report, values):
 
 def _advance_daily_progress(documents, report, next_day):
     """Advance retry progress and the finalized capture boundary in the same transaction."""
-    documents.write("daily-progress.json", {"next": next_day, "timezone": report["timezone"]})
+    documents.write(DAILY_PROGRESS_DOCUMENT, {"next": next_day, "timezone": report["timezone"]})
     if report["finalized_at"] is None:
         return
     capture = documents.read("capture.json") if documents.exists("capture.json") else None

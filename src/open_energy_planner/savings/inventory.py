@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
 
+from .model import DAILY_PROGRESS_DOCUMENT
+
 ONE_DAY = timedelta(days=1)
 PROGRESS = "battery-inventory-progress.json"
 DOCUMENT_BATCH_SIZE = 128
@@ -48,15 +50,23 @@ def historical_batteries(store, plans, start, end):
     return initial
 
 
+def _calendar_matches(checkpoint, timezone):
+    """Wait for Savings to choose its calendar and preserve it across timezone changes."""
+    cash = checkpoint.get(DAILY_PROGRESS_DOCUMENT, {})
+    inventory = checkpoint.get(PROGRESS, {})
+    return cash.get("timezone") == timezone and inventory.get("timezone", timezone) == timezone
+
+
 def inventory_request(documents, bounds, timezone):
     """Capture the latest completed day first, then work through older retained days."""
     first, now = bounds
     zone = ZoneInfo(timezone)
     latest = now.astimezone(zone).date() - ONE_DAY
     earliest = first.astimezone(zone).date()
-    progress = documents.read_many([PROGRESS]).get(PROGRESS, {})
-    if progress.get("timezone") != timezone:
-        progress = {}
+    checkpoint = documents.read_many([PROGRESS, DAILY_PROGRESS_DOCUMENT])
+    if not _calendar_matches(checkpoint, timezone):
+        return None
+    progress = checkpoint.get(PROGRESS, {})
     next_day = date.fromisoformat(progress["forward"]) if progress else latest
     forward = next_day <= latest
     day = next_day if forward else date.fromisoformat(progress["older"])
@@ -134,12 +144,14 @@ def retain_inventory(documents, pending, body):
     day = date.fromisoformat(details["day"])
     name = _month_document(details["day"])
     with documents.transaction():
-        existing = documents.read_many([name, PROGRESS])
+        existing = documents.read_many([name, PROGRESS, DAILY_PROGRESS_DOCUMENT])
+        if not _calendar_matches(existing, details["timezone"]):
+            raise ValueError("Invalid battery inventory response")
         month = existing.get(name, {})
         month[details["day"]] = {**result, "start": pending["start"], "end": pending["end"]}
         documents.write(name, month)
         progress = existing.get(PROGRESS, {})
-        if progress.get("timezone") != details["timezone"]:
+        if not progress:
             progress = {"timezone": details["timezone"], "older": (day - ONE_DAY).isoformat()}
         if details["forward"]:
             progress["forward"] = (day + ONE_DAY).isoformat()
@@ -179,7 +191,17 @@ def _covers_bin(days, start, end):
 
 
 def attach_inventory(documents, rows):
-    """Read archived stock independently of the cash and its comparison coverage."""
+    """Expose gaps when optional inventory storage cannot explain available cash."""
+    try:
+        _attach_saved_inventory(documents, rows)
+    except (OSError, ValueError, TypeError, LookupError, AttributeError):
+        for row in rows:
+            row.pop("period", None)
+            row["battery_inventory"] = {"issue": MISSING_HISTORY}
+
+
+def _attach_saved_inventory(documents, rows):
+    """Read only the addressed inventory months for the returned chart bins."""
     months = {}
     names = dict.fromkeys(_month_document(row["period"]) for row in rows)
     for batch in batched(names, DOCUMENT_BATCH_SIZE):

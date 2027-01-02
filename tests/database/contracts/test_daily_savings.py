@@ -1145,6 +1145,22 @@ def test_daily_inventory_receipt_archives_all_batteries_without_revising_cash(se
     }
 
 
+def test_unreadable_inventory_keeps_daily_cash_visible(settlement):
+    """An invalid inventory archive is an explanatory gap and does not change monetary results."""
+    runtime, store, documents, _engine, _plans = settlement
+    start, end = day_window(START.date().isoformat(), "UTC")
+    report = DailySavings(runtime).calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
+    )
+    store.put_day(report, documents, end.date().isoformat())
+    documents.write("battery-inventory-2026-10.json", [])
+    overview = DailySavings(runtime).overview(start, end)
+    assert overview["cash"]["actual_cost"] == pytest.approx(0.6)
+    assert overview["cash"]["chart"][0]["battery_inventory"] == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
+
+
 def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement, monkeypatch):
     """The latest local day can offer its archived sensors while the cash window still has work."""
     runtime, store, documents, _engine, plans = settlement
@@ -1166,6 +1182,9 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
             }
         },
     )
+    documents.write(
+        "daily-progress.json", {"next": end.date().isoformat(), "timezone": "Europe/Amsterdam"}
+    )
     arguments = replace(_empty_request(now), location=SiteLocation(52, 5, "Europe/Amsterdam"))
     assert runtime.request(arguments)["start"] != start.isoformat()
     inventory = runtime.battery_inventory_request(arguments)
@@ -1186,6 +1205,24 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     )
     assert not documents.exists("capture.json")
     assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"
+    preserved = documents.read("battery-inventory-2026-10.json")
+    switched = replace(arguments, location=SiteLocation(52, 5, "UTC"))
+    assert runtime.battery_inventory_request(switched) is None
+    mismatched = {
+        **inventory,
+        "battery_inventory": {**inventory["battery_inventory"], "timezone": "UTC"},
+    }
+    with pytest.raises(ValueError, match="Invalid battery inventory response"):
+        runtime.receive(
+            mismatched,
+            {
+                "request_version": inventory["version"],
+                "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+            },
+            now,
+            switched.location,
+        )
+    assert documents.read("battery-inventory-2026-10.json") == preserved
     original_context = plans.get_context
     monkeypatch.setattr(
         store,
