@@ -694,7 +694,9 @@ def test_deploy_recreates_target_before_integration(
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
 @pytest.mark.parametrize(("buildx", "exit_code"), [("available", 42), ("broken", 126)])
-def test_deploy_does_not_fall_back_or_stop_app_on_buildx_error(deploy_entrypoint, buildx, exit_code):
+def test_deploy_does_not_fall_back_or_stop_app_on_buildx_error(
+    deploy_entrypoint, buildx, exit_code
+):
     """A broken plugin or failed Buildx build leaves the original app running."""
     completed, commands = deploy_entrypoint("supervisor", "true", failure="build", buildx=buildx)
     assert completed.returncode == exit_code, completed
