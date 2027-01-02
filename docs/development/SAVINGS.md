@@ -252,7 +252,10 @@ The tooltip can show the measured change when every battery boundary is known.
 Settlement offers this work separately from cash meter capture. After the
 Savings calendar is established, the app reads the latest completed day, then
 works through prior and newly completed dates. The new battery-energy cursor
-allows existing installations to fill older meter days. New finalized days
+allows existing installations to fill older meter days. Incomplete meter results
+can be retried after 30 minutes and again six hours later. Newly completed days
+always have priority and retries alternate with older backfill. The cursor holds
+at most 24 retry dates, giving priority to recent days. New finalized days
 keep compact battery bindings in their hash-verified report before temporary
 contexts expire. Older sealed days can use a surviving original plan for
 the same recorded configuration. Unrecoverable bindings leave a gap.

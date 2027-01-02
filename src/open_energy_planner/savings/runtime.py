@@ -324,8 +324,9 @@ class SavingsRuntime:
             return None
         request = inventory_request(
             self.documents,
-            (datetime.fromisoformat(first), now - SETTLEMENT_RECORDER_DELAY),
+            (datetime.fromisoformat(first), now),
             location.timezone,
+            recorder_delay=SETTLEMENT_RECORDER_DELAY,
         )
         if request is not None:
             start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
@@ -545,7 +546,7 @@ class SavingsRuntime:
         advance. The caller serializes ingestion with other settlement mutations.
         """
         if "battery_inventory" in pending:
-            retain_inventory(self.documents, pending, body)
+            retain_inventory(self.documents, pending, body, now)
             return
         frames, start, scanned = _settlement_frames(pending, body, now)
         _validate_meter_bindings(pending["bindings"], body, frames)

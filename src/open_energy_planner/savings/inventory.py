@@ -1,6 +1,6 @@
 """Archive Home Assistant boundary observations for the explanatory Savings chart."""
 
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from itertools import pairwise
 from math import fsum, isfinite
 from zoneinfo import ZoneInfo
@@ -12,9 +12,9 @@ from .battery_energy import (
     bin_energy,
     energy_result,
 )
+from .inventory_recovery import ONE_DAY, advance_inventory, choose_inventory_day
 from .model import DAILY_PROGRESS_DOCUMENT
 
-ONE_DAY = timedelta(days=1)
 PROGRESS = "battery-energy-progress.json"
 INVENTORY_DOCUMENT_PREFIX = "battery-inventory-"
 MISSING_HISTORY = "Battery inventory history is unavailable for this period."
@@ -97,22 +97,21 @@ def _calendar_matches(checkpoint, timezone):
     return cash.get("timezone") == timezone and inventory.get("timezone", timezone) == timezone
 
 
-def inventory_request(documents, bounds, timezone):
+def inventory_request(documents, bounds, timezone, *, recorder_delay=timedelta(0)):
     """Capture the latest completed day first, then work through older retained days."""
     first, now = bounds
     zone = ZoneInfo(timezone)
-    latest = now.astimezone(zone).date() - ONE_DAY
+    completed = now - recorder_delay
+    latest = completed.astimezone(zone).date() - ONE_DAY
     _, latest_end = day_window(latest.isoformat(), timezone)
-    if latest_end.minute and now < latest_end + timedelta(minutes=60 - latest_end.minute):
+    if latest_end.minute and completed < latest_end + timedelta(minutes=60 - latest_end.minute):
         latest -= ONE_DAY
     earliest = first.astimezone(zone).date()
     checkpoint = documents.read_many([PROGRESS, DAILY_PROGRESS_DOCUMENT])
     if not _calendar_matches(checkpoint, timezone):
         return None
     progress = checkpoint.get(PROGRESS, {})
-    next_day = date.fromisoformat(progress["forward"]) if progress else latest
-    forward = next_day <= latest
-    day = next_day if forward else date.fromisoformat(progress["older"])
+    day, forward, attempt = choose_inventory_day(progress, earliest, latest, now)
     if day < earliest:
         return None
     start, end = day_window(day.isoformat(), timezone)
@@ -123,6 +122,7 @@ def inventory_request(documents, bounds, timezone):
             "day": day.isoformat(),
             "timezone": timezone,
             "forward": forward,
+            "attempt": attempt,
         },
     }
 
@@ -207,10 +207,9 @@ def _retained_day(previous, result, energy, boundaries):
     return {**result, **boundaries, "energy": energy}
 
 
-def retain_inventory(documents, pending, body):
+def retain_inventory(documents, pending, body, now):
     """Commit a compact day result and advance only an acknowledged backfill cursor."""
     details = pending["battery_inventory"]
-    day = date.fromisoformat(details["day"])
     name = _month_document(details["day"])
     boundaries = {key: pending[key] for key in ("start", "end")}
     result, energy = _inventory_results(pending, body, boundaries)
@@ -221,13 +220,7 @@ def retain_inventory(documents, pending, body):
         month = existing.get(name, {})
         month[details["day"]] = _retained_day(month.get(details["day"]), result, energy, boundaries)
         documents.write(name, month)
-        progress = existing.get(PROGRESS, {})
-        if not progress:
-            progress = {"timezone": details["timezone"], "older": (day - ONE_DAY).isoformat()}
-        if details["forward"]:
-            progress["forward"] = (day + ONE_DAY).isoformat()
-        else:
-            progress["older"] = (day - ONE_DAY).isoformat()
+        progress = advance_inventory(existing.get(PROGRESS), details, energy, now)
         documents.write(PROGRESS, progress)
 
 

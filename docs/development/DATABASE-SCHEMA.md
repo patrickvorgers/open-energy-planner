@@ -1832,7 +1832,9 @@ computes net energy from the two measured totals. Legacy days may contain
 only the measured inventory result.
 
 The `battery-energy-progress.json` cursor stores the installation timezone
-and next forward and older local dates. It starts independently of the older
+and next forward and older local dates, plus a bounded retry map keyed by local
+date. Each retry retains its attempt and next eligible instant, and the cursor
+records whether the last receipt was a retry. It starts independently of the older
 `battery-inventory-progress.json` cursor so that existing installations can
 fill historical meter totals while retaining measured inventory. The cursor
 and month commit together. Document transfer includes these rows across

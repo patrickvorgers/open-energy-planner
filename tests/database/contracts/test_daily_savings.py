@@ -1466,3 +1466,51 @@ def test_new_savings_day_seals_meter_bindings_before_context_expiry(settlement, 
     assert offer["battery_inventory"]["energy_meters"] == {
         "home": ["sensor.fixture_in", "sensor.fixture_out"],
     }
+
+
+@pytest.mark.parametrize("eventually_available", [True, False])
+def test_late_battery_statistics_retry_without_stopping_backfill(settlement, eventually_available):
+    """Retry a missing meter twice while older days continue to be recorded."""
+    from open_energy_planner.savings.inventory import inventory_request
+
+    runtime, _store, documents, _engine, _plans = settlement
+    first = datetime(2026, 10, 20, tzinfo=UTC)
+    now = datetime(2026, 10, 26, 12, tzinfo=UTC)
+    documents.write("daily-progress.json", {"next": "2026-10-26", "timezone": "UTC"})
+
+    def receive(moment, day, attempt, charge):
+        """Pass the selected completed day through the regular report intake."""
+        request = inventory_request(documents, (first, moment), "UTC")
+        details = request["battery_inventory"]
+        assert details["day"] == day
+        assert details["attempt"] == attempt
+        request["version"] = "fixture"
+        details.update(
+            batteries={},
+            energy_meters={"home": ["sensor.fixture_in", "sensor.fixture_out"]},
+        )
+        runtime.receive(
+            request,
+            {
+                "request_version": "fixture",
+                "battery_inventory": {},
+                "battery_energy": {"sensor.fixture_in": charge, "sensor.fixture_out": 4},
+            },
+            moment,
+            None,
+        )
+
+    receive(now, "2026-10-25", 0, None)
+    receive(now + timedelta(minutes=5), "2026-10-24", 0, 7)
+    receive(now + timedelta(minutes=31), "2026-10-25", 1, None)
+    receive(now + timedelta(hours=7), "2026-10-23", 0, 7)
+    receive(now + timedelta(hours=7), "2026-10-25", 2, 8 if eventually_available else None)
+    progress = documents.read("battery-energy-progress.json")
+    assert progress["older"] == "2026-10-22"
+    assert progress["retries"] == {}
+    result = documents.read("battery-inventory-2026-10.json")["2026-10-25"]["energy"]
+    assert result == (
+        {"in_kwh": 8, "out_kwh": 4, "estimated": False}
+        if eventually_available
+        else {"missing": ["sensor.fixture_in"]}
+    )
