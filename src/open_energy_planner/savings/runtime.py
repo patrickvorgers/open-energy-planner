@@ -331,7 +331,7 @@ class SavingsRuntime:
             start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
             day = self.store.day(after=start, before=end, finalized=True) or {}
             request["battery_inventory"].update(
-                historical_batteries(self.store, self.plans, start, end, day)
+                historical_batteries(self.store, self.plans, (start, end), day)
             )
             request["version"] = version(request)
         return request

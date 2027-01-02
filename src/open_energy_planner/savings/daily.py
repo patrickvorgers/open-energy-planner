@@ -275,7 +275,7 @@ def _measured_rows(store, cursor, end):
 
 
 def _finalize_report(report, upgrade, previous, now):
-    """Apply calendar finality and hash durable evidence independently of evaluation times."""
+    """Apply calendar finality to the durable evidence."""
     timezone = report["timezone"]
     report["finalizes_after"] = max(
         finalization_time(report["day"], timezone),
@@ -289,7 +289,11 @@ def _finalize_report(report, upgrade, previous, now):
         )
         else None
     )
-    report["evidence_version"] = version(
+
+
+def _evidence_version(report):
+    """Hash the complete report independently of evaluation and sealing times."""
+    return version(
         {
             key: value
             for key, value in report.items()
@@ -353,6 +357,7 @@ class DailySavings:
         report = self._report_for_day(calculation, start, _end)
         _finalize_report(report, upgrade, previous, now)
         self._retain_battery_sources(report, start, _end)
+        report["evidence_version"] = _evidence_version(report)
         self._publish_day(day, _end, report)
         return report
 
@@ -361,12 +366,11 @@ class DailySavings:
         if report["finalized_at"] is None:
             return
         try:
-            sources = historical_batteries(self.store, self.runtime.plans, start, end, report)
+            sources = historical_batteries(self.store, self.runtime.plans, (start, end), report)
         except (OSError, ValueError, TypeError, LookupError, AttributeError):
             return
         if sources["batteries"] is not None or sources["energy_meters"] is not None:
             report["battery_sources"] = sources
-            report["evidence_version"] = version([report["evidence_version"], sources])
 
     def _report_for_day(self, calculation, start, end):
         """Refresh measured energy while preserving cash already priced under a market source."""

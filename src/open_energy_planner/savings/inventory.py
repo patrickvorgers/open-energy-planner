@@ -73,10 +73,11 @@ def _unchanged_bindings(contexts, *, meters):
     return values[0], False
 
 
-def historical_batteries(store, plans, start, end, retained):
+def historical_batteries(store, plans, window, retained):
     """Read sealed binding evidence or reconstruct it from each historical configuration."""
     if "battery_sources" in retained:
         return retained["battery_sources"]
+    start, end = window
     activations = store.activations(start, end, planned_only=True)
     if not activations or datetime.fromisoformat(activations[0]["activated_at"]) > start:
         return {"batteries": None, "energy_meters": None, "meters_changed": False}
