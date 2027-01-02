@@ -1093,31 +1093,36 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
                 "battery"
             ] == "Archived battery"
             assert store.day(finalized=True)["device_names"] == {"battery": "Archived battery"}
-            docs.write(
-                "battery-inventory-2026-10.json",
-                {
-                    "2026-10-22": {
-                        "start": report["start"],
-                        "end": report["end"],
-                        "missing": ["sensor.synthetic_soc"],
-                    },
-                },
-            )
-            malformed = await client.get(
-                "/v1/savings",
-                params={
-                    "start": report["start"],
-                    "end": report["end"],
-                },
-            )
-            assert malformed.status == 200
-            cash = (await malformed.json())["cash"]
-            assert cash["actual_cost"] == pytest.approx(0.6)
-            assert cash["chart"][0]["battery_inventory"] == {
-                "issue": "Battery inventory history is unavailable for this period.",
-            }
+            await _assert_malformed_inventory_leaves_cash(client, docs, report)
 
     asyncio.run(request_report())
+
+
+async def _assert_malformed_inventory_leaves_cash(client, docs, report):
+    """The authenticated projection treats malformed stock evidence as an explanatory gap."""
+    docs.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-22": {
+                "start": report["start"],
+                "end": report["end"],
+                "missing": ["sensor.synthetic_soc"],
+            },
+        },
+    )
+    malformed = await client.get(
+        "/v1/savings",
+        params={
+            "start": report["start"],
+            "end": report["end"],
+        },
+    )
+    assert malformed.status == 200
+    cash = (await malformed.json())["cash"]
+    assert cash["actual_cost"] == pytest.approx(0.6)
+    assert cash["chart"][0]["battery_inventory"] == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
 
 
 def test_daily_inventory_receipt_archives_all_batteries_without_revising_cash(settlement):
