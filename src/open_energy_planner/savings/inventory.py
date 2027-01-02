@@ -1,8 +1,8 @@
 """Archive Home Assistant boundary observations for the explanatory Savings chart."""
 
 from datetime import date, datetime, timedelta
-from itertools import batched
-from math import fsum, isfinite
+from itertools import batched, pairwise
+from math import fsum
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
@@ -49,8 +49,9 @@ def _historical_batteries(store, plans, start, end):
     return initial
 
 
-def inventory_request(store, documents, plans, first, now, timezone):
+def inventory_request(store, documents, plans, bounds, timezone):
     """Capture the latest completed day first, then work through older retained days."""
+    first, now = bounds
     zone = ZoneInfo(timezone)
     latest = now.astimezone(zone).date() - ONE_DAY
     earliest = first.astimezone(zone).date()
@@ -81,13 +82,9 @@ def _valid_sample(sample, boundary):
         return False
     observed, value = sample
     observed = datetime.fromisoformat(observed)
-    if (
-        observed.utcoffset() is None
-        or not boundary - SAMPLE_MAX_AGE <= observed <= boundary
-        or type(value) not in (int, float)
-        or not isfinite(value)
-        or not 0 <= value <= 100
-    ):
+    if observed.utcoffset() is None or not boundary - SAMPLE_MAX_AGE <= observed <= boundary:
+        raise ValueError("Invalid battery inventory response")
+    if type(value) not in (int, float) or not 0 <= value <= 100:
         raise ValueError("Invalid battery inventory response")
     return True
 
@@ -102,6 +99,18 @@ def _inventory_result(pending, observations):
         return {"issue": CHANGED_BATTERIES}
     if not batteries:
         return {"issue": NO_BATTERIES}
+    missing = _missing_boundaries(pending, observations)
+    if missing:
+        return {"missing": missing}
+    delta = fsum(
+        (observations[sensor][1][1] - observations[sensor][0][1]) * capacity / 100
+        for sensor, capacity in batteries.values()
+    )
+    return {"kwh": delta}
+
+
+def _missing_boundaries(pending, observations):
+    """Identify every missing start or end sample in a validated sensor response."""
     edges = [datetime.fromisoformat(pending[key]) for key in ("start", "end")]
     missing = {}
     for sensor, readings in observations.items():
@@ -112,13 +121,7 @@ def _inventory_result(pending, observations):
         ]
         if absent:
             missing[sensor] = absent
-    if missing:
-        return {"missing": missing}
-    delta = fsum(
-        (observations[sensor][1][1] - observations[sensor][0][1]) * capacity / 100
-        for sensor, capacity in batteries.values()
-    )
-    return {"kwh": delta}
+    return missing
 
 
 def retain_inventory(documents, pending, body):
@@ -149,21 +152,32 @@ def retain_inventory(documents, pending, body):
 
 def _bin_inventory(row, days):
     """Do not combine a partial set of days into a daily or monthly inventory total."""
-    period = row["period"]
     left, right = datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"])
-    selected = [day for day in days if left <= datetime.fromisoformat(day["start"]) < right]
-    if not selected or (len(period) == 10 and len(selected) != 1):
+    selected = sorted(
+        (day for day in days if left <= datetime.fromisoformat(day["start"]) < right),
+        key=lambda day: day["start"],
+    )
+    if not _covers_bin(selected, left, right):
         return {"issue": MISSING_HISTORY}
-    expected = left
-    for day in sorted(selected, key=lambda day: day["start"]):
-        if datetime.fromisoformat(day["start"]) != expected:
-            return {"issue": MISSING_HISTORY}
+    for day in selected:
         if "kwh" not in day:
             return {key: day[key] for key in ("issue", "missing") if key in day}
-        expected = datetime.fromisoformat(day["end"])
-    if expected != right:
-        return {"issue": MISSING_HISTORY}
     return {"kwh": fsum(day["kwh"] for day in selected)}
+
+
+def _covers_bin(days, start, end):
+    """Check that the dated records cover the entire requested bin with no gaps."""
+    if not days:
+        return False
+    if (
+        datetime.fromisoformat(days[0]["start"]) != start
+        or datetime.fromisoformat(days[-1]["end"]) != end
+    ):
+        return False
+    return all(
+        datetime.fromisoformat(left["end"]) == datetime.fromisoformat(right["start"])
+        for left, right in pairwise(days)
+    )
 
 
 def attach_inventory(documents, rows):
@@ -175,6 +189,8 @@ def attach_inventory(documents, rows):
     for row in rows:
         period = row["period"]
         days = months.get(_month_document(period), {})
-        candidates = [days[period]] if period in days else days.values()
+        candidates = [days[period]] if period in days else ()
+        if len(period) == 7:
+            candidates = days.values()
         row["battery_inventory"] = _bin_inventory(row, candidates)
         row.pop("period")

@@ -604,6 +604,7 @@ def test_missing_history_requests_preserve_failure_episodes():
         _transfer_service_history=AsyncMock(),
         _record_history_failure=Mock(),
     )
+    peer._sync_history_offer = PlanCoordinator._sync_history_offer.__get__(peer)
     assert asyncio.run(
         PlanCoordinator._sync_quality_and_settlement(
             peer, {"forecast_quality_request": None, "settlement_request": None}, None, 0
@@ -634,6 +635,21 @@ def test_missing_history_requests_preserve_failure_episodes():
     assert peer.history_failures == {}
     peer._record_history_failure.assert_not_called()
     peer._transfer_service_history.assert_not_awaited()
+    peer._same_service_intent = Mock(return_value=True)
+    peer.history_failures[settlement] = (0, True, "TimeoutError")
+    offer = {"version": "inventory", "battery_inventory": {}}
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer, {"battery_inventory_request": offer, "settlement_history_pending": True}, None, 0
+        )
+    )
+    peer._transfer_service_history.assert_awaited_once_with(
+        peer.settlement_bridge,
+        settlement,
+        offer,
+        "Battery inventory",
+    )
+    assert settlement in peer.history_failures
 
 
 def test_history_transfer_warns_during_recorder_backoff(monkeypatch, caplog):
@@ -654,6 +670,9 @@ def test_history_transfer_warns_during_recorder_backoff(monkeypatch, caplog):
         )
         peer._record_history_failure = integration.PlanCoordinator._record_history_failure.__get__(
             peer
+        )
+        peer._finish_history_transfer = (
+            integration.PlanCoordinator._finish_history_transfer.__get__(peer)
         )
         bridge = SimpleNamespace(capture=AsyncMock(side_effect=[{}, None, None, None]))
         for instant in (0.0, 299.0, 300.0, 600.0):
@@ -686,6 +705,7 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
             _record_history_failure=Mock(),
             settlement_history_start="earlier",
         )
+        peer._finish_history_transfer = PlanCoordinator._finish_history_transfer.__get__(peer)
         settlement = SimpleNamespace(capture=AsyncMock(side_effect=SettlementCaptureError))
         await PlanCoordinator._transfer_service_history(
             peer, settlement, "/v1/settlement", {}, "Settlement"
@@ -709,7 +729,18 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
             peer, forecast, endpoint, {}, "Forecast quality"
         )
         assert endpoint in peer.history_failures
+        peer.history_failures["battery_inventory"] = (0, True, "TimeoutError")
         peer.history_failures["/v1/settlement"] = (0, True, "TimeoutError")
+        stock = SimpleNamespace(capture=AsyncMock(return_value={"battery_inventory": {}}))
+        await PlanCoordinator._transfer_service_history(
+            peer,
+            stock,
+            "/v1/settlement",
+            {"battery_inventory": {}},
+            "Battery inventory",
+        )
+        assert "battery_inventory" not in peer.history_failures
+        assert "/v1/settlement" in peer.history_failures
         PlanCoordinator._observe_settlement_start(peer, "/v1/settlement", {"start": "later"})
         assert "/v1/settlement" not in peer.history_failures
 

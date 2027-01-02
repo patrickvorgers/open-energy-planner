@@ -39,12 +39,9 @@ def read_inventory(hass, request, now):
     inventory = request["battery_inventory"]
     sensors = {sensor for sensor, _capacity in (inventory["batteries"] or {}).values()}
     start, end = [datetime.fromisoformat(request[key]) for key in ("start", "end")]
-    if (
-        start.utcoffset() is None
-        or end.utcoffset() is None
-        or not timedelta(0) < end - start <= timedelta(hours=MAX_INVENTORY_DAY_HOURS)
-        or end > now
-    ):
+    if start.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("Invalid battery inventory range")
+    if not timedelta(0) < end - start <= timedelta(hours=MAX_INVENTORY_DAY_HOURS) or end > now:
         raise ValueError("Invalid battery inventory range")
     return {
         "request_version": request["version"],

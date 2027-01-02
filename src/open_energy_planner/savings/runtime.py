@@ -326,8 +326,7 @@ class SavingsRuntime:
             self.store,
             self.documents,
             self.plans,
-            datetime.fromisoformat(first),
-            now - SETTLEMENT_RECORDER_DELAY,
+            (datetime.fromisoformat(first), now - SETTLEMENT_RECORDER_DELAY),
             location.timezone,
         )
         if request is not None:

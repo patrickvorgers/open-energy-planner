@@ -1053,18 +1053,12 @@ class PlanCoordinator:
                 "Monthly peak",
             ),
         ):
-            pending_history = data.get(request_key)
-            if not pending_history:
-                if data.get(pending_key) is False:
-                    self.history_failures.pop(endpoint, None)
-                elif request_key != "monthly_peak_request" or data.get(pending_key):
-                    self._record_history_failure(endpoint, label)
-                continue
-            if request_key == "settlement_request":
-                self._observe_settlement_start(endpoint, pending_history)
-            self.refresh()
-            await self._transfer_service_history(bridge, endpoint, pending_history, label)
-            if not self._same_service_intent(intent_at_request, ev_intent_at_request):
+            transferred = await self._sync_history_offer(
+                data.get(request_key), data.get(pending_key), bridge, (endpoint, label)
+            )
+            if transferred and not self._same_service_intent(
+                intent_at_request, ev_intent_at_request
+            ):
                 return False
         if inventory := data.get("battery_inventory_request"):
             await self._transfer_service_history(
@@ -1072,9 +1066,24 @@ class PlanCoordinator:
                 "/v1/settlement",
                 inventory,
                 "Battery inventory",
-                failure_key="battery_inventory",
             )
-        return self._same_service_intent(intent_at_request, ev_intent_at_request)
+            return self._same_service_intent(intent_at_request, ev_intent_at_request)
+        return True
+
+    async def _sync_history_offer(self, offer, pending, bridge, target):
+        """Apply one peer offer without treating an idle optional report as a failure."""
+        endpoint, label = target
+        if not offer:
+            if pending is False:
+                self.history_failures.pop(endpoint, None)
+            elif endpoint != "/v1/ha/monthly-peak" or pending:
+                self._record_history_failure(endpoint, label)
+            return False
+        if endpoint == "/v1/settlement":
+            self._observe_settlement_start(endpoint, offer)
+        self.refresh()
+        await self._transfer_service_history(bridge, endpoint, offer, label)
+        return True
 
     def _observe_settlement_start(self, endpoint, pending):
         """End a prior failure episode when the app advances the settlement window."""
@@ -1083,11 +1092,9 @@ class PlanCoordinator:
             self.history_failures.pop(endpoint, None)
             self.settlement_history_start = start
 
-    async def _transfer_service_history(
-        self, bridge, endpoint, pending, label, *, failure_key=None
-    ):
+    async def _transfer_service_history(self, bridge, endpoint, pending, label):
         """Transfer one optional history without allowing a failed read to withdraw controls."""
-        history_key = failure_key or endpoint
+        history_key = "battery_inventory" if "battery_inventory" in pending else endpoint
         try:
             historical = await bridge.capture(pending)
             if not self.closed and historical is not None:
@@ -1100,12 +1107,16 @@ class PlanCoordinator:
                 history_key, label, HISTORY_ERROR_REASONS.get(error_type, error_type.__name__)
             )
         else:
-            if historical is None:
-                self._record_history_failure(history_key, label)
-            elif "error" in historical:
-                self._record_history_failure(history_key, label, "Recorder evidence unavailable")
-            elif endpoint != FORECAST_HISTORY_ENDPOINT:
-                self.history_failures.pop(history_key, None)
+            self._finish_history_transfer(endpoint, history_key, label, historical)
+
+    def _finish_history_transfer(self, endpoint, history_key, label, historical):
+        """Preserve Recorder evidence failures independently for each optional capture."""
+        if historical is None:
+            self._record_history_failure(history_key, label)
+        elif "error" in historical:
+            self._record_history_failure(history_key, label, "Recorder evidence unavailable")
+        elif endpoint != FORECAST_HISTORY_ENDPOINT:
+            self.history_failures.pop(history_key, None)
 
     def _record_history_failure(self, endpoint, label, reason=None):
         """Report a sustained failure even while the bridge is waiting to retry."""

@@ -1170,3 +1170,44 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     )
     assert not documents.exists("capture.json")
     assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"
+    original_context = plans.get_context
+    monkeypatch.setattr(
+        store,
+        "activations",
+        lambda *_window: [{"plan_id": "changed", "context_hash": "different-batteries"}],
+    )
+    monkeypatch.setattr(
+        plans,
+        "get_context",
+        lambda plan_id: (
+            {"comparison_bindings": {"batteries": []}}
+            if plan_id == "changed"
+            else original_context(plan_id)
+        ),
+    )
+    assert runtime.battery_inventory_request(arguments)["battery_inventory"]["batteries"] is None
+
+
+def test_monthly_inventory_requires_all_selected_days(settlement):
+    """A missing middle date leaves a monthly gap instead of displaying a partial signed total."""
+    from open_energy_planner.savings.inventory import attach_inventory
+
+    _runtime, _store, documents, _engine, _plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    following = end + timedelta(days=1)
+    final = following + timedelta(days=1)
+    first = {"start": start.isoformat(), "end": end.isoformat(), "kwh": 6}
+    middle = {"start": end.isoformat(), "end": following.isoformat(), "kwh": -4}
+    last = {"start": following.isoformat(), "end": final.isoformat(), "kwh": -3}
+    month = {"2026-10-25": first, "2026-10-27": last}
+    bin_row = {"period": "2026-10", "start": start.isoformat(), "end": final.isoformat()}
+    documents.write("battery-inventory-2026-10.json", month)
+    missing = dict(bin_row)
+    attach_inventory(documents, [missing])
+    assert missing["battery_inventory"] == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
+    documents.write("battery-inventory-2026-10.json", {**month, "2026-10-26": middle})
+    complete = dict(bin_row)
+    attach_inventory(documents, [complete])
+    assert complete["battery_inventory"] == {"kwh": -1}

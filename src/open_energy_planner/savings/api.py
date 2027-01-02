@@ -373,6 +373,34 @@ def _capture_window_current(captured, current):
     )
 
 
+async def _drain_archive_read(reader, arguments):
+    """Wait for the captured reader before honoring cancellation or stopping the database."""
+    worker = asyncio.create_task(asyncio.to_thread(reader, arguments))
+    cancellation = None
+    try:
+        while True:
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError as error:
+                if worker.cancelled():
+                    raise
+                cancellation = error
+    finally:
+        if cancellation is not None:
+            raise cancellation
+
+
+def _inventory_display_names(rows, current_names):
+    """Name known missing boundary sensors without changing the saved evidence."""
+    for row in rows:
+        stock = row["battery_inventory"]
+        if missing := stock.get("missing"):
+            stock["missing"] = [
+                {"sensor": sensor, "name": current_names.get(sensor, sensor), "edges": edges}
+                for sensor, edges in missing.items()
+            ]
+
+
 def _cached_capture_current(cache, arguments):
     """Check a cached result against its bindings, Recorder cutoff and age."""
     captured, (result, _confirmed), completed = cache
@@ -470,20 +498,11 @@ def register(
         )
 
     async def read_request(arguments, *, inventory=False):
-        """Drain the captured archive reader before request cancellation or engine shutdown."""
+        """Record owned cash capture errors without letting stock work affect cash readiness."""
         reader = runtime.battery_inventory_request if inventory else runtime.request
-        worker = asyncio.create_task(asyncio.to_thread(reader, arguments))
-        cancellation = None
         try:
-            while True:
-                try:
-                    result = await asyncio.shield(worker)
-                    break
-                except asyncio.CancelledError as error:
-                    if worker.cancelled():
-                        raise
-                    cancellation = error
-        except Exception as error:
+            result = await _drain_archive_read(reader, arguments)
+        except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError) as error:
             if inventory:
                 _LOGGER.debug("Battery inventory request unavailable: %s", type(error).__name__)
             else:
@@ -495,8 +514,6 @@ def register(
             confirmed = True
             if not inventory and runtime.issue == CAPTURE_REQUEST_FAILURE:
                 runtime.issue, runtime.attention = None, False
-        if cancellation is not None:
-            raise cancellation
         return result, confirmed
 
     async def read_snapshot_request(arguments):
@@ -602,13 +619,7 @@ def register(
                 "max_day": yesterday.isoformat() if completed else None,
             }
         current_names = energy_source_names(catalogue.value)
-        for row in result["cash"]["chart"]:
-            stock = row["battery_inventory"]
-            if missing := stock.get("missing"):
-                stock["missing"] = [
-                    {"sensor": sensor, "name": current_names.get(sensor, sensor), "edges": edges}
-                    for sensor, edges in missing.items()
-                ]
+        _inventory_display_names(result["cash"]["chart"], current_names)
         for day in result["days"]:
             day["device_names"] = {
                 **day.get("device_names", {}),
