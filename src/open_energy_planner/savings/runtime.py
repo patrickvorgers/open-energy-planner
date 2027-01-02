@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
 
-from .inventory import inventory_request, retain_inventory
+from .inventory import historical_batteries, inventory_request, retain_inventory
 from .meter_timing import (
     TIMING_GAP,
     TIMING_ISSUE,
@@ -323,13 +323,15 @@ class SavingsRuntime:
         if first is None or location is None:
             return None
         request = inventory_request(
-            self.store,
             self.documents,
-            self.plans,
             (datetime.fromisoformat(first), now - SETTLEMENT_RECORDER_DELAY),
             location.timezone,
         )
         if request is not None:
+            start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+            request["battery_inventory"]["batteries"] = historical_batteries(
+                self.store, self.plans, start, end
+            )
             request["version"] = version(request)
         return request
 

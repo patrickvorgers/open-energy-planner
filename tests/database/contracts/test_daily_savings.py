@@ -1185,7 +1185,18 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
             else original_context(plan_id)
         ),
     )
-    assert runtime.battery_inventory_request(arguments)["battery_inventory"]["batteries"] is None
+    changed = runtime.battery_inventory_request(arguments)
+    assert changed["battery_inventory"]["batteries"] is None
+    runtime.receive(
+        changed,
+        {"request_version": changed["version"], "battery_inventory": {}},
+        now,
+        arguments.location,
+    )
+    archived = documents.read("battery-inventory-2026-10.json")
+    assert archived["2026-10-24"]["issue"] == (
+        "Historical battery configuration is unavailable or changed in this period."
+    )
 
 
 def test_monthly_inventory_requires_all_selected_days(settlement):

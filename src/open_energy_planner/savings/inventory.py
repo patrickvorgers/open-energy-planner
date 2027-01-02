@@ -32,7 +32,7 @@ def _battery_bindings(plan):
     }
 
 
-def _historical_batteries(store, plans, start, end):
+def historical_batteries(store, plans, start, end):
     """Require a stable archived battery configuration across the complete day."""
     plan_id = store.context_plan(start)
     initial = _battery_bindings(plans.get_context(plan_id)) if plan_id else None
@@ -49,7 +49,7 @@ def _historical_batteries(store, plans, start, end):
     return initial
 
 
-def inventory_request(store, documents, plans, bounds, timezone):
+def inventory_request(documents, bounds, timezone):
     """Capture the latest completed day first, then work through older retained days."""
     first, now = bounds
     zone = ZoneInfo(timezone)
@@ -70,7 +70,6 @@ def inventory_request(store, documents, plans, bounds, timezone):
         "battery_inventory": {
             "day": day.isoformat(),
             "timezone": timezone,
-            "batteries": _historical_batteries(store, plans, start, end),
             "forward": forward,
         },
     }
