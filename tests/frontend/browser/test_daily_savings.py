@@ -136,6 +136,23 @@ def _assert_aligned_battery_bars(stock):
     assert plots["gap"] < 1
 
 
+def _assert_battery_pointer_inspection(page, stock, width):
+    """Open the first bin using the device pointer and inspect its independent quantities."""
+    first = stock.evaluate(
+        "canvas => {const chart = Chart.getChart(canvas); return {x: chart.getDatasetMeta(0).data[0].x, y: chart.chartArea.top + 6}}"
+    )
+    if width < 500:
+        stock.tap(position=first)
+    else:
+        stock.click(position=first)
+    expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")
+    expect(page.get_by_role("tooltip")).to_contain_text("Battery in: 12.5 kWh")
+    expect(page.get_by_role("tooltip")).to_contain_text("Battery out: 5 kWh")
+    expect(page.get_by_role("tooltip")).to_contain_text(
+        "Measured change in battery inventory: +6 kWh"
+    )
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_battery_energy_alignment_and_missing_meter(app_page):
     """Daily kWh shares euro dates and colors, and missing evidence remains readable on desktop and mobile."""
@@ -178,19 +195,7 @@ def test_battery_energy_alignment_and_missing_meter(app_page):
     expect(stock).to_be_focused()
     expect(page.get_by_role("tooltip")).to_be_hidden()
     cash.evaluate("canvas => canvas.focus({preventScroll: true})")
-    first = stock.evaluate(
-        "canvas => {const chart = Chart.getChart(canvas); return {x: chart.getDatasetMeta(0).data[0].x, y: chart.chartArea.top + 6}}"
-    )
-    if width < 500:
-        stock.tap(position=first)
-    else:
-        stock.click(position=first)
-    expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")
-    expect(page.get_by_role("tooltip")).to_contain_text("Battery in: 12.5 kWh")
-    expect(page.get_by_role("tooltip")).to_contain_text("Battery out: 5 kWh")
-    expect(page.get_by_role("tooltip")).to_contain_text(
-        "Measured change in battery inventory: +6 kWh"
-    )
+    _assert_battery_pointer_inspection(page, stock, width)
     stock.focus()
     page.keyboard.press("Home")
     expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")
