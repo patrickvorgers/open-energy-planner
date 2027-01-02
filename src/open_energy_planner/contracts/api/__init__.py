@@ -331,7 +331,10 @@ class ContractAPI:
         """Offer queued manual script work only to the paired Home Assistant peer."""
         if self.tariff_scripts is None or not authorized_recorder_peer(request):
             raise web.HTTPForbidden()
-        return await self.tariff_test_watch.response(request, fields=self._script_test_work)
+        response = await self.tariff_test_watch.response(request, fields=self._script_test_work)
+        if not authorized_recorder_peer(request):
+            raise web.HTTPForbidden()
+        return response
 
     def _script_test_work(self):
         """Expose only the still-pending explicit test after each wake."""
