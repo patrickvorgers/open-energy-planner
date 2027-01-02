@@ -117,6 +117,25 @@ def test_monthly_bins_have_month_ranges_and_signed_money(app_page):
     expect(page.locator("#savings-selected")).to_have_text("2/1/2026 – 2/28/2026: € -0.56")
 
 
+def _assert_aligned_battery_bars(stock):
+    """Read the rendered series alignment, signs and gap from both chart canvases."""
+    plots = stock.evaluate(
+        """canvas => {
+            const stock = Chart.getChart(canvas);
+            const cash = Chart.getChart("savings-chart");
+            return {
+                stock: stock.data.datasets[0].data.slice(0, 3).map(point => point.y),
+                colors: stock.data.datasets[0].backgroundColor.slice(0, 2),
+                gap: Math.max(...cash.getDatasetMeta(0).data.map((bar, index) =>
+                    Math.abs(bar.x - stock.getDatasetMeta(0).data[index].x))),
+            };
+        }"""
+    )
+    assert plots["stock"] == [7.5, -5, None]
+    assert plots["colors"] == ["#439884", "#b76b4b"]
+    assert plots["gap"] < 1
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_battery_energy_alignment_and_missing_meter(app_page):
     """Daily kWh shares euro dates and colors, and missing evidence remains readable on desktop and mobile."""
@@ -143,21 +162,7 @@ def test_battery_energy_alignment_and_missing_meter(app_page):
     expect(page.locator("#savings-status")).to_contain_text("Partial period")
     stock = page.locator("#savings-inventory-chart")
     expect(stock).to_be_visible()
-    plots = stock.evaluate(
-        """canvas => {
-            const stock = Chart.getChart(canvas);
-            const cash = Chart.getChart("savings-chart");
-            return {
-                stock: stock.data.datasets[0].data.slice(0, 3).map(point => point.y),
-                colors: stock.data.datasets[0].backgroundColor.slice(0, 2),
-                gap: Math.max(...cash.getDatasetMeta(0).data.map((bar, index) =>
-                    Math.abs(bar.x - stock.getDatasetMeta(0).data[index].x))),
-            };
-        }"""
-    )
-    assert plots["stock"] == [7.5, -5, None]
-    assert plots["colors"] == ["#439884", "#b76b4b"]
-    assert plots["gap"] < 1
+    _assert_aligned_battery_bars(stock)
     screenshots = Path("results/ci/screenshots/savings-inventory")
     screenshots.mkdir(parents=True, exist_ok=True)
     page.locator("section[aria-labelledby=savings-daily-heading]").screenshot(

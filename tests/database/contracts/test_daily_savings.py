@@ -1317,3 +1317,27 @@ def test_monthly_inventory_requires_all_selected_days(settlement):
     documents.write("battery-inventory-2026-10.json", {**month, "2026-10-26": middle})
     complete = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
     assert complete == {"kwh": -1}
+
+
+def test_energy_history_gap_preserves_measured_inventory(settlement):
+    """Missing or malformed meter data leaves a gap independently of real stock evidence."""
+    from open_energy_planner.savings.inventory import chart_battery_activity
+
+    _runtime, _store, documents, _engine, _plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    report = {"period": "2026-10-25", "start": start.isoformat(), "end": end.isoformat()}
+    for energy, expected in (
+        ({"missing": ["sensor.fixture_charge"]}, {"missing": ["sensor.fixture_charge"]}),
+        (
+            {"in_kwh": "invalid", "out_kwh": 2},
+            {"issue": "Battery energy history is unavailable for this period."},
+        ),
+    ):
+        month = {"2026-10-25": {**report, "kwh": 3, "energy": energy}}
+        del month["2026-10-25"]["period"]
+        documents.write("battery-inventory-2026-10.json", month)
+        stock, flow = chart_battery_activity(
+            report, documents.read("battery-inventory-2026-10.json")
+        )
+        assert stock == {"kwh": 3}
+        assert flow == expected

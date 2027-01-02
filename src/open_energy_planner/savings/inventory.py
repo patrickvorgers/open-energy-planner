@@ -147,8 +147,8 @@ def _missing_boundaries(pending, observations):
     return missing
 
 
-def retain_inventory(documents, pending, body):
-    """Commit a compact day result and advance only an acknowledged backfill cursor."""
+def _inventory_results(pending, body, boundaries):
+    """Validate the complete peer receipt before the archive transaction."""
     details = pending["battery_inventory"]
     fields = {"request_version", "battery_inventory"}
     if "energy_meters" in details:
@@ -156,30 +156,42 @@ def retain_inventory(documents, pending, body):
     if set(body) != fields or body["request_version"] != pending["version"]:
         raise ValueError("Invalid battery inventory response")
     result = _inventory_result(pending, body["battery_inventory"])
-    day = date.fromisoformat(details["day"])
-    name = _month_document(details["day"])
-    boundaries = {key: pending[key] for key in ("start", "end")}
     energy = (
-        energy_result(details.get("energy_meters"), body["battery_energy"], boundaries)
+        energy_result(details["energy_meters"], body["battery_energy"], boundaries)
         if "battery_energy" in body
         else None
     )
+    return result, energy
+
+
+def _retained_day(previous, result, energy, boundaries):
+    """Keep archived stock when a meter backfill can no longer read the original SoC."""
+    if energy is None:
+        return {**result, **boundaries}
+    if (
+        "missing" in result
+        and isinstance(previous, dict)
+        and all(previous.get(key) == value for key, value in boundaries.items())
+    ):
+        archived = _archived_result(previous)
+        if "kwh" in archived:
+            result = archived
+    return {**result, **boundaries, "energy": energy}
+
+
+def retain_inventory(documents, pending, body):
+    """Commit a compact day result and advance only an acknowledged backfill cursor."""
+    details = pending["battery_inventory"]
+    day = date.fromisoformat(details["day"])
+    name = _month_document(details["day"])
+    boundaries = {key: pending[key] for key in ("start", "end")}
+    result, energy = _inventory_results(pending, body, boundaries)
     with documents.transaction():
         existing = documents.read_many([name, PROGRESS, DAILY_PROGRESS_DOCUMENT])
         if not _calendar_matches(existing, details["timezone"]):
             raise ValueError("Invalid battery inventory response")
         month = existing.get(name, {})
-        previous = month.get(details["day"])
-        if isinstance(previous, dict) and all(
-            previous.get(key) == value for key, value in boundaries.items()
-        ):
-            # A fresh historical scan can run after Recorder has purged a measurement already archived.
-            archived = _archived_result(previous)
-            if "kwh" in archived and "missing" in result and energy is not None:
-                result = archived
-        month[details["day"]] = {**result, **boundaries}
-        if energy is not None:
-            month[details["day"]]["energy"] = energy
+        month[details["day"]] = _retained_day(month.get(details["day"]), result, energy, boundaries)
         documents.write(name, month)
         progress = existing.get(PROGRESS, {})
         if not progress:
