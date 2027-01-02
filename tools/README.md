@@ -25,6 +25,12 @@ stopped ones, set `CONTAINER` to the app paired with the integration. Both downl
 The image is built for the existing app's architecture. The replacement requires a writable persistent `/data` bind mount or volume and
 a taggable image. The old image is retained under the printed recovery tag.
 
+If Docker Buildx is available, the script builds with Buildx and loads the image
+into the local Docker engine. If Docker does not recognize `buildx`, the script
+uses the legacy builder. A build failure stops deployment before switching the
+app. In Advanced SSH & Web Terminal, add `docker-cli-buildx` to the app's
+`packages` list and restart that terminal app to enable Buildx.
+
 - Supervisor apps use the Home Assistant CLI to stop the old app if needed and
   start the replacement under the installed Supervisor image tag.
 - Compose uses the project's original files, environment and service. Run the
