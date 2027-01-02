@@ -259,7 +259,19 @@ DOCKERFILE
 fi
 
 echo "Building replacement image before switching the app..."
-docker build --iidfile "$TMP_DIR/image-id" --platform "linux/$ARCH" "${APP_LABELS[@]}" "$SRC_DIR"
+BUILD_ARGS=(--iidfile "$TMP_DIR/image-id" --platform "linux/$ARCH" "${APP_LABELS[@]}" "$SRC_DIR")
+if BUILDX_OUTPUT=$(LC_ALL=C docker buildx version 2>&1); then
+  docker buildx build --load "${BUILD_ARGS[@]}"
+else
+  BUILDX_STATUS=$?
+  case "$BUILDX_OUTPUT" in
+    'docker: unknown command: docker buildx'*|"docker: 'buildx' is not a docker command"*)
+      DOCKER_BUILDKIT=0 docker build "${BUILD_ARGS[@]}" ;;
+    *)
+      printf 'Could not check Docker Buildx: %s\n' "$BUILDX_OUTPUT" >&2
+      exit "$BUILDX_STATUS" ;;
+  esac
+fi
 NEW_IMAGE=$(cat "$TMP_DIR/image-id")
 BUILD_COMMAND='from open_energy_planner.build_info import BUILD_INFO; print(BUILD_INFO["build"])'
 if [[ -z "$NEW_BUILD" ||

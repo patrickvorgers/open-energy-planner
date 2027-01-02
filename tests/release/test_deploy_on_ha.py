@@ -532,7 +532,19 @@ docker() {
                 *) exit 99 ;;
             esac ;;
         "image inspect") echo "$ARCHITECTURE" ;;
+        "buildx version")
+            case "$BUILDX" in
+                available) echo 'github.com/docker/buildx v0.38.1' ;;
+                missing) echo 'docker: unknown command: docker buildx' >&2; return 1 ;;
+                broken) echo 'buildx: cannot execute binary file' >&2; return 126 ;;
+                *) exit 99 ;;
+            esac ;;
+        "buildx build")
+            [[ "$3 $4" == '--load --iidfile' ]] || return 99
+            if [ "$FAILURE" = build ]; then return 42; fi
+            echo sha256:new >"$5" ;;
         "build --iidfile")
+            [[ "$DOCKER_BUILDKIT" == 0 ]] || return 99
             if [ "$FAILURE" = build ]; then return 42; fi
             echo sha256:new >"$3" ;;
         "run --rm")
@@ -603,7 +615,7 @@ cp() {
     )
     recipe.chmod(0o700)
 
-    def run(manager, running, *, dev=False, failure="", architecture="amd64"):
+    def run(manager, running, *, dev=False, failure="", architecture="amd64", buildx="missing"):
         """Return the process result and sequence of host operations."""
         trace = tmp_path / "trace"
         container = "app_35c3ba25_open_energy_planner" if manager == "supervisor" else "oep"
@@ -617,6 +629,7 @@ cp() {
                 "DOCKER_RUNNING": running,
                 "FAILURE": failure,
                 "ARCHITECTURE": architecture,
+                "BUILDX": buildx,
                 "MANAGER": manager,
                 "OEP_RECREATE": "" if failure == "no-recipe" else str(recipe),
                 "GITHUB_TOKEN": "fixture-only" if dev else "",
@@ -637,6 +650,7 @@ cp() {
 
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize("buildx", ["available", "missing"])
 @pytest.mark.parametrize(
     ("manager", "running", "architecture", "mode"),
     [
@@ -649,11 +663,11 @@ cp() {
     ],
 )
 def test_deploy_recreates_target_before_integration(
-    deploy_entrypoint, manager, running, architecture, mode
+    deploy_entrypoint, manager, running, architecture, mode, buildx
 ):
     """Both downloads build once and verify the replacement before integration install."""
     completed, commands = deploy_entrypoint(
-        manager, running, dev=mode == "Dev mode", architecture=architecture
+        manager, running, dev=mode == "Dev mode", architecture=architecture, buildx=buildx
     )
     assert "\ncp " not in commands
     assert "restart oep" not in commands
@@ -661,7 +675,11 @@ def test_deploy_recreates_target_before_integration(
     assert "DEPLOY_DONE" in completed.stdout
     assert mode in completed.stdout
     assert f"--platform linux/{architecture}" in commands
-    assert commands.index("build --iidfile") < commands.index("tag sha256:new test/oep:2026.12.5")
+    build_commands = [command for command in commands.splitlines() if "--iidfile" in command]
+    assert len(build_commands) == 1
+    expected_builder = "buildx build --load" if buildx == "available" else "build"
+    assert build_commands[0].startswith(f"{expected_builder} --iidfile ")
+    assert commands.index(build_commands[0]) < commands.index("tag sha256:new test/oep:2026.12.5")
     assert commands.index("exec -w /app") < commands.index("integration installed")
     if manager == "supervisor":
         expected_ha_arch = "aarch64" if architecture == "arm64" else "amd64"
@@ -672,6 +690,21 @@ def test_deploy_recreates_target_before_integration(
         assert "up --detach --no-deps --force-recreate --no-build --pull never app" in commands
     else:
         assert "recipe oep test/oep:2026.12.5" in commands
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
+@pytest.mark.parametrize(("buildx", "exit_code"), [("available", 42), ("broken", 126)])
+def test_deploy_does_not_fall_back_or_stop_app_on_buildx_error(
+    deploy_entrypoint, buildx, exit_code
+):
+    """A broken plugin or failed Buildx build leaves the original app running."""
+    completed, commands = deploy_entrypoint("supervisor", "true", failure="build", buildx=buildx)
+    assert completed.returncode == exit_code, completed
+    assert ("buildx build --load" in commands) == (buildx == "available")
+    assert "\nbuild --iidfile" not in commands
+    assert "\nha apps " not in commands
+    assert "\ntag " not in commands
+    assert "integration installed" not in commands
 
 
 @pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Bash on POSIX")
