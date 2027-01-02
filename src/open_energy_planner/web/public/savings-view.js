@@ -8,6 +8,25 @@ const MAX_PARTIAL_COVERAGE_PERCENT = 99.9;
 const VALUE_LABEL_FONT_PX = 13;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
+const LINKED_AXIS_WIDTH_PX = 62;
+const DATE_TICK_WIDTH_PX = 72;
+const STORAGE_LABEL = "Change in battery inventory (kWh)";
+const STORAGE_UNAVAILABLE = "Battery inventory history is unavailable for this period.";
+const BAR_COLORS = {positive: "#439884", negative: "#b76b4b"};
+const kwhFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1, signDisplay: "exceptZero"});
+
+/** Use the same signed colors and date coordinates for both sets of bars. */
+function barDataset(label, points) {
+    return {label, data: points, backgroundColor: points.map(point => point.y < 0 ? BAR_COLORS.negative : BAR_COLORS.positive), borderRadius: 4, maxBarThickness: 64};
+}
+
+/** Explain gaps using the missing boundary and the known Home Assistant sensor. */
+function inventoryExplanation(stock) {
+    if (stock?.kwh != null) return kwhFormat.format(stock.kwh) + " kWh";
+    if (!stock?.missing?.length) return translate(stock?.issue || STORAGE_UNAVAILABLE);
+    const labels = {start: "Start measurement missing", end: "End measurement missing"};
+    return stock.missing.flatMap(({name, edges}) => edges.map(edge => translate(labels[edge]) + ": " + name)).join("\n");
+}
 
 /** Detect unavailable backend cost components for the comparable period. */
 function hasMissingComponents(cash) {
@@ -50,34 +69,88 @@ function coverageStatus(data) {
     return details.join(" ");
 }
 
+/** Share date bounds and a fixed left gutter so both plots align at every viewport. */
+function chartOptions(points, start, end, axisDate) {
+    return {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+            x: {
+                type: "linear", min: calendarDayStart(start), max: calendarDayStart(shiftDay(end, 1)),
+                afterBuildTicks: axis => {
+                    const spacing = Math.max(1, Math.ceil(points.length / Math.max(1, Math.floor(axis.maxWidth / DATE_TICK_WIDTH_PX))));
+                    axis.ticks = points.filter((_point, index) => index % spacing === 0).map(point => ({value: point.x}));
+                },
+                grid: {display: false},
+                ticks: {maxRotation: 0, autoSkip: false, callback: axisDate},
+            },
+            y: {beginAtZero: true, afterFit: axis => {axis.width = LINKED_AXIS_WIDTH_PX;}, ticks: {callback: money}},
+        },
+    };
+}
+
+/** Resolve Home, End and relative chart movements within the returned bins. */
+function nextBin(key, current, count) {
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return Math.max(0, Math.min(count - 1, current + (key === "ArrowRight" ? 1 : -1)));
+}
+
+/** Inspect the same date even when Chart.js omits a bar for its missing value. */
+function closestBin(points, timestamp) {
+    return points.reduce((nearest, point, index) =>
+        Math.abs(point.x - timestamp) < Math.abs(points[nearest].x - timestamp) ? index : nearest, 0);
+}
+
 /** Keep selection, loading and failed reads coherent across all amounts and the daily chart. */
 export function createSavingsView(host, api) {
     const find = id => host.querySelector(`#${id}`);
     const tooltip = document.createElement("div");
     tooltip.id = "savings-chart-tooltip"; tooltip.className = "chart-tooltip savings-tooltip";
     tooltip.hidden = true; tooltip.setAttribute("role", "tooltip"); host.append(tooltip);
+    let keyboardTooltip = null;
     /** Remove both visible and accessible details when their selection is no longer inspected. */
     function hideTooltip() {
+        keyboardTooltip = null;
         tooltip.hidden = true; tooltip.replaceChildren();
-        find("savings-chart").removeAttribute("aria-describedby");
+        for (const id of ["savings-chart", "savings-inventory-chart"]) find(id).removeAttribute("aria-describedby");
         document.removeEventListener("keydown", dismissTooltip);
         window.removeEventListener("scroll", dismissOnScroll, true);
+        window.removeEventListener("wheel", dismissWheel, true);
     }
     /** Hover does not move focus, so Escape must also work outside the Savings section. */
-    function dismissTooltip(event) { if (event.key === "Escape") hideTooltip(); }
-    /** Page movement invalidates fixed coordinates, while scrolling the table itself preserves its details. */
-    function dismissOnScroll(event) { if (!(event.target instanceof Node && tooltip.contains(event.target))) hideTooltip(); }
-    host.addEventListener("pointerdown", event => { if (event.target !== find("savings-chart") && !tooltip.contains(event.target)) hideTooltip(); });
+    function dismissTooltip(event) { if (["Escape", "PageUp", "PageDown"].includes(event.key)) hideTooltip(); }
+    /** Follow a keyboard-inspected bin across layout shifts while dismissing pointer-hover details. */
+    function dismissOnScroll(event) {
+        if (event.target instanceof Node && tooltip.contains(event.target)) return;
+        if (keyboardTooltip && document.activeElement === keyboardTooltip.anchor) {
+            positionTooltip(keyboardTooltip.anchor, keyboardTooltip.x, keyboardTooltip.y);
+        } else hideTooltip();
+    }
+    /** Wheel scrolling inside the tooltip keeps its tall mobile breakdown usable. */
+    function dismissWheel(event) {
+        if (!(event.target instanceof Node && tooltip.contains(event.target))) hideTooltip();
+    }
+    /** Keep a fixed tooltip inside the viewport after reading its final contents. */
+    function positionTooltip(anchor, x, y) {
+        const bounds = anchor.getBoundingClientRect(), margin = TOOLTIP_VIEWPORT_MARGIN_PX;
+        tooltip.style.left = Math.max(margin, Math.min(bounds.left + x + margin, innerWidth - tooltip.offsetWidth - margin)) + "px";
+        tooltip.style.top = Math.max(margin, Math.min(bounds.top + y + margin, innerHeight - tooltip.offsetHeight - margin)) + "px";
+    }
+    const chartCanvases = [find("savings-chart"), find("savings-inventory-chart")];
+    host.addEventListener("pointerdown", event => { if (!chartCanvases.includes(event.target) && !tooltip.contains(event.target)) hideTooltip(); });
     window.addEventListener("hashchange", hideTooltip);
-    tooltip.onpointerleave = () => { if (document.activeElement !== find("savings-chart")) hideTooltip(); };
-    let chart = null, request = 0, initialized = false, selectedIndex = 0;
+    tooltip.onpointerleave = () => { if (!chartCanvases.includes(document.activeElement)) hideTooltip(); };
+    let chart = null, inventoryChart = null, request = 0, initialized = false, selectedIndex = 0;
     const period = createPeriodSelector(find("savings-period"), {onChange: () => read()});
     /** Never leave an old period's money visible beneath a new selection. */
     function clear(message) {
         chart?.destroy(); chart = null;
+        inventoryChart?.destroy(); inventoryChart = null;
         hideTooltip();
-        find("savings-chart").onkeydown = null;
-        find("savings-chart").tabIndex = -1;
+        for (const canvas of chartCanvases) {
+            canvas.onkeydown = canvas.onpointermove = canvas.onpointerdown = null;
+            canvas.tabIndex = -1;
+        }
         find("savings-total").textContent = message;
         find("savings-total").classList.remove("savings-loss");
         find("savings-outcome").textContent = translate("Estimated battery saving");
@@ -176,10 +249,10 @@ export function createSavingsView(host, api) {
     }
     /** Expose each signed daily/monthly amount through tooltips and native keyboard inspection. */
     function draw(bins, currency, start, end, aggregation) {
-        const canvas = find("savings-chart");
+        const [canvas, stockCanvas] = chartCanvases;
         const points = bins.map(bin => ({x: (Date.parse(bin.start) + Date.parse(bin.end)) / 2, y: bin.savings, bin}));
         selectedIndex = 0;
-        canvas.tabIndex = points.length ? 0 : -1;
+        canvas.tabIndex = stockCanvas.tabIndex = points.length ? 0 : -1;
         const monthly = aggregation === "month";
         find("savings-daily-heading").textContent = monthly ? translate("Savings by month") : translate("Daily savings");
         find("savings-chart-basis").textContent = `${translate("Compared with without a battery")}${currency ? ": " + currency : ""}`;
@@ -200,14 +273,33 @@ export function createSavingsView(host, api) {
             if (hasMissingComponents(bin)) total.textContent += "\n" + translate("Some component details are unavailable for the same comparable time.");
             if (bin.estimated_seconds) total.textContent += "\n" + translate("Includes reconstructed measurements.");
             if (bin.savings != null) total.textContent += "\n" + find("savings-bonus-basis").textContent;
-            tooltip.replaceChildren(heading, table, total);
+            const inventory = document.createElement("p");
+            inventory.className = "chart-tooltip-explanation";
+            inventory.textContent = translate(STORAGE_LABEL) + ": " + inventoryExplanation(bin.battery_inventory);
+            const timing = document.createElement("p");
+            timing.className = "chart-tooltip-explanation";
+            timing.textContent = translate("Charging counts when electricity is purchased. Stored energy may reduce costs later.");
+            tooltip.replaceChildren(heading, table, total, inventory, timing);
         }
         /** Keep the tooltip open while it or its chart is hovered or the chart has focus. */
         function isInspectingTooltip() {
             if (tooltip.hidden) return false;
-            return canvas.matches(":hover") || tooltip.matches(":hover") || document.activeElement === canvas;
+            return chartCanvases.some(element => element.matches(":hover") || document.activeElement === element) || tooltip.matches(":hover");
         }
-        /** Render and position the bar breakdown and register its dismissal listeners. */
+        /** Position the shared tooltip for mouse, touch and keyboard inspection. */
+        function showBin(anchor, bin, x, y, keyboard = false) {
+            if (anchor.closest("[hidden]")) { hideTooltip(); return; }
+            tooltip.hidden = false;
+            keyboardTooltip = keyboard ? {anchor, x, y} : null;
+            renderTooltip(bin);
+            chartCanvases.forEach(element => element.removeAttribute("aria-describedby"));
+            anchor.setAttribute("aria-describedby", tooltip.id);
+            document.addEventListener("keydown", dismissTooltip);
+            window.addEventListener("scroll", dismissOnScroll, true);
+            window.addEventListener("wheel", dismissWheel, true);
+            positionTooltip(anchor, x, y);
+        }
+        /** Adapt Chart.js cash-bar hover to the shared tooltip. */
         function showBreakdown({tooltip: state}) {
             if (canvas.closest("[hidden]")) { hideTooltip(); return; }
             if (!state.opacity) {
@@ -215,17 +307,21 @@ export function createSavingsView(host, api) {
                 return;
             }
             if (!state.dataPoints?.length) { hideTooltip(); return; }
-            tooltip.hidden = false;
-            renderTooltip(state.dataPoints[0].raw.bin);
-            canvas.setAttribute("aria-describedby", tooltip.id);
-            document.addEventListener("keydown", dismissTooltip);
-            window.addEventListener("scroll", dismissOnScroll, true);
-            const bounds = canvas.getBoundingClientRect(), margin = TOOLTIP_VIEWPORT_MARGIN_PX;
-            tooltip.style.left = `${Math.max(margin, Math.min(bounds.left + state.caretX + margin, innerWidth - tooltip.offsetWidth - margin))}px`;
-            tooltip.style.top = `${Math.max(margin, Math.min(bounds.top + state.caretY + margin, innerHeight - tooltip.offsetHeight - margin))}px`;
+            showBin(canvas, state.dataPoints[0].raw.bin, state.caretX, state.caretY);
         }
+        const options = chartOptions(points, start, end, axisDate);
+        const stockPoints = points.map(point => ({...point, y: point.bin.battery_inventory?.kwh ?? null}));
+        inventoryChart = new Chart(stockCanvas, {
+            type: "bar",
+            data: {datasets: [barDataset(translate(STORAGE_LABEL), stockPoints)]},
+            options: {
+                ...options,
+                scales: {...options.scales, y: {...options.scales.y, ticks: {maxTicksLimit: 5, callback: value => kwhFormat.format(value)}}},
+                plugins: {legend: {display: false}, tooltip: {enabled: false}},
+            },
+        });
         chart = new Chart(canvas, {
-            type: "bar", data: {datasets: [{label: `${translate("Battery saving")} (${currency})`, data: points, backgroundColor: points.map(point => point.y < 0 ? "#b76b4b" : "#439884"), borderRadius: 4, maxBarThickness: 64}]},
+            type: "bar", data: {datasets: [barDataset(translate("Battery saving") + " (" + currency + ")", points)]},
             plugins: [{id: "savingsAmounts", afterDatasetsDraw(instance) {
                 const context = instance.ctx, bars = instance.getDatasetMeta(0).data;
                 context.save(); context.font = `${VALUE_LABEL_FONT_PX}px ${Chart.defaults.font.family}`;
@@ -242,23 +338,52 @@ export function createSavingsView(host, api) {
                 context.restore();
             }}],
             options: {
-                responsive: true, maintainAspectRatio: false, animation: false,
+                ...options,
                 layout: {padding: {top: VALUE_LABEL_FONT_PX + CHART_LABEL_GAP_PX}},
-                scales: {x: {type: "linear", min: calendarDayStart(start), max: calendarDayStart(shiftDay(end, 1)), afterBuildTicks: axis => {axis.ticks = points.map(point => ({value: point.x}));}, grid: {display: false}, ticks: {maxRotation: 0, autoSkip: true, autoSkipPadding: CHART_LABEL_GAP_PX, callback: axisDate}}, y: {beginAtZero: true, ticks: {callback: money}}},
+                scales: {...options.scales, x: {...options.scales.x, border: {display: false}, ticks: {...options.scales.x.ticks, color: "transparent"}}},
                 plugins: {legend: {display: false}, tooltip: {enabled: false, external: showBreakdown}},
             },
         });
-        canvas.onkeydown = event => {
-            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || !points.length) return;
-            event.preventDefault(); selectedIndex = event.key === "Home" ? 0 : event.key === "End" ? points.length - 1 : Math.max(0, Math.min(points.length - 1, selectedIndex + (event.key === "ArrowRight" ? 1 : -1)));
-            const point = points[selectedIndex];
-            find("savings-selected").textContent = `${title(point.bin)}: ${point.y == null ? translate("No comparable measurements") : money(point.y) + " " + currency}`;
-            const active = [{datasetIndex: 0, index: selectedIndex}], bar = chart.getDatasetMeta(0).data[selectedIndex];
-            chart.setActiveElements(active); chart.tooltip.setActiveElements(active, {x: bar.x, y: bar.y}); chart.update("none");
-            showBreakdown({tooltip: chart.tooltip});
-        };
-        canvas.onblur = hideTooltip;
-        canvas.onpointerleave = event => { if (!tooltip.contains(event.relatedTarget) && document.activeElement !== canvas) hideTooltip(); };
+        bindChartInspection(chart, points, (index, keyboard) => selectBin(index, chart, keyboard));
+        bindChartInspection(inventoryChart, stockPoints, (index, keyboard) => selectBin(index, inventoryChart, keyboard), true);
+
+        /** Keep one keyboard selection and expose each bin even when its value is missing. */
+        function selectBin(index, instance, keyboard) {
+            selectedIndex = index;
+            const point = points[index];
+            const active = [{datasetIndex: 0, index}];
+            const bar = instance.getDatasetMeta(0).data[index];
+            if (instance === chart) {
+                chart.setActiveElements(active);
+                chart.update("none");
+            }
+            const value = point.y == null ? translate("No comparable measurements") : money(point.y) + " " + currency;
+            find("savings-selected").textContent = title(point.bin) + ": " + (instance === chart ? value : inventoryExplanation(point.bin.battery_inventory));
+            showBin(instance.canvas, point.bin, bar.x, Number.isFinite(bar.y) ? bar.y : instance.scales.y.getPixelForValue(0), keyboard);
+        }
+
+        /** Use date positions so a missing stock value is still inspectable. */
+        function bindChartInspection(instance, series, select, stock = false) {
+            const element = instance.canvas;
+            element.onkeydown = event => {
+                if (!series.length || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                select(nextBin(event.key, selectedIndex, series.length), true);
+            };
+            element.onblur = () => {
+                if (element.getAttribute("aria-describedby") === tooltip.id) hideTooltip();
+            };
+            element.onpointerleave = event => {
+                if (event.pointerType === "touch" || element.getAttribute("aria-describedby") !== tooltip.id) return;
+                if (!tooltip.contains(event.relatedTarget) && document.activeElement !== element) hideTooltip();
+            };
+            if (stock) element.onpointermove = element.onpointerdown = event => {
+                if (series.length && event.offsetX >= instance.chartArea.left && event.offsetX <= instance.chartArea.right) {
+                    const timestamp = instance.scales.x.getValueForPixel(event.offsetX);
+                    select(closestBin(series, timestamp));
+                }
+            };
+        }
     }
     return {read, initialize};
 }

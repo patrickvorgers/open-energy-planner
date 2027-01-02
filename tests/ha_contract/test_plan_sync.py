@@ -12,6 +12,7 @@ from open_energy_planner.appliances.forecasting import ConsumerForecasts, Consum
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.home_assistant import plan_api
+from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
@@ -252,6 +253,37 @@ def test_service_requests_skip_dashboard_and_command_assembly(tmp_path, monkeypa
                 "request",
             }
             assert metadata["consumers"].keys() == {"options", "selected", "result"}
+
+    asyncio.run(scenario())
+
+
+def test_service_requests_keep_the_optional_inventory_offer_separate(tmp_path, monkeypatch):
+    """Offer inventory work only when available and keep it outside the cash request."""
+    inventory = {
+        "version": "inventory",
+        "battery_inventory": {"batteries": {"home": ["sensor.fixture_soc", 10]}},
+    }
+    cash = {"version": "cash"}
+
+    monkeypatch.setattr(SavingsRuntime, "battery_inventory_request", lambda *_args: inventory)
+    monkeypatch.setattr(SavingsRuntime, "request", lambda *_args: cash)
+
+    async def scenario():
+        """Read the normal peer route until its asynchronous archive refresh completes."""
+        headers = {"Authorization": "Bearer " + TOKEN}
+        async with (
+            TestClient(TestServer(create_app(tmp_path, TOKEN, solver=ImmediateSolver()))) as client,
+            asyncio.timeout(4),
+        ):
+            while True:
+                async with client.get("/v1/ha/requests", headers=headers) as response:
+                    assert response.status == 200
+                    metadata = await response.json()
+                if "battery_inventory_request" in metadata:
+                    break
+                await asyncio.sleep(0.01)
+            assert metadata["battery_inventory_request"] == inventory
+            assert metadata["settlement_request"] == cash
 
     asyncio.run(scenario())
 

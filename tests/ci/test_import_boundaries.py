@@ -51,7 +51,7 @@ def _allowed_native_recorder_import(relative_path, node):
         and node.names[0].asname is None
         and (relative_path, node.module, node.names[0].name)
         in (
-            ("solar_feedback.py", "sqlalchemy", "select"),
+            ("recorder_evidence.py", "sqlalchemy", "select"),
             ("appliance_raw_history.py", "sqlalchemy.exc", "SQLAlchemyError"),
         )
     )
@@ -105,7 +105,7 @@ def test_integration_does_not_import_app_solver_or_orm():
 @pytest.mark.parametrize(
     "relative_path,source,allowed",
     [
-        ("solar_feedback.py", "from sqlalchemy import select", True),
+        ("recorder_evidence.py", "from sqlalchemy import select", True),
         ("appliance_raw_history.py", "from sqlalchemy.exc import SQLAlchemyError", True),
         ("appliance_raw_history.py", "import sqlalchemy.exc", False),
         ("appliance_raw_history.py", "from sqlalchemy.exc import SQLAlchemyError as error", False),
@@ -120,16 +120,16 @@ def test_integration_does_not_import_app_solver_or_orm():
         ("nested/appliance_raw_history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
         ("history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
         ("setup_history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
-        ("solar_feedback.py", "import sqlalchemy", False),
-        ("solar_feedback.py", "from sqlalchemy import select, create_engine", False),
-        ("solar_feedback.py", "from sqlalchemy.orm import Session", False),
-        ("solar_feedback.py", "from sqlalchemy import select as query", False),
+        ("recorder_evidence.py", "import sqlalchemy", False),
+        ("recorder_evidence.py", "from sqlalchemy import select, create_engine", False),
+        ("recorder_evidence.py", "from sqlalchemy.orm import Session", False),
+        ("recorder_evidence.py", "from sqlalchemy import select as query", False),
         ("history.py", "from sqlalchemy import select", False),
-        ("nested/solar_feedback.py", "from sqlalchemy import select", False),
-        ("solar_feedback.py", "from open_energy_planner.storage import Store", False),
-        ("solar_feedback.py", "from highspy import Highs", False),
+        ("nested/recorder_evidence.py", "from sqlalchemy import select", False),
+        ("recorder_evidence.py", "from open_energy_planner.storage import Store", False),
+        ("recorder_evidence.py", "from highspy import Highs", False),
         (
-            "solar_feedback.py",
+            "recorder_evidence.py",
             "from sqlalchemy import select\nfrom sqlalchemy import create_engine",
             False,
         ),

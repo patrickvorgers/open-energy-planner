@@ -1008,13 +1008,26 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
     report["device_names"] = {"battery": "Archived battery"}
     report["display_sources"] = {"battery": "sensor.discharge"}
     store.put_day(report, docs, "2026-10-23")
+    docs.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-22": {
+                "start": report["start"],
+                "end": report["end"],
+                "missing": {"sensor.synthetic_soc": ["end"]},
+            },
+        },
+    )
 
     async def request_report():
         """Keep the actual financial worker and HTTP response projection on the same isolated database."""
         app = web.Application()
         catalogue = SimpleNamespace(
             value={
-                "entities": [{"entity_id": "sensor.discharge", "energy_name": "Current battery"}],
+                "entities": [
+                    {"entity_id": "sensor.discharge", "energy_name": "Current battery"},
+                    {"entity_id": "sensor.synthetic_soc", "device_name": "Storage cabinet"},
+                ],
                 "suggestions": {"batteries": [{"energy_entity": "sensor.discharge"}]},
             }
         )
@@ -1032,13 +1045,8 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
             mutation_lock=asyncio.Lock(),
         )
         async with TestClient(TestServer(app)) as client:
-            response = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            params = {"start": report["start"], "end": report["end"]}
+            response = await client.get("/v1/savings", params=params)
             assert response.status == 200
             data = await response.json()
             assert data["daily"] is True
@@ -1054,28 +1062,225 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
             assert "checkpoint" not in data["days"][0]
             assert response.headers["Cache-Control"] == "no-store"
             assert data["days"][0]["device_names"]["battery"] == "Current battery"
+            assert data["cash"]["chart"][0]["battery_inventory"]["missing"] == [
+                {"sensor": "sensor.synthetic_soc", "name": "Storage cabinet", "edges": ["end"]},
+            ]
             catalogue.value["entities"][0]["energy_name"] = "Renamed battery"
-            renamed = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            renamed = await client.get("/v1/savings", params=params)
             renamed_data = await renamed.json()
             assert renamed_data["days"][0]["device_names"]["battery"] == "Renamed battery"
             assert renamed_data["cash"] == data["cash"]
             catalogue.value["suggestions"]["batteries"] = []
-            removed = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            removed = await client.get("/v1/savings", params=params)
             assert (await removed.json())["days"][0]["device_names"][
                 "battery"
             ] == "Archived battery"
             assert store.day(finalized=True)["device_names"] == {"battery": "Archived battery"}
+            await _assert_malformed_inventory_leaves_cash(client, docs, report)
 
     asyncio.run(request_report())
+
+
+async def _assert_malformed_inventory_leaves_cash(client, docs, report):
+    """The authenticated projection treats malformed stock evidence as an explanatory gap."""
+    docs.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-22": {
+                "start": report["start"],
+                "end": report["end"],
+                "missing": ["sensor.synthetic_soc"],
+            },
+        },
+    )
+    malformed = await client.get(
+        "/v1/savings",
+        params={
+            "start": report["start"],
+            "end": report["end"],
+        },
+    )
+    assert malformed.status == 200
+    cash = (await malformed.json())["cash"]
+    assert cash["actual_cost"] == pytest.approx(0.6)
+    assert cash["chart"][0]["battery_inventory"] == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
+
+
+def test_daily_inventory_receipt_archives_all_batteries_without_revising_cash(settlement):
+    """Two home batteries contribute their signed kWh and a database reopen retains only the total."""
+    runtime, store, documents, engine, plans = settlement
+    start, end = day_window(START.date().isoformat(), "UTC")
+    report = DailySavings(runtime).calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
+    )
+    store.put_day(report, documents, end.date().isoformat())
+    before = DailySavings(runtime).overview(start, end)["cash"]["savings"]
+    request = {
+        "version": "inventory-request",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "battery_inventory": {
+            "day": start.date().isoformat(),
+            "timezone": "UTC",
+            "forward": True,
+            "batteries": {
+                "battery_first": ["sensor.first_soc", 20],
+                "battery_second": ["sensor.second_soc", 10],
+            },
+        },
+    }
+    observations = {
+        "sensor.first_soc": [[start.isoformat(), 15], [end.isoformat(), 55]],
+        "sensor.second_soc": [[start.isoformat(), 65], [end.isoformat(), 35]],
+    }
+    body = {"request_version": "inventory-request", "battery_inventory": observations}
+    runtime.receive(request, body, end, None)
+    reopened = SavingsRuntime(SettlementStore(engine), SqlDocuments(engine, "savings"), plans)
+    overview = DailySavings(reopened).overview(start, end)
+    assert overview["cash"]["savings"] == before
+    assert overview["cash"]["chart"][0]["battery_inventory"] == {"kwh": 5}
+
+    observations["sensor.second_soc"][1] = None
+    runtime.receive(request, body, end, None)
+    assert DailySavings(reopened).overview(start, end)["cash"]["chart"][0]["battery_inventory"] == {
+        "missing": {"sensor.second_soc": ["end"]},
+    }
+
+    observations["sensor.second_soc"][1] = [(end + timedelta(seconds=1)).isoformat(), 35]
+    with pytest.raises(ValueError, match="Invalid battery inventory response"):
+        runtime.receive(request, body, end, None)
+    assert DailySavings(reopened).overview(start, end)["cash"]["chart"][0]["battery_inventory"] == {
+        "missing": {"sensor.second_soc": ["end"]},
+    }
+
+
+def test_unreadable_inventory_keeps_daily_cash_visible(settlement):
+    """An invalid inventory archive is an explanatory gap and does not change monetary results."""
+    runtime, store, documents, _engine, _plans = settlement
+    start, end = day_window(START.date().isoformat(), "UTC")
+    report = DailySavings(runtime).calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
+    )
+    store.put_day(report, documents, end.date().isoformat())
+    documents.write("battery-inventory-2026-10.json", {START.date().isoformat(): None})
+    overview = DailySavings(runtime).overview(start, end)
+    assert overview["cash"]["actual_cost"] == pytest.approx(0.6)
+    assert overview["cash"]["chart"][0]["battery_inventory"] == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
+
+
+def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement, monkeypatch):
+    """The latest local day can offer its archived sensors while the cash window still has work."""
+    runtime, store, documents, _engine, plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    first = start - timedelta(days=2)
+    now = end + timedelta(hours=1)
+    monkeypatch.setattr(store, "first_activation", lambda: first.isoformat())
+    monkeypatch.setattr(store, "context_plan", lambda _instant: "archived")
+    monkeypatch.setattr(store, "activations", lambda *_window: [])
+    monkeypatch.setattr(
+        plans,
+        "get_context",
+        lambda _plan_id: {
+            "comparison_bindings": {
+                "batteries": [
+                    {"device_id": "home_a", "soc_entity": "sensor.home_a", "capacity_kwh": 12},
+                    {"device_id": "home_b", "soc_entity": "sensor.home_b", "capacity_kwh": 20},
+                ],
+            }
+        },
+    )
+    documents.write(
+        "daily-progress.json", {"next": end.date().isoformat(), "timezone": "Europe/Amsterdam"}
+    )
+    arguments = replace(_empty_request(now), location=SiteLocation(52, 5, "Europe/Amsterdam"))
+    assert runtime.request(arguments)["start"] != start.isoformat()
+    inventory = runtime.battery_inventory_request(arguments)
+    assert inventory["start"] == "2026-10-24T22:00:00+00:00"
+    assert inventory["end"] == "2026-10-25T23:00:00+00:00"
+    assert inventory["battery_inventory"]["batteries"] == {
+        "home_a": ["sensor.home_a", 12],
+        "home_b": ["sensor.home_b", 20],
+    }
+    runtime.receive(
+        inventory,
+        {
+            "request_version": inventory["version"],
+            "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+        },
+        now,
+        arguments.location,
+    )
+    assert not documents.exists("capture.json")
+    assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"
+    preserved = documents.read("battery-inventory-2026-10.json")
+    switched = replace(arguments, location=SiteLocation(52, 5, "UTC"))
+    assert runtime.battery_inventory_request(switched) is None
+    mismatched = {
+        **inventory,
+        "battery_inventory": {**inventory["battery_inventory"], "timezone": "UTC"},
+    }
+    with pytest.raises(ValueError, match="Invalid battery inventory response"):
+        runtime.receive(
+            mismatched,
+            {
+                "request_version": inventory["version"],
+                "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+            },
+            now,
+            switched.location,
+        )
+    assert documents.read("battery-inventory-2026-10.json") == preserved
+    original_context = plans.get_context
+    monkeypatch.setattr(
+        store,
+        "activations",
+        lambda *_window: [{"plan_id": "changed", "context_hash": "different-batteries"}],
+    )
+    monkeypatch.setattr(
+        plans,
+        "get_context",
+        lambda plan_id: (
+            {"comparison_bindings": {"batteries": []}}
+            if plan_id == "changed"
+            else original_context(plan_id)
+        ),
+    )
+    changed = runtime.battery_inventory_request(arguments)
+    assert changed["battery_inventory"]["batteries"] is None
+    runtime.receive(
+        changed,
+        {"request_version": changed["version"], "battery_inventory": {}},
+        now,
+        arguments.location,
+    )
+    archived = documents.read("battery-inventory-2026-10.json")
+    assert archived["2026-10-24"]["issue"] == (
+        "Historical battery configuration is unavailable or changed in this period."
+    )
+
+
+def test_monthly_inventory_requires_all_selected_days(settlement):
+    """A missing middle date leaves a monthly gap instead of displaying a partial signed total."""
+    from open_energy_planner.savings.inventory import chart_inventory
+
+    _runtime, _store, documents, _engine, _plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    following = end + timedelta(days=1)
+    final = following + timedelta(days=1)
+    first = {"start": start.isoformat(), "end": end.isoformat(), "kwh": 6}
+    middle = {"start": end.isoformat(), "end": following.isoformat(), "kwh": -4}
+    last = {"start": following.isoformat(), "end": final.isoformat(), "kwh": -3}
+    month = {"2026-10-25": first, "2026-10-27": last}
+    bin_row = {"period": "2026-10", "start": start.isoformat(), "end": final.isoformat()}
+    documents.write("battery-inventory-2026-10.json", month)
+    missing = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
+    assert missing == {
+        "issue": "Battery inventory history is unavailable for this period.",
+    }
+    documents.write("battery-inventory-2026-10.json", {**month, "2026-10-26": middle})
+    complete = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
+    assert complete == {"kwh": -1}

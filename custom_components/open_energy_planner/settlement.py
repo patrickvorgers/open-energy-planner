@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .history import usable_recorder_energy_sum
 from .recorder_batches import channel_batches
+from .settlement_inventory import read_inventory
 from .settlement_timing import read_battery_timing
 
 QUARTER_SECONDS = 900
@@ -285,6 +286,8 @@ class SettlementBridge:
         now = dt_util.utcnow()
         if not self._claim_request(request, now):
             return None
+        if "battery_inventory" in request:
+            return await self._read_inventory(request, now)
         start, end = _capture_range(request, now)
         manager = await async_get_manager(self.hass)
         imports, exports = _grid_meters(manager.data)
@@ -315,3 +318,19 @@ class SettlementBridge:
             )
         except Exception as error:
             raise SettlementCaptureError("Settlement history could not be read") from error
+
+    async def _read_inventory(self, request, now):
+        """Keep optional boundary reads in the Recorder executor and outside cash capture."""
+        if not request["battery_inventory"]["batteries"]:
+            return {"request_version": request["version"], "battery_inventory": {}}
+        if "recorder" not in self.hass.config.components:
+            raise SettlementCaptureError("Battery inventory Recorder is unavailable")
+        try:
+            return await asyncio.wait_for(
+                get_instance(self.hass).async_add_executor_job(
+                    read_inventory, self.hass, request, now
+                ),
+                CAPTURE_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            raise SettlementCaptureError("Battery inventory history could not be read") from error

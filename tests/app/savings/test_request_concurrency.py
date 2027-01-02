@@ -170,3 +170,80 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
         assert result["market_identity"] == {"market_area": "GB", "currency": "GBP"}
         assert interleaved == [first]
         assert result["version"] != first["version"]
+
+
+def test_archive_reader_stays_owned_until_thread_returns_after_cancellation():
+    """Shutdown cannot finish an active capture while its archive worker is still running."""
+    import asyncio
+    from threading import Event
+
+    from open_energy_planner.savings.api import _drain_archive_read
+
+    async def scenario():
+        """Control the worker lifetime independently of event-loop scheduling."""
+        entered = asyncio.Event()
+        release = Event()
+        loop = asyncio.get_running_loop()
+
+        def read(_arguments):
+            """Block the active archive reader until teardown is allowed."""
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+
+        task = asyncio.create_task(_drain_archive_read(read, None))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+
+def test_inventory_database_failure_keeps_successful_cash_offer(tmp_path, monkeypatch, caplog):
+    """Both database errors use the owned capture handlers without poisoning an independent offer."""
+    import asyncio
+
+    from aiohttp import web
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from open_energy_planner.savings.api import CAPTURE_REQUEST_FAILURE, register
+
+    def unavailable():
+        """Simulate a SQL read failing before the adapter produces an offer."""
+        raise SQLAlchemyError("synthetic archive failure")
+
+    async def scenario(repository):
+        """Verify both the fresh cash read and the cached paired-HA offer."""
+        capture, cached, runtime = register(
+            web.Application(),
+            repository,
+            SimpleNamespace(current=None),
+            SimpleNamespace(current=None),
+            SimpleNamespace(current=SimpleNamespace(batteries=[])),
+            SimpleNamespace(configuration=SimpleNamespace(sources=[])),
+            SimpleNamespace(configuration=SimpleNamespace(terms=[])),
+            asyncio.Lock(),
+            SimpleNamespace(value=None),
+            lambda: SiteLocation(52, 5, "UTC"),
+            mutation_lock=asyncio.Lock(),
+        )
+        monkeypatch.setattr(runtime.store.engine, "connect", unavailable)
+        assert await capture() is None
+        assert runtime.issue == CAPTURE_REQUEST_FAILURE and runtime.attention
+        expected = {"version": "cash-offer"}
+        monkeypatch.setattr(runtime, "request", lambda _arguments: expected)
+        async with asyncio.timeout(2):
+            while (actual := cached())[0] is None:
+                await asyncio.sleep(0.01)
+        assert actual == (expected, True)
+        assert runtime.issue is None
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        asyncio.run(scenario(repository))
+    assert "OSError" in caplog.text
+    assert "synthetic archive failure" not in caplog.text

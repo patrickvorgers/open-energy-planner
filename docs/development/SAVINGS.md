@@ -230,3 +230,27 @@ unchanged. No third-party UI package or runtime font request is required.
 Capture batches stop at changes to either the measured bindings or the historical market and currency. Older frames without identity use retained plan metadata. The day calculation reads bounded activation chronology once and reuses each original market context, rather than querying the plan for every quarter. If that metadata is unavailable, identity stays unresolved. Published prices alone cannot prove the historical installation market. Missing or mismatched identity or a missing published price excludes the quarter from cash while retaining its measured energy.
 
 The overview cash response explicitly identifies `aggregation` as `day` or `month`. The calendar returns `has_completed_days: false` with null bounds until the first eligible day completes.
+
+## Measured battery inventory
+
+The paired integration reads bounded Recorder state changes at each completed
+installation-local day boundary. A percentage observation is valid only when
+the same continuously recorded run covers the observation and the boundary.
+This includes historical runs between the oldest run and the active run.
+An unclean run closure, a restart between the observation and the boundary,
+or an unavailable state leaves a gap. The app uses
+the battery IDs, SoC sensors and capacities from the
+archived configuration for that day. A configuration change or one missing
+battery boundary suppresses the complete kWh total.
+
+Settlement's existing trusted channel offers the inventory work separately from
+meter capture. The peer requests response includes the optional inventory field
+only when work is offered. After the measured Savings calendar has been established, the
+app prioritizes the latest completed day, then scans previous and new days. A
+Home Assistant timezone change pauses inventory capture and leaves the original
+daily keys intact. Unavailable inventory documents leave gaps while the cash
+results remain readable. The daily and monthly chart bins use the same
+timeline. The chart SELECT joins each returned bin to its optional month without
+adding a query to the three-query overview. A monthly inventory bar requires all
+daily inventory results within
+its bin.

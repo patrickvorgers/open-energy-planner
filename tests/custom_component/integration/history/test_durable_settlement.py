@@ -293,3 +293,120 @@ def test_recorder_battery_timing_keeps_counter_step_and_requires_fresh_power(sta
                 assert witness[5:] == pytest.approx((0.6, 0.4), abs=0.002)
 
     asyncio.run(scenario())
+
+
+def test_inventory_recorder_preserves_the_last_boundary_state():
+    """The trusted bridge reads real Recorder state changes and never treats unavailable as zero."""
+
+    from homeassistant.components.recorder.db_schema import RecorderRuns
+    from homeassistant.components.recorder.util import session_scope
+
+    async def scenario():
+        """Store two sensors around local day edges and read both through the normal bridge."""
+        start = (dt_util.utcnow() - timedelta(days=2)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        end = start + timedelta(days=1)
+        first, second = "sensor.synthetic_first_soc", "sensor.synthetic_second_soc"
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            first_observation = start - timedelta(hours=4)
+            recorder = get_instance(hass)
+
+            def add_historical_runs():
+                """Place both boundaries in a real intermediate run before the active run."""
+                with session_scope(hass=hass) as session:
+                    session.add_all(
+                        [
+                            RecorderRuns(
+                                start=start - timedelta(days=2), end=start - timedelta(days=1)
+                            ),
+                            RecorderRuns(
+                                start=start - timedelta(hours=12), end=end + timedelta(hours=1)
+                            ),
+                        ]
+                    )
+
+            await recorder.async_add_executor_job(add_historical_runs)
+            latest_observation = end - timedelta(minutes=2)
+            for entity, state, at in (
+                (first, "35", first_observation),
+                (second, "72", first_observation),
+                (first, "58", latest_observation),
+                (second, "unavailable", end - timedelta(minutes=1)),
+            ):
+                hass.states.async_set(
+                    entity, state, {"unit_of_measurement": "%"}, timestamp=at.timestamp()
+                )
+            await hass.async_block_till_done()
+            await get_instance(hass).async_block_till_done()
+            request = {
+                "version": "synthetic",
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "battery_inventory": {"batteries": {"one": [first, 20], "two": [second, 12]}},
+            }
+            assert await SettlementBridge(hass).capture(request) == {
+                "request_version": "synthetic",
+                "battery_inventory": {
+                    first: [
+                        [first_observation.isoformat(), 35],
+                        [latest_observation.isoformat(), 58],
+                    ],
+                    second: [[first_observation.isoformat(), 72], None],
+                },
+            }
+
+            def insert_restart():
+                """A more recent run owns the end boundary even with an unclean prior stop."""
+                with session_scope(hass=hass) as session:
+                    previous = (
+                        session.query(RecorderRuns)
+                        .filter_by(
+                            start=start - timedelta(hours=12),
+                        )
+                        .one()
+                    )
+                    previous.closed_incorrect = True
+                    previous.end = end - timedelta(minutes=1)
+                    session.add(RecorderRuns(start=previous.end, end=end + timedelta(hours=1)))
+
+            await recorder.async_add_executor_job(insert_restart)
+            after_gap = await SettlementBridge(hass).capture(request)
+            assert after_gap["battery_inventory"] == {first: [None, None], second: [None, None]}
+
+    asyncio.run(scenario())
+
+
+def test_inventory_recorder_error_stays_an_optional_capture_failure(monkeypatch):
+    """Translate a native Recorder database failure before it reaches the peer sync."""
+    from sqlalchemy.exc import OperationalError
+
+    from custom_components.open_energy_planner import recorder_evidence
+    from custom_components.open_energy_planner.settlement import SettlementCaptureError
+
+    failure = OperationalError("read Recorder runs", {}, RuntimeError("fixture connection lost"))
+
+    def unavailable(**_options):
+        """Fail inside Recorder's executor without changing its test database."""
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise failure
+
+    async def scenario():
+        """Preserve the read failure as the cause and respect the normal retry reservation."""
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            monkeypatch.setattr(recorder_evidence, "session_scope", unavailable)
+            bridge = SettlementBridge(hass)
+            now = dt_util.utcnow()
+            request = {
+                "version": "fixture",
+                "start": (now - timedelta(days=2)).isoformat(),
+                "end": (now - timedelta(days=1)).isoformat(),
+                "battery_inventory": {"batteries": {"one": ["sensor.fixture_soc", 10]}},
+            }
+            with pytest.raises(SettlementCaptureError, match="Battery inventory history") as caught:
+                await bridge.capture(request)
+            assert caught.value.__cause__ is failure
+            assert await bridge.capture(request) is None
+
+    asyncio.run(scenario())

@@ -1,16 +1,18 @@
 """Portable indexed settlement reads and atomic evidence/state commits on the app engine."""
 
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from itertools import batched
 
-from sqlalchemy import func, null, select
+from sqlalchemy import String, func, literal, null, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_inventory
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
+    DAILY_PROGRESS_DOCUMENT,
     MAX_BATCH_INTERVALS,
 )
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
@@ -20,6 +22,7 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
 from open_energy_planner.storage.adapters.lifecycle.compact_types import UtcCalendarDay
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENTS,
     PRICE_VERSIONS,
     PUBLISHED_PRICES,
     SAVINGS_DAYS,
@@ -125,7 +128,7 @@ def _replace_daily_cash(connection, day_id, report, values):
 
 def _advance_daily_progress(documents, report, next_day):
     """Advance retry progress and the finalized capture boundary in the same transaction."""
-    documents.write("daily-progress.json", {"next": next_day, "timezone": report["timezone"]})
+    documents.write(DAILY_PROGRESS_DOCUMENT, {"next": next_day, "timezone": report["timezone"]})
     if report["finalized_at"] is None:
         return
     capture = documents.read("capture.json") if documents.exists("capture.json") else None
@@ -137,7 +140,6 @@ def _advance_daily_progress(documents, report, next_day):
 
 def _add_cash_breakdown(totals):
     """Expose matched components only when the aggregate has shared evidence."""
-    totals.pop("period", None)
     breakdown = {}
     for scenario in CASH_SCENARIOS:
         components = {
@@ -145,6 +147,47 @@ def _add_cash_breakdown(totals):
         }
         breakdown[scenario] = components if totals["coverage_seconds"] else None
     totals["breakdown"] = breakdown
+
+
+def _optional_inventory_month(encoding, payload):
+    """Decode a standalone inventory document without making cash depend on its health."""
+    if payload is None:
+        return {}
+    try:
+        return json.loads(unpack_binary_payload(encoding, payload))
+    except (ValueError, TypeError):
+        return {}
+
+
+def _cash_chart(connection, bins):
+    """Read each calendar bin and its optional inventory with the existing chart SELECT."""
+    month = func.substr(bins.c.period, 1, 7).cast(String)
+    name = literal(INVENTORY_DOCUMENT_PREFIX) + month + literal(".json")
+    inventory = DOCUMENTS.alias("inventory_month")
+    joined = bins.outerjoin(
+        inventory, (inventory.c.namespace == "savings") & (inventory.c.name == name)
+    )
+    query = (
+        select(
+            bins,
+            inventory.c.encoding.label("inventory_encoding"),
+            inventory.c.payload.label("inventory_payload"),
+        )
+        .select_from(joined)
+        .order_by(bins.c.period)
+    )
+    chart = []
+    months = {}
+    for result in connection.execute(query).mappings():
+        row = dict(result)
+        month_key = row["period"][:7]
+        encoding, payload = row.pop("inventory_encoding"), row.pop("inventory_payload")
+        if month_key not in months:
+            months[month_key] = _optional_inventory_month(encoding, payload)
+        row["battery_inventory"] = chart_inventory(row, months[month_key])
+        row.pop("period")
+        chart.append(row)
+    return chart
 
 
 def _prepare_frame_batch(stamped, retained, context):
@@ -174,6 +217,19 @@ class SettlementStore:
         """Keep native connections inside the storage boundary."""
         self.engine = engine
 
+    @contextmanager
+    def _capture_connection(self, connection=None):
+        """Keep failed settlement evidence reads inside the storage error contract."""
+        try:
+            with (
+                nullcontext(connection)
+                if connection is not None
+                else self.engine.connect() as active
+            ):
+                yield active
+        except SQLAlchemyError:
+            raise OSError("Settlement evidence archive unavailable") from None
+
     def day(self, *, after=None, before=None, finalized=None, latest=False):
         """Read one calendar checkpoint, with its independently verified report and continuation."""
         query = select(SAVINGS_DAYS)
@@ -190,7 +246,7 @@ class SettlementStore:
         query = query.order_by(
             SAVINGS_DAYS.c.start.desc() if latest else SAVINGS_DAYS.c.start
         ).limit(1)
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             row = connection.execute(query).mappings().first()
         return self._day_report(row) if row else None
 
@@ -247,7 +303,7 @@ class SettlementStore:
         query = select(
             history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
         )
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             initial = (
                 connection.execute(
                     query.where(history.c.activated_at <= stamp(start))
@@ -311,21 +367,19 @@ class SettlementStore:
         month = end - start > timedelta(days=DAILY_CHART_WINDOW_DAYS)
         summary["aggregation"] = "month" if month else "day"
         calendar_bin = func.substr(table.c.day, 1, 7 if month else 10)
-        summary["chart"] = [
-            dict(row)
-            for row in connection.execute(
-                select(
-                    calendar_bin.label("period"),
-                    func.min(SAVINGS_DAYS.c.start).label("start"),
-                    func.max(table.c.end).label("end"),
-                    *amounts,
-                )
-                .select_from(joined)
-                .where(*bounds)
-                .group_by(calendar_bin)
-                .order_by(calendar_bin)
-            ).mappings()
-        ]
+        bins = (
+            select(
+                calendar_bin.label("period"),
+                func.min(SAVINGS_DAYS.c.start).label("start"),
+                func.max(table.c.end).label("end"),
+                *amounts,
+            )
+            .select_from(joined)
+            .where(*bounds)
+            .group_by(calendar_bin)
+            .subquery()
+        )
+        summary["chart"] = _cash_chart(connection, bins)
         summary["expected_seconds"] = (end - start).total_seconds()
         summary["coverage_seconds"] = summary["coverage_seconds"] or 0.0
         summary["estimated_seconds"] = summary["estimated_seconds"] or 0.0
@@ -404,7 +458,7 @@ class SettlementStore:
             query = query.where(SETTLEMENT_FRAMES.c.start >= stamp(after))
         if end is not None:
             query = query.where(SETTLEMENT_FRAMES.c.start < stamp(end))
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return [
                 json.loads(unpack_binary_payload(row.encoding, row.payload))
                 for row in connection.execute(query)
@@ -413,7 +467,7 @@ class SettlementStore:
     def first_activation(self):
         """Start comparisons only after an actual plan publication, never from a historical forecast."""
         history = activation_history()
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return connection.scalar(
                 select(history.c.activated_at)
                 .where(history.c.plan_id.is_not(None))
@@ -424,11 +478,7 @@ class SettlementStore:
     def context_plan(self, instant, *, _connection=None):
         """Resolve recorded activation chronology independently of solver generation time."""
         history = activation_history()
-        with (
-            nullcontext(_connection)
-            if _connection is not None
-            else self.engine.connect() as connection
-        ):
+        with self._capture_connection(_connection) as connection:
             return connection.scalar(
                 select(history.c.plan_id)
                 .where(history.c.activated_at <= stamp(instant), history.c.plan_id.is_not(None))
@@ -439,7 +489,7 @@ class SettlementStore:
     def next_configuration(self, start, end, bindings):
         """Split only at actual physical/binding changes, using indexed activation chronology."""
         history = activation_history()
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return connection.scalar(
                 select(history.c.activated_at)
                 .where(
