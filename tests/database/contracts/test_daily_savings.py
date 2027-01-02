@@ -1153,7 +1153,7 @@ def test_unreadable_inventory_keeps_daily_cash_visible(settlement):
         DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
     )
     store.put_day(report, documents, end.date().isoformat())
-    documents.write("battery-inventory-2026-10.json", [])
+    documents.write("battery-inventory-2026-10.json", {START.date().isoformat(): None})
     overview = DailySavings(runtime).overview(start, end)
     assert overview["cash"]["actual_cost"] == pytest.approx(0.6)
     assert overview["cash"]["chart"][0]["battery_inventory"] == {
