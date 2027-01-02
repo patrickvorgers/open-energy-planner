@@ -8,7 +8,7 @@ from itertools import batched
 from sqlalchemy import String, func, literal, null, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_inventory
+from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_battery_activity
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
@@ -184,7 +184,9 @@ def _cash_chart(connection, bins):
         encoding, payload = row.pop("inventory_encoding"), row.pop("inventory_payload")
         if month_key not in months:
             months[month_key] = _optional_inventory_month(encoding, payload)
-        row["battery_inventory"] = chart_inventory(row, months[month_key])
+        row["battery_inventory"], row["battery_energy"] = chart_battery_activity(
+            row, months[month_key]
+        )
         row.pop("period")
         chart.append(row)
     return chart

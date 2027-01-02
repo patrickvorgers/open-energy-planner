@@ -21,7 +21,7 @@
 .savings-explanation p { max-width:820px; color:var(--oep-muted); font-size:16px; }
 .savings-explanation code { white-space:normal; }
 .savings-status { color:var(--oep-muted); font-size:14px; margin-top:20px; }
-#savings-selected:empty { display:none; }
+#savings-selected { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media(max-width:700px) {
     .savings-toolbar { display:block; }
     .savings-summary { grid-template-columns:minmax(0,1fr); padding:22px; gap:20px; }

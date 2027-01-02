@@ -410,3 +410,80 @@ def test_inventory_recorder_error_stays_an_optional_capture_failure(monkeypatch)
             assert await bridge.capture(request) is None
 
     asyncio.run(scenario())
+
+
+def test_battery_energy_uses_long_term_recorder_sums_outside_raw_history():
+    """Capture signed daily flow from real long-term statistics without any retained SoC."""
+
+    async def scenario():
+        """Import only long-term hours, then exercise the normal daily bridge offer."""
+        start = (dt_util.utcnow() - timedelta(days=40)).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        end = start + timedelta(days=1)
+        charging = "sensor.fixture_battery_in"
+        missing = "sensor.fixture_second_battery_out"
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            for entity, delta in ((charging, 27.1), (DISCHARGE, 8.9), (missing, None)):
+                async_import_statistics(
+                    hass,
+                    {
+                        "statistic_id": entity,
+                        "source": "recorder",
+                        "name": None,
+                        "has_sum": True,
+                        "mean_type": StatisticMeanType.NONE,
+                        "unit_of_measurement": "kWh",
+                        "unit_class": "energy",
+                    },
+                    [{"start": start - timedelta(hours=1), "sum": 100, "state": 100}]
+                    + (
+                        []
+                        if delta is None
+                        else [
+                            {
+                                "start": end - timedelta(hours=1),
+                                "sum": 100 + delta,
+                                "state": 100 + delta,
+                            },
+                        ]
+                    ),
+                )
+            await get_instance(hass).async_block_till_done()
+            report = await SettlementBridge(hass).capture(
+                {
+                    "version": "fixture",
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "battery_inventory": {
+                        "batteries": {"one": ["sensor.fixture_soc", 32]},
+                        "energy_meters": {"one": [charging, DISCHARGE], "two": [None, missing]},
+                    },
+                }
+            )
+            assert report["battery_energy"] == pytest.approx(
+                {charging: 27.1, DISCHARGE: 8.9, missing: None}
+            )
+            assert report["battery_inventory"] == {"sensor.fixture_soc": [None, None]}
+
+    asyncio.run(scenario())
+
+
+def test_battery_energy_interpolates_only_complete_hourly_brackets():
+    """Fractional-hour local day edges require a known nondecreasing counter on both sides."""
+    from custom_components.open_energy_planner.settlement import _daily_energy_delta
+
+    hour = 3600
+    rows = {
+        0: {"sum": 10, "state": 10},
+        hour: {"sum": 14, "state": 14},
+        24 * hour: {"sum": 20, "state": 20},
+        25 * hour: {"sum": 28, "state": 28},
+    }
+    start, end = hour // 2, 24 * hour + hour // 2
+    assert _daily_energy_delta(rows, start, end) == 12
+    rows.pop(25 * hour)
+    assert _daily_energy_delta(rows, start, end) is None

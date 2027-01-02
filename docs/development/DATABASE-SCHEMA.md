@@ -1822,14 +1822,21 @@ double-counting after retries or restart.
 | `encoding` | SmallInteger, default 0 | Continuous evaluation state encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Continuous actual/reference battery inventory, bonus counters and other continuation state used by the evaluator. |
 
-Battery inventory uses the existing Savings document namespace in
-`oep_documents`. Keys are `battery-inventory-YYYY-MM.json` and
-`battery-inventory-progress.json`. Each monthly document is keyed by local date
-and retains aware start and end instants plus either signed net stored energy
-in kWh, an owned unavailable reason or missing SoC sensor and boundary keys.
-The progress document stores the installation timezone and next forward and
-older local dates. Progress and the corresponding month commit together. The
-normal document transfer includes these rows across database backends.
+Battery activity uses the existing Savings document namespace in `oep_documents`.
+The monthly keys remain `battery-inventory-YYYY-MM.json`. Each document is keyed
+by local date and retains aware start and end instants plus the existing signed
+SoC-derived change in kWh, an owned unavailable reason or missing sensor edges.
+The optional `energy` record contains `in_kwh`, `out_kwh` and an `estimated` flag,
+an owned unavailable reason, or the IDs of missing energy meters. The chart
+computes net energy from the two measured totals. Legacy days may contain
+only the measured inventory result.
+
+The `battery-energy-progress.json` cursor stores the installation timezone
+and next forward and older local dates. It starts independently of the older
+`battery-inventory-progress.json` cursor so that existing installations can
+fill historical meter totals while retaining measured inventory. The cursor
+and month commit together. Document transfer includes these rows across
+database backends.
 
 ### `oep_savings_days`
 

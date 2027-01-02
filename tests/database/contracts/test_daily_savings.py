@@ -1187,8 +1187,20 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
         lambda _plan_id: {
             "comparison_bindings": {
                 "batteries": [
-                    {"device_id": "home_a", "soc_entity": "sensor.home_a", "capacity_kwh": 12},
-                    {"device_id": "home_b", "soc_entity": "sensor.home_b", "capacity_kwh": 20},
+                    {
+                        "device_id": "home_a",
+                        "soc_entity": "sensor.home_a",
+                        "capacity_kwh": 12,
+                        "charge_energy_entity": "sensor.a_in",
+                        "energy_entity": "sensor.a_out",
+                    },
+                    {
+                        "device_id": "home_b",
+                        "soc_entity": "sensor.home_b",
+                        "capacity_kwh": 20,
+                        "charge_energy_entity": "sensor.b_in",
+                        "energy_entity": "sensor.b_out",
+                    },
                 ],
             }
         },
@@ -1205,11 +1217,28 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
         "home_a": ["sensor.home_a", 12],
         "home_b": ["sensor.home_b", 20],
     }
+    assert inventory["battery_inventory"]["energy_meters"] == {
+        "home_a": ["sensor.a_in", "sensor.a_out"],
+        "home_b": ["sensor.b_in", "sensor.b_out"],
+    }
+    # Keep a measured stock result from the previous archive, even after raw history expires.
+    documents.write(
+        "battery-inventory-progress.json",
+        {"timezone": "Europe/Amsterdam", "forward": end.date().isoformat(), "older": "2026-10-23"},
+    )
+    documents.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-25": {"start": start.isoformat(), "end": end.isoformat(), "kwh": 3},
+        },
+    )
+    readings = {"sensor.a_in": 20, "sensor.a_out": 12, "sensor.b_in": 10, "sensor.b_out": 14}
     runtime.receive(
         inventory,
         {
             "request_version": inventory["version"],
             "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+            "battery_energy": readings,
         },
         now,
         arguments.location,
@@ -1217,6 +1246,9 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     assert not documents.exists("capture.json")
     assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"
     preserved = documents.read("battery-inventory-2026-10.json")
+    recorded = preserved["2026-10-25"]
+    assert recorded["kwh"] == 3
+    assert recorded["energy"] == {"in_kwh": 30, "out_kwh": 26, "estimated": False}
     switched = replace(arguments, location=SiteLocation(52, 5, "UTC"))
     assert runtime.battery_inventory_request(switched) is None
     mismatched = {
@@ -1229,6 +1261,7 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
             {
                 "request_version": inventory["version"],
                 "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+                "battery_energy": readings,
             },
             now,
             switched.location,
@@ -1253,7 +1286,7 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     assert changed["battery_inventory"]["batteries"] is None
     runtime.receive(
         changed,
-        {"request_version": changed["version"], "battery_inventory": {}},
+        {"request_version": changed["version"], "battery_inventory": {}, "battery_energy": {}},
         now,
         arguments.location,
     )

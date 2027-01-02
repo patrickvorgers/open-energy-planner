@@ -329,9 +329,8 @@ class SavingsRuntime:
         )
         if request is not None:
             start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-            request["battery_inventory"]["batteries"] = historical_batteries(
-                self.store, self.plans, start, end
-            )
+            batteries, meters = historical_batteries(self.store, self.plans, start, end)
+            request["battery_inventory"].update(batteries=batteries, energy_meters=meters)
             request["version"] = version(request)
         return request
 

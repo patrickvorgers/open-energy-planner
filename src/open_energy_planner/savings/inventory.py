@@ -7,10 +7,15 @@ from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
 
+from .battery_energy import (
+    MISSING_ENERGY,
+    bin_energy,
+    energy_result,
+)
 from .model import DAILY_PROGRESS_DOCUMENT
 
 ONE_DAY = timedelta(days=1)
-PROGRESS = "battery-inventory-progress.json"
+PROGRESS = "battery-energy-progress.json"
 INVENTORY_DOCUMENT_PREFIX = "battery-inventory-"
 MISSING_HISTORY = "Battery inventory history is unavailable for this period."
 CHANGED_BATTERIES = "Historical battery configuration is unavailable or changed in this period."
@@ -22,13 +27,14 @@ def _month_document(day):
     return f"{INVENTORY_DOCUMENT_PREFIX}{day[:7]}.json"
 
 
-def _battery_bindings(plan):
+def _battery_bindings(plan, *, meters):
     """Use only the original home battery identity, sensor and capacity."""
     bindings = (plan or {}).get("comparison_bindings")
     if bindings is None:
         return None
+    fields = ("charge_energy_entity", "energy_entity") if meters else ("soc_entity", "capacity_kwh")
     return {
-        battery["device_id"]: [battery["soc_entity"], battery["capacity_kwh"]]
+        battery["device_id"]: [battery.get(field) for field in fields]
         for battery in bindings["batteries"]
     }
 
@@ -36,18 +42,24 @@ def _battery_bindings(plan):
 def historical_batteries(store, plans, start, end):
     """Require a stable archived battery configuration across the complete day."""
     plan_id = store.context_plan(start)
-    initial = _battery_bindings(plans.get_context(plan_id)) if plan_id else None
+    initial = plans.get_context(plan_id) if plan_id else None
     if initial is None:
-        return None
+        return None, None
+    stock = _battery_bindings(initial, meters=False)
+    energy = _battery_bindings(initial, meters=True)
     context_hashes = set()
     for activation in store.activations(start, end):
         context_hash = activation["context_hash"]
         plan_id = activation["plan_id"]
-        if plan_id and context_hash not in context_hashes:
-            context_hashes.add(context_hash)
-            if _battery_bindings(plans.get_context(plan_id)) != initial:
-                return None
-    return initial
+        if not plan_id or context_hash in context_hashes:
+            continue
+        context_hashes.add(context_hash)
+        context = plans.get_context(plan_id)
+        if stock != _battery_bindings(context, meters=False):
+            stock = None
+        if energy != _battery_bindings(context, meters=True):
+            energy = None
+    return stock, energy
 
 
 def _calendar_matches(checkpoint, timezone):
@@ -62,6 +74,9 @@ def inventory_request(documents, bounds, timezone):
     first, now = bounds
     zone = ZoneInfo(timezone)
     latest = now.astimezone(zone).date() - ONE_DAY
+    _, latest_end = day_window(latest.isoformat(), timezone)
+    if latest_end.minute and now < latest_end + timedelta(minutes=60 - latest_end.minute):
+        latest -= ONE_DAY
     earliest = first.astimezone(zone).date()
     checkpoint = documents.read_many([PROGRESS, DAILY_PROGRESS_DOCUMENT])
     if not _calendar_matches(checkpoint, timezone):
@@ -134,21 +149,37 @@ def _missing_boundaries(pending, observations):
 
 def retain_inventory(documents, pending, body):
     """Commit a compact day result and advance only an acknowledged backfill cursor."""
-    if (
-        set(body) != {"request_version", "battery_inventory"}
-        or body["request_version"] != pending["version"]
-    ):
+    details = pending["battery_inventory"]
+    fields = {"request_version", "battery_inventory"}
+    if "energy_meters" in details:
+        fields.add("battery_energy")
+    if set(body) != fields or body["request_version"] != pending["version"]:
         raise ValueError("Invalid battery inventory response")
     result = _inventory_result(pending, body["battery_inventory"])
-    details = pending["battery_inventory"]
     day = date.fromisoformat(details["day"])
     name = _month_document(details["day"])
+    boundaries = {key: pending[key] for key in ("start", "end")}
+    energy = (
+        energy_result(details.get("energy_meters"), body["battery_energy"], boundaries)
+        if "battery_energy" in body
+        else None
+    )
     with documents.transaction():
         existing = documents.read_many([name, PROGRESS, DAILY_PROGRESS_DOCUMENT])
         if not _calendar_matches(existing, details["timezone"]):
             raise ValueError("Invalid battery inventory response")
         month = existing.get(name, {})
-        month[details["day"]] = {**result, "start": pending["start"], "end": pending["end"]}
+        previous = month.get(details["day"])
+        if isinstance(previous, dict) and all(
+            previous.get(key) == value for key, value in boundaries.items()
+        ):
+            # A fresh historical scan can run after Recorder has purged a measurement already archived.
+            archived = _archived_result(previous)
+            if "kwh" in archived and "missing" in result and energy is not None:
+                result = archived
+        month[details["day"]] = {**result, **boundaries}
+        if energy is not None:
+            month[details["day"]]["energy"] = energy
         documents.write(name, month)
         progress = existing.get(PROGRESS, {})
         if not progress:
@@ -160,15 +191,18 @@ def retain_inventory(documents, pending, body):
         documents.write(PROGRESS, progress)
 
 
-def _bin_inventory(row, days):
-    """Do not combine a partial set of days into a daily or monthly inventory total."""
+def _select_days(row, days):
+    """Return all complete local days covered by this chart bin."""
     left, right = datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"])
     selected = sorted(
         (day for day in days if left <= datetime.fromisoformat(day["start"]) < right),
-        key=lambda day: day["start"],
+        key=lambda day: datetime.fromisoformat(day["start"]),
     )
-    if not _covers_bin(selected, left, right):
-        return {"issue": MISSING_HISTORY}
+    return selected if _covers_bin(selected, left, right) else []
+
+
+def _bin_inventory(selected):
+    """Expose the total stock change only when every day has measured boundaries."""
     results = [_archived_result(day) for day in selected]
     for result in results:
         if "kwh" not in result:
@@ -178,7 +212,7 @@ def _bin_inventory(row, days):
 
 def _archived_result(day):
     """Validate the stored result before exposing it to the chart and tooltip."""
-    results = day.keys() - {"start", "end"}
+    results = day.keys() - {"start", "end", "energy"}
     if results == {"kwh"} and type(day["kwh"]) in (int, float) and isfinite(day["kwh"]):
         return {"kwh": day["kwh"]}
     if results == {"issue"} and day["issue"] in (CHANGED_BATTERIES, NO_BATTERIES):
@@ -221,10 +255,28 @@ def _covers_bin(days, start, end):
 
 
 def chart_inventory(row, days):
-    """Explain one cash bin from its optional month without exposing a partial total."""
+    """Keep the original inventory projection available independently of meter records."""
+    return chart_battery_activity(row, days)[0]
+
+
+def chart_battery_activity(row, days):
+    """Read both battery explanations from the same optional Savings month."""
     period = row["period"]
     try:
         candidates = days.values() if len(period) == 7 else (days[period],)
-        return _bin_inventory(row, candidates)
-    except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
-        return {"issue": MISSING_HISTORY}
+        selected = _select_days(row, candidates)
+    except (ValueError, TypeError, LookupError, AttributeError):
+        selected = []
+    stock = _project_bin(_bin_inventory, selected, MISSING_HISTORY)
+    energy = _project_bin(bin_energy, selected, MISSING_ENERGY)
+    return stock, energy
+
+
+def _project_bin(project, days, issue):
+    """A damaged optional record must never interfere with the cash result."""
+    if days:
+        try:
+            return project(days)
+        except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
+            pass
+    return {"issue": issue}
