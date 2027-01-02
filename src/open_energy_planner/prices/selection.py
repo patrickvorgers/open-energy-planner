@@ -138,7 +138,7 @@ class ForecastSelection:
             else {}
         )
 
-    def update(self, series, now, paired=()):
+    def update(self, series, now, paired=(), *, received_through=None):
         """Freeze complete same-round pairs and published truth, then atomically assess.
 
         Exclude any already known quarter of a target hour. The storage port also
@@ -157,7 +157,7 @@ class ForecastSelection:
             for source in published
             for target, price in hourly((source,)).items()
         )
-        candidates = self._forecast_cohort(paired, now)
+        candidates = self._forecast_cohort(paired, now, received_through or now)
         pairs = self._matched_pairs(candidates, published, now)
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return self.store.update(
@@ -169,7 +169,7 @@ class ForecastSelection:
             self.decide,
         )
 
-    def _forecast_cohort(self, paired, now):
+    def _forecast_cohort(self, paired, started, received_through):
         """Admit only unexpired forecasts received in this comparison round."""
         return {
             source_item.source_id: source_item
@@ -177,8 +177,8 @@ class ForecastSelection:
             if source_item.market_area == self.area
             and source_item.currency == "EUR"
             and source_item.expires_at is not None
-            and source_item.expires_at > now
-            and source_item.received_at == now
+            and source_item.expires_at > received_through
+            and started <= source_item.received_at <= received_through
             and all(point_item.kind == PriceKind.FORECAST for point_item in source_item.points)
         }
 

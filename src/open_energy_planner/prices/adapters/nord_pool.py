@@ -1,6 +1,7 @@
 """Nord Pool published-price translation. Provider aliases and units stay here."""
 
 from ..model import PriceKind, PricePoint, PriceSeries, PricesUnavailable
+from ..policy import PublicationSchedule
 from ._parsing import price_rows, stamp
 from .json_client import JsonClient
 
@@ -13,6 +14,7 @@ class NordPoolPrices:
     """
 
     SOURCE_ID = "nord_pool"
+    PUBLICATION_SCHEDULE = PublicationSchedule()
     ENDPOINT = "https://dataportal-api.nordpoolgroup.com/api/DayAheadPrices"
     KWH_PER_MWH = 1000
 

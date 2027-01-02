@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from ...planning_policy import PLANNING_HORIZON_HOURS
 from ..model import PriceKind, PricePoint, PriceSeries, PricesUnavailable
+from ..policy import ForecastRefreshSchedule
 from ._parsing import price_rows, stamp
 from .json_client import JsonClient
 
@@ -54,6 +55,7 @@ class EnergyPriceForecast:
     """Normalize public forecast-only base prices at native resolution."""
 
     SOURCE_ID = "energy_price_forecast_eu"
+    REFRESH_SCHEDULE = ForecastRefreshSchedule(timedelta(hours=6))
     SUPPORTED_MARKETS = frozenset(
         (
             "DE-LU",

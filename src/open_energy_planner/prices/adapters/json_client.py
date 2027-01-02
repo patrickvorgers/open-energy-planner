@@ -1,6 +1,8 @@
 """Shared bounded HTTP client used by composition in each provider adapter."""
 
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 
 from aiohttp import ClientError, ClientTimeout
 
@@ -38,7 +40,10 @@ class JsonClient:
                 timeout=ClientTimeout(total=HTTP_TIMEOUT_SECONDS),
             ) as response:
                 if response.status != 200:
-                    raise PricesUnavailable(f"price_http_{response.status}")
+                    raise PricesUnavailable(
+                        f"price_http_{response.status}",
+                        retry_after=_retry_after(response.headers.get("Retry-After")),
+                    )
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(READ_CHUNK_BYTES):
                     raw.extend(chunk)
@@ -52,3 +57,16 @@ class JsonClient:
             raise
         except (ClientError, TimeoutError, ValueError, TypeError) as error:
             raise PricesUnavailable("price_response_unavailable") from error
+
+
+def _retry_after(value):
+    """Read either standard Retry-After form without retaining untrusted headers."""
+    if not value:
+        return None
+    try:
+        if value.isascii() and value.isdecimal():
+            return timedelta(seconds=int(value))
+        deadline = parsedate_to_datetime(value)
+        return max(timedelta(0), deadline - datetime.now(UTC))
+    except (ValueError, TypeError, OverflowError):
+        return None

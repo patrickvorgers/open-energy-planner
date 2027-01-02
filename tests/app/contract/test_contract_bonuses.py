@@ -47,7 +47,7 @@ from tests.app.contract.support.pricing import (
 )
 from tests.app.contract.support.settings import settings
 from tests.database.support.archive import corrupt_document, make_store, read_document
-from tests.ha_contract.test_observation_inputs import report_body
+from tests.ha_contract.support.observations import report_body
 
 
 def rule(**changes):

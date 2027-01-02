@@ -221,7 +221,7 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
     from open_energy_planner.savings.daily import DailySavings
     from open_energy_planner.savings.repricing import PlanValuations
     from open_energy_planner.storage.adapters.documents import SqlDocuments
-    from tests.app.price.test_prices import published
+    from tests.app.price.support.series import published
 
     entered, release, published_finance, repriced, saving = (Event() for _ in range(5))
 
@@ -268,10 +268,10 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
                 assert repriced.is_set()
                 return save(rows)
 
-            async def observed_accept(candidate, day=None):
+            async def observed_accept(candidate, day=None, **options):
                 """Expose the acceptance attempt before it waits on the app's publication barrier."""
                 accepting.set()
-                await accept(candidate, day)
+                await accept(candidate, day, **options)
                 accepted.set()
 
             monkeypatch.setattr(service.store, "save", ordered_save)

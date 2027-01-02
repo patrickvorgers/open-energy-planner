@@ -130,6 +130,13 @@ VALIDATION_MESSAGES = (
 )
 
 
+def _published_activity_detail(avoided_expiring_prices):
+    """Explain a validated plan that used other prices before the original expired."""
+    if avoided_expiring_prices:
+        return "A validated plan was published without prices that were close to expiry."
+    return "A validated plan was published."
+
+
 def encode(value):
     """Encode aware snapshot datetimes as ISO strings. Reject unsupported JSON values."""
     if isinstance(value, datetime):
@@ -173,6 +180,8 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
+        record.pop("avoided_expiring_prices")
+        record.pop("price_cutoff")
         _omit_default_device_evidence(record["problem"])
         for work in record["problem"].get("thermal_work", ()):
             if work["continuation_until"] is None:
@@ -235,6 +244,8 @@ class InputSnapshot(_SnapshotRecordMixin):
     measurement_issues: tuple = ()
     contract_version: str | None = None
     tariff_evidence: tuple = ()
+    avoided_expiring_prices: tuple[str, ...] = ()
+    price_cutoff: datetime | None = None
     bonus_evidence: tuple = ()
     site_location: SiteLocation | None = None
     demand_evidence: tuple = ()
@@ -1358,7 +1369,7 @@ class PlanningCoordinator:
         finally:
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
             result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
-            await self._finish_round_activity(activity, result)
+            await self._finish_round_activity(activity, result, snapshot.avoided_expiring_prices)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
 
@@ -1440,29 +1451,16 @@ class PlanningCoordinator:
             outcome.document.get("valid_until"),
         )
 
-    async def _finish_round_activity(self, activity, result):
+    async def _finish_round_activity(self, activity, result, avoided_expiring_prices=()):
         """Finish active progress reporting in publication, interruption and shutdown precedence."""
         if not activity:
             return
 
-        from .activities.events import Outcome
-
         outcome = result.outcome
         published = result.calculation_reason == "published"
-        detail = "No plan was activated. Existing commands retain their original validity."
+        state, detail = self._round_activity_result(result)
         if published:
-            state = Outcome.COMPLETED
-            detail = "A validated plan was published."
-        elif result.calculation_reason == "interrupted":
-            state = Outcome.INTERRUPTED
-        elif self.closed:
-            state = Outcome.CANCELLED
-        elif result.superseded:
-            state = Outcome.SKIPPED
-            if result.discard_detail:
-                detail = f"{result.discard_detail} {detail}"
-        else:
-            state = Outcome.FAILED
+            detail = _published_activity_detail(avoided_expiring_prices)
         await self.events.finish(
             activity,
             state,
@@ -1476,6 +1474,24 @@ class PlanningCoordinator:
             if published
             else None,
         )
+
+    def _round_activity_result(self, result):
+        """Classify unfinished rounds while preserving the original command lease."""
+        from .activities.events import Outcome
+
+        detail = "No plan was activated. Existing commands retain their original validity."
+        if result.calculation_reason == "published":
+            return Outcome.COMPLETED, detail
+        if result.calculation_reason == "interrupted":
+            return Outcome.INTERRUPTED, detail
+        if self.closed:
+            return Outcome.CANCELLED, detail
+        if result.superseded:
+            return (
+                Outcome.SKIPPED,
+                f"{result.discard_detail} {detail}" if result.discard_detail else detail,
+            )
+        return Outcome.FAILED, detail
 
     async def _record_round(self, snapshot, outcome, calculation_started, calculation_reason):
         """Record the final attempt after activity completion, containing audit writer failures."""

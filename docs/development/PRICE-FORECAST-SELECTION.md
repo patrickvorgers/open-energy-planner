@@ -36,7 +36,7 @@ the planner.
 With no configured, loaded, uniquely compatible HA source, use the existing direct
 Nord Pool adapter. A stale HA report after two minutes also permits direct access
 on the next scheduled refresh. Startup allows two minutes for discovery before
-direct retrieval on the next retry. Retries remain at most once per 30 minutes.
+direct retrieval on the next retry. Missing-day retries run at ten-minute intervals unless the provider requires a longer delay.
 A selected HA source with missing publication or an action failure retains cached
 prices and retries HA. It does not trigger a second direct request for the same
 failure. Forecasts still fill only unpublished hours. Existing forecast preferences,

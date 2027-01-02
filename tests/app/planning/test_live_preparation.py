@@ -17,7 +17,8 @@ from open_energy_planner.home_assistant.observation_wire import (
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 from open_energy_planner.installation.model import slice_interval
 from open_energy_planner.live_inputs import LiveInputs
-from tests.ha_contract.test_observation_inputs import NOW, basis, configuration, report_body
+from tests.ha_contract.support.observations import NOW, configuration, report_body
+from tests.ha_contract.test_observation_inputs import basis
 
 
 @pytest.mark.parametrize(

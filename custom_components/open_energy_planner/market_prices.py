@@ -4,6 +4,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 
 from aiohttp import ClientError, ClientResponseError
@@ -12,7 +13,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-PRICE_RETRY = timedelta(minutes=30)
+PRICE_RETRY = timedelta(minutes=10)
+RATE_LIMIT_RETRY = timedelta(minutes=30)
 ACTION_TIMEOUT_SECONDS = 25
 UNKNOWN_AVAILABILITY_FETCH_TIME = time(14, 5)
 MAX_REQUEST_DAYS = 2
@@ -198,10 +200,9 @@ class MarketPriceBridge:
 
     async def _capture_day(self, entry, request, day, now):
         """Keep a successful day response or return its retry or publication reason."""
-        previous = self.attempts.get(day)
-        if previous is not None and now - previous < PRICE_RETRY:
+        if now < self.attempts.get(day, now):
             return "request_failed"
-        self.attempts[day] = now
+        self.attempts[day] = now + PRICE_RETRY
         try:
             response = await self._fetch_day(entry, request.area, request.currency, day)
             if not isinstance(response, dict) or not response.get(request.area):
@@ -211,7 +212,8 @@ class MarketPriceBridge:
                 "request_id": request.days[day],
                 "data": response,
             }
-        except (HomeAssistantError, TimeoutError):
+        except (HomeAssistantError, ClientError, TimeoutError) as error:
+            self.attempts[day] = _action_retry_at(error, now)
             return "request_failed"
         return None
 
@@ -230,3 +232,31 @@ class MarketPriceBridge:
                 blocking=True,
                 return_response=True,
             )
+
+
+def _action_retry_at(error, now):
+    """Distinguish a provider rate limit from an ordinary failed HA action."""
+    response = error if isinstance(error, ClientResponseError) else error.__cause__
+    if (
+        isinstance(response, ClientResponseError)
+        and response.status == HTTPStatus.TOO_MANY_REQUESTS
+    ):
+        return _rate_limit_deadline(response, now)
+    return now + PRICE_RETRY
+
+
+def _rate_limit_deadline(response, now):
+    """Honor retry hints surfaced by the Nord Pool service without exposing the response."""
+    earliest = now + RATE_LIMIT_RETRY
+    value = response.headers.get("Retry-After") if response.headers else None
+    if not value:
+        return earliest
+    try:
+        retry_at = (
+            now + timedelta(seconds=int(value))
+            if value.isascii() and value.isdecimal()
+            else parsedate_to_datetime(value)
+        )
+        return max(earliest, retry_at)
+    except (ValueError, TypeError, OverflowError):
+        return earliest

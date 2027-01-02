@@ -32,10 +32,39 @@ class CachedPrices(Protocol):
     series: tuple[PriceSeries, ...]
 
     def timeline(
-        self, now: datetime, *, hours: float, market_area: str, currency: str, allow_stale=False
+        self,
+        now: datetime,
+        *,
+        hours: float,
+        market_area: str,
+        currency: str,
+        allow_stale=False,
+        valid_through=None,
     ) -> PriceTimeline:
         """Return composed prices. Source preference and fallback belong to the price adapter."""
         ...
+
+
+@dataclass(frozen=True)
+class _PlanningPrices:
+    """Bind the normalized price source and one currency, contract and publication clock."""
+
+    source: CachedPrices | PriceSeries
+    contract: ContractSchedule
+    now: datetime
+    valid_through: datetime | None = None
+
+    def timeline(self, hours):
+        """Use the same selection cutoff for command prices and terminal valuation."""
+        options = {"valid_through": self.valid_through} if self.valid_through else {}
+        return self.source.timeline(
+            self.now,
+            market_area=self.contract.market_area,
+            currency=self.contract.currency,
+            hours=hours,
+            allow_stale=True,
+            **options,
+        )
 
 
 @dataclass(frozen=True)
@@ -45,6 +74,7 @@ class _CommandTariffCoverage:
     start: datetime
     covered_until: datetime
     tariffs: tuple[TariffEvidence, ...]
+    avoided_expiring_sources: tuple[str, ...] = ()
 
 
 class ContractBasisSource:
@@ -65,27 +95,37 @@ class ContractBasisSource:
         *,
         effective_prices=None,
         effective_price_problem=None,
+        price_publication_deadline=None,
     ):
         """Borrow nonblocking current-state views without owning adapters or persistence."""
         self.future, self.prices, self.contract = future, prices, contract
         self.counters = counters
         self.effective_prices = effective_prices
         self.effective_price_problem = effective_price_problem
+        self.price_publication_deadline = price_publication_deadline
 
     def current(
-        self, configuration: SourceConfiguration, now: datetime, *, report=None, island_mode=False
+        self,
+        configuration: SourceConfiguration,
+        now: datetime,
+        *,
+        report=None,
+        island_mode=False,
+        price_cutoff=None,
     ) -> PlanningBasis:
         """Apply available dated rules, shorten missing-price tails and bound source validity."""
         contract, prices = self._current_tariff_sources(now)
         future, problem = self._checked_forecast_inputs(configuration, now, report)
         if island_mode:
             problem = island_problem(problem)
-        effective = contract.price_basis is PriceBasis.EFFECTIVE
-        if effective:
+        if contract.price_basis is PriceBasis.EFFECTIVE:
             prices = self._effective_forecast_prices(contract, now, problem.intervals)
-        coverage = _command_tariffs(prices, contract, problem.intervals, now)
+        pricing = _PlanningPrices(
+            prices, contract, now, self._market_cutoff(contract, now, price_cutoff)
+        )
+        coverage = _command_tariffs(pricing, problem.intervals)
 
-        include_bonus = not island_mode and not effective
+        include_bonus = not island_mode and contract.price_basis is PriceBasis.MARKET
         location = report.location if report else None
         intervals, used = _billable_intervals(
             contract, problem.intervals, coverage, location, include_bonus=include_bonus
@@ -96,9 +136,9 @@ class ContractBasisSource:
             contract, intervals, used, opening, include_bonus=include_bonus
         )
         priced = replace(problem, intervals=tuple(intervals), export_bonuses=bonus_rules)
-        priced, terminal_tariffs = _with_terminal_tariffs(priced, prices, contract, now)
+        priced, terminal_tariffs = _with_terminal_tariffs(priced, pricing)
         tariffs = (*used, *terminal_tariffs)
-        deadline, expiry_source = _price_validity(future, prices, tariffs, now)
+        deadline, expiry_source = _price_validity(future, pricing.source, tariffs, now)
         versions = (contract.version, book.version if bonus_rules else None)
         version = _price_version(versions, location, tariffs)
         return replace(
@@ -110,7 +150,17 @@ class ContractBasisSource:
             contract_version=contract.version,
             tariff_evidence=tuple(used),
             bonus_evidence=bonus_evidence,
+            avoided_expiring_prices=coverage.avoided_expiring_sources,
+            price_cutoff=pricing.valid_through,
         )
+
+    def _market_cutoff(self, contract, now, frozen_cutoff):
+        """Reserve solver time for new market plans and preserve their cutoff at publication."""
+        if contract.price_basis is PriceBasis.EFFECTIVE:
+            return None
+        if frozen_cutoff is not None:
+            return frozen_cutoff
+        return self.price_publication_deadline(now) if self.price_publication_deadline else None
 
     def _effective_forecast_prices(self, contract, now, intervals):
         """Require complete source identity before pricing any command interval."""
@@ -150,14 +200,14 @@ class ContractBasisSource:
         return future, problem
 
 
-def _with_terminal_tariffs(priced, prices, contract, now):
+def _with_terminal_tariffs(priced, pricing):
     """Value residual battery energy using evidence from the selected source."""
     if not priced.batteries:
         return priced, ()
     tariffs = (
         ()
-        if contract.price_basis is PriceBasis.EFFECTIVE
-        else _terminal_tariffs(prices, contract, priced.intervals, now)
+        if pricing.contract.price_basis is PriceBasis.EFFECTIVE
+        else _terminal_tariffs(pricing, priced.intervals)
     )
     return replace(priced, terminal_valuations=derive(priced, tariffs)), tariffs
 
@@ -192,27 +242,27 @@ def _price_version(versions: tuple[str, str | None], location, tariffs):
     ).hexdigest()
 
 
-def _command_tariffs(prices, contract, intervals, now):
+def _command_tariffs(pricing, intervals):
     """Price only the supported command horizon and keep its coverage separate."""
+    now, source = pricing.now, pricing.source
     end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
     if not now < end <= now + timedelta(hours=PLANNING_HORIZON_HOURS):
         raise InputsUnavailable("unsupported_forecast_horizon")
     try:
-        timeline = prices.timeline(
-            now,
-            market_area=contract.market_area,
-            currency=contract.currency,
-            hours=(end - now).total_seconds() / SECONDS_PER_HOUR,
-            allow_stale=True,
-        )
-        evidence = TariffCalculator().calculate(timeline, contract)
+        timeline = pricing.timeline((end - now).total_seconds() / SECONDS_PER_HOUR)
+        evidence = TariffCalculator().calculate(timeline, pricing.contract)
     except (ValueError, TypeError, OverflowError) as error:
         raise InputsUnavailable("contract_or_market_prices_invalid") from error
-    if not timeline.entries and _expired_current_prices(
-        (prices,) if isinstance(prices, PriceSeries) else prices.series, now, end
+    if not timeline.entries and (
+        timeline.avoided_expiring_sources
+        or _expired_current_prices(
+            (source,) if isinstance(source, PriceSeries) else source.series, now, end
+        )
     ):
         raise InputsUnavailable("tariff_coverage_gap", retains_commands=True)
-    return _CommandTariffCoverage(now, timeline.covered_until, evidence)
+    return _CommandTariffCoverage(
+        now, timeline.covered_until, evidence, timeline.avoided_expiring_sources
+    )
 
 
 def _expired_current_prices(series, now, end):
@@ -291,16 +341,12 @@ def _price_interval_slices(step, boundaries, evidence, tariff_starts):
         )
 
 
-def _terminal_tariffs(prices, contract, intervals, now):
+def _terminal_tariffs(pricing, intervals):
     """Value remaining battery charge with a contiguous prefix of current later tariffs."""
+    contract = pricing.contract
     planning_end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
-    extended = prices.timeline(
-        now,
-        market_area=contract.market_area,
-        currency=contract.currency,
-        hours=(planning_end - now).total_seconds() / SECONDS_PER_HOUR + TERMINAL_VALUATION_HOURS,
-        allow_stale=True,
-    )
+    hours = (planning_end - pricing.now).total_seconds() / SECONDS_PER_HOUR
+    extended = pricing.timeline(hours + TERMINAL_VALUATION_HOURS)
     tariffs = []
     for entry in extended.entries:
         if entry.end <= planning_end:

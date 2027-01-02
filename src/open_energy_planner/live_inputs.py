@@ -38,6 +38,7 @@ MEASUREMENT_BLOCKERS = frozenset(
 )
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
+MINIMUM_PRICE_PUBLICATION_MARGIN = timedelta(seconds=30)
 BOUNDARY_RETRY_REASONS = (
     "stale_input",
     "input_expired_during_solve",
@@ -355,7 +356,9 @@ class LiveInputs:
 
     def refresh(self, *, force=False):
         """Validate every capture and latch material changes for the scheduler."""
-        self._install(self._prepare(self._capture()), force=force)
+        captured = self._capture_refresh()
+        if captured is not None:
+            self._install(self._prepare(captured), force=force)
 
     async def run(self, lock, *, sleep=asyncio.sleep):
         """Drive the live schedule independently of API traffic and provider polling."""
@@ -422,24 +425,19 @@ class LiveInputs:
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
-    async def refresh_async(self, *, force=False, boundary=None, commit_on_cancel=True):
+    async def refresh_async(
+        self, *, force=False, boundary=None, commit_on_cancel=True, price_cutoff=None
+    ):
         """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
 
         Coordinator mutation and submission remain on the event loop. The state
         lock protects the domain services borrowed by the preparation worker.
         Scheduled and recovery work skip installation when cancelled.
         """
-        captured = self._capture()
-        worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
-        cancellation = None
-        while True:
-            try:
-                prepared = await asyncio.shield(worker)
-                break
-            except asyncio.CancelledError as error:
-                if worker.cancelled():
-                    raise
-                cancellation = error
+        captured = self._capture_refresh(price_cutoff=price_cutoff)
+        if captured is None:
+            return None
+        prepared, cancellation = await self._prepare_async(captured)
         retry_at = None
         if not self.planner.closed and (cancellation is None or commit_on_cancel):
             retry_at = self._install(prepared, force=force, boundary=boundary)
@@ -447,7 +445,29 @@ class LiveInputs:
             raise cancellation
         return retry_at
 
-    def _capture(self):
+    def _capture_refresh(self, *, price_cutoff=None):
+        """Defer new work if only the next solve's tariff margin prevents a usable capture."""
+        captured = self._capture(price_cutoff=price_cutoff)
+        if (
+            price_cutoff is None
+            and isinstance(captured, InputsUnavailable)
+            and str(captured) == "tariff_coverage_gap"
+            and self._active_round_has_prices()
+        ):
+            self.replan_requested = True
+            return None
+        return captured
+
+    def _active_round_has_prices(self):
+        """Keep the original candidate eligible while its pricing can still be revalidated."""
+        if not self.planner.busy:
+            return False
+        active = self.planner.active
+        if active is None or active.price_cutoff is None or not active.current_at(self.clock()):
+            return False
+        return not isinstance(self._capture(price_cutoff=active.price_cutoff), InputsUnavailable)
+
+    def _capture(self, *, price_cutoff=None):
         """Capture coherent nonblocking source views before yielding the event loop.
 
         Price caches publish outside the application state lock. Their versions,
@@ -466,7 +486,7 @@ class LiveInputs:
             self.assembler.expiry(
                 self.configuration, self.report, now, island_mode=self._in_island_mode
             )
-            basis = self._current_basis(now)
+            basis = self._current_basis(now, price_cutoff=price_cutoff)
             snapshot = self.assembler.build(
                 self.configuration, self.report, basis, now, island_mode=self._in_island_mode
             )
@@ -481,12 +501,14 @@ class LiveInputs:
             return error
         return now, basis, snapshot
 
-    def _current_basis(self, now):
-        """Pass the grid boundary to pricing before any export-bonus inputs are required."""
+    def _current_basis(self, now, *, price_cutoff=None):
+        """Pass grid authority and any frozen publication cutoff to the basis source."""
         if self.basis_source is None:
             return None
-        mode = {"island_mode": True} if self._in_island_mode else {}
-        return self.basis_source.current(self.configuration, now, report=self.report, **mode)
+        options = {"island_mode": True} if self._in_island_mode else {}
+        if price_cutoff is not None:
+            options["price_cutoff"] = price_cutoff
+        return self.basis_source.current(self.configuration, now, report=self.report, **options)
 
     @property
     def _in_island_mode(self):
@@ -530,6 +552,18 @@ class LiveInputs:
             island_mode=True,
             island_start_entities=permissions,
         )
+
+    async def _prepare_async(self, captured):
+        """Drain appliance preparation before the caller can release its state lock."""
+        worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
+        cancellation = None
+        while True:
+            try:
+                return await asyncio.shield(worker), cancellation
+            except asyncio.CancelledError as error:
+                if worker.cancelled():
+                    raise
+                cancellation = error
 
     def _prepare(self, captured):
         """Prepare appliances on the worker without reading event-loop-owned source caches.
@@ -601,6 +635,12 @@ class LiveInputs:
         if self.ev is not None:
             self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
             self.ev.accept_execution_deviations(now)
+
+    def price_publication_deadline(self, now):
+        """Reserve recent comparable solve time, or thirty seconds during startup."""
+        snapshot = self.current_snapshot
+        estimate = self.estimate_round_duration(snapshot, now) if snapshot else timedelta(0)
+        return now + max(MINIMUM_PRICE_PUBLICATION_MARGIN, estimate)
 
     def _short_interval_retry(self, snapshot, current, boundary, *, force):
         """Avoid starting scheduled work that is likely to outlast the first physical step."""

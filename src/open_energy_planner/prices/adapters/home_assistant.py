@@ -5,6 +5,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..model import MAX_PRICE_POINTS, PriceKind, PricePoint, PriceSeries, PricesUnavailable
+from ..policy import PublicationSchedule
 from ._parsing import stamp
 
 DISCOVERY_MAX_AGE = timedelta(minutes=2)
@@ -112,6 +113,7 @@ class AutomaticPublishedPrices:
     """
 
     SOURCE_ID = "nord_pool"
+    PUBLICATION_SCHEDULE = PublicationSchedule()
 
     def __init__(self, market_area, direct):
         """Bind one contract area and its existing direct published-price adapter."""

@@ -4,7 +4,7 @@ import asyncio
 import logging
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -29,31 +29,7 @@ from open_energy_planner.solar.calculation.model import SolarConfiguration, Sola
 from open_energy_planner.synthetic import capture
 from tests.app.forecast.support.basis import forecast_basis
 from tests.app.installation.support.problems import installation_problem
-from tests.ha_contract.support.observations import configuration
-
-NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
-
-
-def report_body(config=None, *, now=NOW, soc=50):
-    """Build normalized observation JSON with explicit source identities and sample/report times."""
-    config = config or configuration()
-    return {
-        "config_revision": config.revision,
-        "captured_at": now.isoformat(),
-        "issues": [],
-        "readings": [
-            {
-                "key": spec.key,
-                "entity_id": spec.entity_id,
-                "value": soc if spec.quantity == "soc" else 0,
-                "unit": "%" if spec.quantity == "soc" else "W",
-                "observed_at": now.isoformat(),
-                "reported_at": now.isoformat(),
-                "timestamp_kind": "ha_report",
-            }
-            for spec in config.bindings
-        ],
-    }
+from tests.ha_contract.support.observations import NOW, configuration, report_body
 
 
 def basis(config=None, *, now=NOW, battery=True):

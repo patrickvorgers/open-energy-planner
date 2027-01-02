@@ -10,6 +10,7 @@ from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import TariffCalculator
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.wire import parse_contract
+from open_energy_planner.home_assistant.observation_wire import parse_report
 from open_energy_planner.home_assistant.observations import (
     InputsUnavailable,
     SnapshotAssembler,
@@ -24,11 +25,7 @@ from open_energy_planner.prices.model import PriceKind, PricePoint, combine
 from tests.app.contract.support.pricing import NOW, Future, contract, input_source, price_series
 from tests.app.contract.support.settings import settings
 from tests.database.support.archive import corrupt_document, make_store, read_document
-from tests.ha_contract.test_observation_inputs import (
-    configuration,
-    parse_report,
-    report_body,
-)
+from tests.ha_contract.support.observations import configuration, report_body
 
 
 @pytest.mark.parametrize(

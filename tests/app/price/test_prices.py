@@ -23,13 +23,13 @@ from open_energy_planner.prices.model import (
     PriceCoverage,
     PriceKind,
     PricePoint,
-    PriceSeries,
     PricesUnavailable,
     combine,
 )
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.activities import ActivityStore
+from tests.app.price.support.series import forecast, published
 from tests.database.support.archive import (
     corrupt_document,
     make_store,
@@ -43,44 +43,6 @@ NOW = datetime(2026, 10, 20, 0, tzinfo=UTC)
 def local(hour, minute=0):
     """Return an aware Amsterdam test clock converted to UTC."""
     return datetime(2026, 10, 20, hour, minute, tzinfo=ZoneInfo("Europe/Amsterdam")).astimezone(UTC)
-
-
-def published(day, now, *, value=0.2):
-    """Build a full final delivery day with real 23/24/25-hour bounds and quarter-hour prices."""
-    start, end = PublicationSchedule().bounds(day)
-    points = tuple(
-        PricePoint(
-            start + timedelta(minutes=15 * index),
-            start + timedelta(minutes=15 * (index + 1)),
-            value,
-            PriceKind.PUBLISHED,
-            15,
-        )
-        for index in range(int((end - start).total_seconds() / 900))
-    )
-    return PriceSeries("market_test", "NL", "EUR", now, now, None, points)
-
-
-def forecast(now=NOW):
-    """Provide 48 independent hourly price estimates, usable for six hours after issue."""
-    return PriceSeries(
-        "forecast_test",
-        "NL",
-        "EUR",
-        now,
-        now,
-        now + timedelta(hours=6),
-        tuple(
-            PricePoint(
-                now + timedelta(hours=index),
-                now + timedelta(hours=index + 1),
-                0.4,
-                PriceKind.FORECAST,
-                60,
-            )
-            for index in range(48)
-        ),
-    )
 
 
 @pytest.mark.parametrize("retained", [False, True])
@@ -231,17 +193,17 @@ def test_pending_published_day_still_allows_forecast_refresh(tmp_path):
         )
         assert before.kind == PriceKind.FORECAST
 
-        await service.refresh(local(14, 29))
-        await service.refresh(local(14, 30))
+        await service.refresh(local(14, 9))
+        await service.refresh(local(14, 10))
         assert calls == [
             ("published", today, local(14)),
             ("published", tomorrow, local(14)),
             ("forecast", local(14)),
-            ("published", tomorrow, local(14, 30)),
+            ("published", tomorrow, local(14, 10)),
         ]
         assert f"published:{tomorrow.isoformat()}" not in service.issues
         after = next(
-            row for row in service.timeline(local(14, 30)).entries if row.start == tomorrow_start
+            row for row in service.timeline(local(14, 10)).entries if row.start == tomorrow_start
         )
         assert after.kind == PriceKind.PUBLISHED
 
@@ -338,10 +300,10 @@ def test_forecast_refresh_opens_an_hour_before_expiry_and_retries_until_deadline
 @pytest.mark.parametrize(
     ("with_alternative", "script_rates"), [(False, False), (True, False), (False, True)]
 )
-def test_configured_source_retries_only_if_needed_for_the_current_horizon(
+def test_configured_source_retries_even_with_alternative_coverage(
     tmp_path, with_alternative, script_rates
 ):
-    """Separate a quiet standby provider from a needed source, including post-expiry recovery."""
+    """Keep market forecasts current even with alternatives, and keep standby in script mode."""
     expiry = NOW + timedelta(hours=6)
     stored = replace(
         forecast(),
@@ -354,6 +316,7 @@ def test_configured_source_retries_only_if_needed_for_the_current_horizon(
         """Simulate a supported provider with one valid response and continuing failures."""
 
         SOURCE_ID = "energy_price_forecast_eu"
+        REFRESH_SCHEDULE = EnergyPriceForecast.REFRESH_SCHEDULE
 
         def __init__(self):
             """Record due requests without real provider I/O."""
@@ -385,9 +348,7 @@ def test_configured_source_retries_only_if_needed_for_the_current_horizon(
         service.forecasts_for_planning = lambda: not script_rates
         for minute in (0, 299, 300, 309, 310, 320, 330, 340, 350, 360, 370):
             await service.refresh(NOW + timedelta(minutes=minute))
-        expected = (
-            [0] if with_alternative or script_rates else [0, 300, 310, 320, 330, 340, 350, 360, 370]
-        )
+        expected = [0] if script_rates else [0, 300, 310, 320, 330, 340, 350, 360, 370]
         assert adapter.calls == [NOW + timedelta(minutes=minute) for minute in expected]
         before = service.forecast_notices(expiry + timedelta(hours=23))
         after = service.forecast_notices(expiry + timedelta(days=1))
@@ -523,11 +484,11 @@ def test_complete_day_uses_dst_bounds_instead_of_96_slots(tmp_path, day, quarter
     assert service.complete(day)
 
 
-def test_daily_fetch_retries_only_half_hourly_and_checks_corrections_once(tmp_path):
-    """Expect tomorrow after 13:05. Retry at 13:35/14:05, stop on completion and check once at 16:05."""
+def test_daily_fetch_retries_every_ten_minutes_and_checks_corrections_once(tmp_path):
+    """Expect tomorrow after 13:05. Retry at 13:15/13:25, stop on completion and check once at 16:05."""
 
     async def scenario():
-        """Expect tomorrow after 13:05. Retry at 13:35/14:05, stop on completion and check once at 16:05."""
+        """Expect tomorrow after 13:05. Retry at 13:15/13:25, stop on completion and check once at 16:05."""
         store = make_store(tmp_path, PriceStore)
         store.save((published(date(2026, 10, 20), local(12)),))
 
@@ -539,11 +500,10 @@ def test_daily_fetch_retries_only_half_hourly_and_checks_corrections_once(tmp_pa
                 self.calls = []
 
             async def fetch_day(self, day, now):
-                """Simulate delayed tomorrow publication until the 14:05 request."""
+                """Simulate delayed tomorrow publication until the 13:25 request."""
                 self.calls.append((day, now))
-                if now < local(14, 5):
-                    raise PricesUnavailable("not_published")
-                return published(day, now)
+                final = published(day, now)
+                return replace(final, points=final.points[:-1]) if now < local(13, 25) else final
 
         source = Market()
         service = PriceService("NL", source, None, store)
@@ -552,10 +512,10 @@ def test_daily_fetch_retries_only_half_hourly_and_checks_corrections_once(tmp_pa
         for hour, minute in (
             (13, 5),
             (13, 10),
-            (13, 34),
-            (13, 35),
-            (14, 4),
-            (14, 5),
+            (13, 14),
+            (13, 15),
+            (13, 24),
+            (13, 25),
             (14, 35),
             (16, 4),
             (16, 5),
@@ -564,8 +524,8 @@ def test_daily_fetch_retries_only_half_hourly_and_checks_corrections_once(tmp_pa
             await service.refresh(local(hour, minute))
         assert [now for _, now in source.calls] == [
             local(13, 5),
-            local(13, 35),
-            local(14, 5),
+            local(13, 15),
+            local(13, 25),
             local(16, 5),
         ]
         version = service.version
@@ -765,7 +725,12 @@ def test_json_transport_bounds_requests_and_refuses_redirects(status, method):
             """Return a deliberately fragmented valid body or the explicit HTTP failure."""
             assert "Authorization" not in request.headers
             if status != 200:
-                return web.Response(status=status, headers={"Location": "http://127.0.0.1:1/never"})
+                headers = (
+                    {"Location": "http://127.0.0.1:1/never"}
+                    if status == 302
+                    else {"Retry-After": "2400"}
+                )
+                return web.Response(status=status, headers=headers)
             response = web.StreamResponse()
             await response.prepare(request)
             await response.write(b'{"entries":')
@@ -787,8 +752,10 @@ def test_json_transport_bounds_requests_and_refuses_redirects(status, method):
                 if status == 200:
                     assert await getattr(client, method)(url, {}) == {"entries": []}
                 else:
-                    with pytest.raises(PricesUnavailable, match=f"price_http_{status}"):
+                    with pytest.raises(PricesUnavailable, match=f"price_http_{status}") as failure:
                         await getattr(client, method)(url, {})
+                    expected = timedelta(minutes=40) if status == 429 else None
+                    assert failure.value.retry_after == expected
         finally:
             await runner.cleanup()
 

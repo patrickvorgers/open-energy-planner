@@ -93,9 +93,9 @@ The following automatic market policy is confirmed. The scheduler checks due wor
 |---|---|
 | Startup | Load normalized cache. Fetch today's prices immediately only when absent/incomplete. Fetch tomorrow when its publication time has passed and it is absent/incomplete. |
 | 13:05, `Europe/Amsterdam` | Request tomorrow's published prices. |
-| Not yet complete or request failed | Retry no sooner than 30 minutes after the previous attempt started. Keep retrying at that interval until complete. |
+| Not yet complete or request failed | Retry no sooner than 10 minutes after the previous attempt started. Keep retrying at that interval until complete. |
 | Complete | Stop missing-day retries. |
-| 16:05 | One additional tomorrow-price correction check. A failed correction retries at 30-minute intervals. |
+| 16:05 | One additional tomorrow-price correction check. A failed correction retries at 10-minute intervals. |
 | Forecast source startup | Fetch each configured, market-compatible forecast source immediately, independently of planning. |
 | Market-price forecast source | Use the provider's normal refresh cadence and bring the next attempt forward when needed coverage approaches its deadline. Use shared comparison rounds every 12 hours. |
 | Forecast request failed | Retry needed inputs every ten minutes in the overlap and after expiry while coverage is missing. Keep the existing backoff for rate limits and use slower retries for a standby provider. |
@@ -104,8 +104,7 @@ The following automatic market policy is confirmed. The scheduler checks due wor
 See the [external input refresh decision](EXTERNAL-INPUT-REFRESH.md) for overlap and recovery.
 
 The screen shows the market area without an update-frequency claim. The status
-polling interval is not the price-fetch interval. Hourly fetching also does not
-guarantee hourly publication of a new provider forecast. Preserve the distinction
+polling interval is not the price-fetch interval. Fetching on a schedule does not guarantee a new provider forecast on every request. Preserve the distinction
 between the provider's issue time and OEP's receipt time.
 
 The source policy uses the Amsterdam timezone, not the host timezone. Delivery-day bounds support 23/25-hour DST days. Do not require exactly 96 samples. A restart may repeat the one correction check because attempt/correction markers are runtime state. Cached data and original issue times persist. This costs an extra read, not loss of history or new optimization when values are unchanged.

@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.prices.daily import DailyPrices
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
+from open_energy_planner.prices.policy import ForecastRefreshClock
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -395,3 +396,41 @@ def test_published_projection_preserves_source_order_and_rolls_back_failed_corre
     assert (recovered_rows[0].price, recovered_rows[0].version) == (0.44, failed.version)
     assert recovered_updates[:-1] == updates
     assert recovered_updates[-1].sequence == updates[-1].sequence + 1
+
+
+def test_price_refresh_anchor_commits_and_rolls_back_with_price_pointer(
+    selection_store, monkeypatch
+):
+    """Restore a legacy price pointer and roll back the added schedule after a write fault."""
+    adapter, area = selection_store
+    original = source(area, date(2026, 11, 17), kind=PriceKind.FORECAST)
+    service, _daily = service_for(adapter, area, (original,))
+    store = service.store
+    store.save((original,))
+    assert store.load_refresh_clocks(area) == {}
+    replacement = replace(original, received_at=original.received_at + timedelta(minutes=10))
+    anchors = {
+        original.source_id: ForecastRefreshClock(
+            original.received_at, replacement.received_at, replacement.version
+        )
+    }
+    write = store.documents.write
+
+    def fail_pointer(name, data):
+        """Fail after the new anchor has been written in the active transaction."""
+        if name == "current.json":
+            raise OSError("synthetic pointer write fault")
+        write(name, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.documents, "write", fail_pointer)
+        with pytest.raises(OSError, match="synthetic pointer write fault"):
+            store.save((replacement,), refresh_clocks=(area, anchors))
+
+    reopened = PriceStore(SqlDocuments(adapter.engine, "prices"))
+    assert reopened.load() == (original,)
+    assert reopened.load_refresh_clocks(area) == {}
+    reopened.save((replacement,), refresh_clocks=(area, anchors))
+    # Receipt-only changes keep immutable price identity and stay in the shared schedule document.
+    assert store.load() == (original,)
+    assert store.load_refresh_clocks(area) == anchors
