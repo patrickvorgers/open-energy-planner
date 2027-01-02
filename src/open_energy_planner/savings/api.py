@@ -63,6 +63,7 @@ PUBLIC_VALIDATION_MESSAGES = (
     "Invalid history row",
     "Invalid history size",
     "Invalid history timestamp",
+    "Invalid battery inventory response",
     "Invalid settlement batch",
     "Invalid settlement channels",
     "Invalid settlement energy",
@@ -468,9 +469,10 @@ def register(
             location(),
         )
 
-    async def read_request(arguments):
+    async def read_request(arguments, *, inventory=False):
         """Drain the captured archive reader before request cancellation or engine shutdown."""
-        worker = asyncio.create_task(asyncio.to_thread(runtime.request, arguments))
+        reader = runtime.battery_inventory_request if inventory else runtime.request
+        worker = asyncio.create_task(asyncio.to_thread(reader, arguments))
         cancellation = None
         try:
             while True:
@@ -481,14 +483,17 @@ def register(
                     if worker.cancelled():
                         raise
                     cancellation = error
-        except Exception:
-            runtime.issue = CAPTURE_REQUEST_FAILURE
-            runtime.attention = True
-            _LOGGER.exception("Settlement request failed. Planning remains independent")
+        except Exception as error:
+            if inventory:
+                _LOGGER.debug("Battery inventory request unavailable: %s", type(error).__name__)
+            else:
+                runtime.issue = CAPTURE_REQUEST_FAILURE
+                runtime.attention = True
+                _LOGGER.exception("Settlement request failed. Planning remains independent")
             result, confirmed = None, False
         else:
             confirmed = True
-            if runtime.issue == CAPTURE_REQUEST_FAILURE:
+            if not inventory and runtime.issue == CAPTURE_REQUEST_FAILURE:
                 runtime.issue, runtime.attention = None, False
         if cancellation is not None:
             raise cancellation
@@ -511,13 +516,16 @@ def register(
     async def refresh_capture(arguments, generation):
         """Publish only a bounded read of the current bindings and archive generation."""
         nonlocal cached_request
-        result = await read_request(arguments)
+        (cash, confirmed), (inventory, _inventory_confirmed) = await asyncio.gather(
+            read_request(arguments), read_request(arguments, inventory=True)
+        )
+        offer = {**(cash or {}), "inventory_offer": inventory} if inventory else cash
         async with lock:
             if (
                 generation == capture_generation
                 and arguments.identity() == capture_bindings().identity()
             ):
-                cached_request = arguments, result, monotonic()
+                cached_request = arguments, (offer, cash is not None or not confirmed), monotonic()
 
     def cached_capture():
         """Return the current offer and whether any settlement work may remain."""
@@ -526,8 +534,8 @@ def register(
         if cached_request is not None and _cached_capture_current(cached_request, arguments):
             if daily_write_in_progress:
                 return None, True
-            _, (result, confirmed), _ = cached_request
-            return result, result is not None or not confirmed
+            _, offer, _ = cached_request
+            return offer
         if refresh_task is None or refresh_task.done():
             refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
         return None, True
@@ -547,7 +555,8 @@ def register(
         async with mutation_lock:
             async with lock:
                 arguments = capture_bindings()
-            expected, _confirmed = await read_request(arguments)
+            inventory = isinstance(body, dict) and "battery_inventory" in body
+            expected, _confirmed = await read_request(arguments, inventory=inventory)
             async with lock:
                 if arguments.identity() != capture_bindings().identity():
                     raise web.HTTPConflict(text="Settlement request changed")
@@ -593,6 +602,13 @@ def register(
                 "max_day": yesterday.isoformat() if completed else None,
             }
         current_names = energy_source_names(catalogue.value)
+        for row in result["cash"]["chart"]:
+            stock = row["battery_inventory"]
+            if missing := stock.get("missing"):
+                stock["missing"] = [
+                    {"sensor": sensor, "name": current_names.get(sensor, sensor), "edges": edges}
+                    for sensor, edges in missing.items()
+                ]
         for day in result["days"]:
             day["device_names"] = {
                 **day.get("device_names", {}),

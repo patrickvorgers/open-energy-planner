@@ -16,6 +16,7 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.prices.model import PriceBasis
 
 from .accounting import bill, measured_cash_flows
+from .inventory import attach_inventory
 from .meter_timing import read_timing, timed_rows
 from .model import (
     CASH_COMPONENTS,
@@ -308,6 +309,7 @@ class DailySavings:
     def overview(self, start, end):
         """Read matching measured-cash totals without mixing legacy economic/reference policies."""
         cash, reports, count = self.store.daily_overview(start, end)
+        attach_inventory(self.documents, cash["chart"])
         reports = [
             {key: value for key, value in report.items() if key != "checkpoint"}
             for report in reports

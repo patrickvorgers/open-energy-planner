@@ -148,6 +148,16 @@ class SnapshotProjection:
         )
 
 
+def _split_settlement_offers(settlement):
+    """Expose the optional inventory job independently on the paired HA snapshot."""
+    cash, pending = settlement
+    if not cash or "inventory_offer" not in cash:
+        return cash, pending, None
+    cash = dict(cash)
+    inventory = cash.pop("inventory_offer")
+    return cash or None, pending, inventory
+
+
 def create_snapshot_handler(
     *,
     lock,
@@ -248,7 +258,7 @@ def create_snapshot_handler(
 
     def capture_projection(request, settlement, now, *, ha_requests):
         """Capture bounded state on its owner and borrow only immutable/replaced values."""
-        settlement_offer, settlement_pending = settlement
+        settlement_offer, settlement_pending, inventory_offer = _split_settlement_offers(settlement)
         with phase(request, "snapshot_bonus_history"):
             pending_history = contract_api.history_request()
         with phase(request, "snapshot_forecast_history"):
@@ -258,7 +268,7 @@ def create_snapshot_handler(
         demand_document = capture_demand(request, now, ha_requests)
         background_paused = bool(ha_requests and live and live.background_work.planning.is_set())
         if background_paused:
-            settlement_offer = quality_request = None
+            settlement_offer = quality_request = inventory_offer = None
         with phase(request, "snapshot_projection_capture"):
             devices = device_catalogue(
                 installation, solar, setup_catalogue, installation_basis, synthetic_batteries, live
@@ -267,6 +277,7 @@ def create_snapshot_handler(
                 "release": RELEASE,
                 **({"background_paused": True} if background_paused else {}),
                 "settlement_request": settlement_offer,
+                "battery_inventory_request": inventory_offer,
                 **monthly_peak_offer(
                     installation, live, now, ha_requests and authorized_recorder_peer(request)
                 ),

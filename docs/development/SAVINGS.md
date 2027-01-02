@@ -230,3 +230,20 @@ unchanged. No third-party UI package or runtime font request is required.
 Capture batches stop at changes to either the measured bindings or the historical market and currency. Older frames without identity use retained plan metadata. The day calculation reads bounded activation chronology once and reuses each original market context, rather than querying the plan for every quarter. If that metadata is unavailable, identity stays unresolved. Published prices alone cannot prove the historical installation market. Missing or mismatched identity or a missing published price excludes the quarter from cash while retaining its measured energy.
 
 The overview cash response explicitly identifies `aggregation` as `day` or `month`. The calendar returns `has_completed_days: false` with null bounds until the first eligible day completes.
+
+## Measured battery inventory
+
+The paired integration reads bounded Recorder state changes at each completed
+installation-local day boundary. Only the last valid percentage observation
+within the preceding hour is used. Unavailable readings and gaps are not
+interpolated. The app uses the battery IDs, SoC sensors and capacities from the
+archived configuration for that day. A configuration change or one missing
+battery boundary suppresses the complete kWh total.
+
+Settlement's existing trusted channel offers the inventory work separately from
+meter capture. The app prioritizes the latest completed day initially,
+then scans earlier days and new days without requiring a browser visit. The
+separate compact inventory documents do not revise metering frames, measured
+cash or finalized Savings. The daily and monthly chart bins use the same
+timeline. A monthly inventory bar requires all daily inventory results within
+its bin.

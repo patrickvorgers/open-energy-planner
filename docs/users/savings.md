@@ -90,6 +90,20 @@ contract's cap is reached.
 The breakdown uses the same accepted quarters as the net costs. Opening it
 reads the stored estimate for the selected period.
 
+The chart below the euro bars shows the net change in stored energy across all
+home batteries, in kWh. A positive bar means the batteries ended the period
+fuller. A negative bar means they ended it emptier. The chart uses the recorded
+charge level near both local day boundaries and the battery capacity configured
+at that time. A monthly bar sums complete daily changes for the same selected
+dates. The kWh figures explain when energy was stored or used later and have no
+effect on the cash total.
+
+Inventory may appear as Home Assistant Recorder history is read in the
+background. Days with missing boundary observations or changes in the battery
+configuration leave a gap. The tooltip names the affected sensor when possible.
+An old day can still have a cash result after Recorder has removed its battery
+history.
+
 Open **How is this calculated?** for the basis and limitations. Values above the
 bars and dates below them follow the selected daily or monthly bins. Labels are
 reduced when space is limited. The chart retains negative values and gaps.

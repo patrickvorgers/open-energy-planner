@@ -1079,3 +1079,94 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
             assert store.day(finalized=True)["device_names"] == {"battery": "Archived battery"}
 
     asyncio.run(request_report())
+
+
+def test_daily_inventory_receipt_archives_all_batteries_without_revising_cash(settlement):
+    """Two home batteries contribute their signed kWh and a database reopen retains only the total."""
+    runtime, store, documents, engine, plans = settlement
+    start, end = day_window(START.date().isoformat(), "UTC")
+    report = DailySavings(runtime).calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
+    )
+    store.put_day(report, documents, end.date().isoformat())
+    before = DailySavings(runtime).overview(start, end)["cash"]["savings"]
+    request = {
+        "version": "inventory-request",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "battery_inventory": {
+            "day": start.date().isoformat(),
+            "timezone": "UTC",
+            "forward": True,
+            "batteries": {
+                "battery_first": ["sensor.first_soc", 20],
+                "battery_second": ["sensor.second_soc", 10],
+            },
+        },
+    }
+    observations = {
+        "sensor.first_soc": [[start.isoformat(), 15], [end.isoformat(), 55]],
+        "sensor.second_soc": [[start.isoformat(), 65], [end.isoformat(), 35]],
+    }
+    body = {"request_version": "inventory-request", "battery_inventory": observations}
+    runtime.receive(request, body, end, None)
+    reopened = SavingsRuntime(SettlementStore(engine), SqlDocuments(engine, "savings"), plans)
+    overview = DailySavings(reopened).overview(start, end)
+    assert overview["cash"]["savings"] == before
+    assert overview["cash"]["chart"][0]["battery_inventory"] == {"kwh": 5}
+
+    observations["sensor.second_soc"][1] = None
+    runtime.receive(request, body, end, None)
+    assert DailySavings(reopened).overview(start, end)["cash"]["chart"][0]["battery_inventory"] == {
+        "missing": {"sensor.second_soc": ["end"]},
+    }
+
+    observations["sensor.second_soc"][1] = [(end + timedelta(seconds=1)).isoformat(), 35]
+    with pytest.raises(ValueError, match="Invalid battery inventory response"):
+        runtime.receive(request, body, end, None)
+    assert DailySavings(reopened).overview(start, end)["cash"]["chart"][0]["battery_inventory"] == {
+        "missing": {"sensor.second_soc": ["end"]},
+    }
+
+
+def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement, monkeypatch):
+    """The latest local day can offer its archived sensors while the cash window still has work."""
+    runtime, store, documents, _engine, plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    first = start - timedelta(days=2)
+    now = end + timedelta(hours=1)
+    monkeypatch.setattr(store, "first_activation", lambda: first.isoformat())
+    monkeypatch.setattr(store, "context_plan", lambda _instant: "archived")
+    monkeypatch.setattr(store, "activations", lambda *_window: [])
+    monkeypatch.setattr(
+        plans,
+        "get_context",
+        lambda _plan_id: {
+            "comparison_bindings": {
+                "batteries": [
+                    {"device_id": "home_a", "soc_entity": "sensor.home_a", "capacity_kwh": 12},
+                    {"device_id": "home_b", "soc_entity": "sensor.home_b", "capacity_kwh": 20},
+                ],
+            }
+        },
+    )
+    arguments = replace(_empty_request(now), location=SiteLocation(52, 5, "Europe/Amsterdam"))
+    assert runtime.request(arguments)["start"] != start.isoformat()
+    inventory = runtime.battery_inventory_request(arguments)
+    assert inventory["start"] == "2026-10-24T22:00:00+00:00"
+    assert inventory["end"] == "2026-10-25T23:00:00+00:00"
+    assert inventory["battery_inventory"]["batteries"] == {
+        "home_a": ["sensor.home_a", 12],
+        "home_b": ["sensor.home_b", 20],
+    }
+    runtime.receive(
+        inventory,
+        {
+            "request_version": inventory["version"],
+            "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+        },
+        now,
+        arguments.location,
+    )
+    assert not documents.exists("capture.json")
+    assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"

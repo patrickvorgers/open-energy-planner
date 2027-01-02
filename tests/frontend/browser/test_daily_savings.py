@@ -115,3 +115,62 @@ def test_monthly_bins_have_month_ranges_and_signed_money(app_page):
     expect(page.locator("#savings-selected")).to_have_text("1/1/2026 – 1/31/2026: 2.34 EUR")
     canvas.press("End")
     expect(page.locator("#savings-selected")).to_have_text("2/1/2026 – 2/28/2026: -0.56 EUR")
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+def test_battery_inventory_alignment_and_missing_boundary(app_page):
+    """Daily kWh shares euro dates and colors, and missing evidence remains readable on desktop and mobile."""
+    from pathlib import Path
+
+    from tests.frontend.browser.helpers import choose_period
+
+    page, url = app_page
+    width = page.viewport_size["width"]
+    data = measured_response()
+    bins = data["cash"]["chart"]
+    for index, row in enumerate(bins):
+        row["battery_inventory"] = {"kwh": round(((index * 7) % 26 - 12) / 2, 1)}
+    bins[0]["battery_inventory"] = {"kwh": 7.5}
+    bins[1]["battery_inventory"] = {"kwh": -5}
+    bins[2]["battery_inventory"] = {
+        "missing": [{"name": "Garage battery", "sensor": "sensor.garage_soc", "edges": ["end"]}],
+    }
+    page.route("**/v1/savings?**", lambda route: route.fulfill(json=data))
+    page.goto(url + "/overview#savings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    choose_period(page, "2026-09-30", "2026-10-30", host="#savings-period")
+    expect(page.locator("#savings-status")).to_contain_text("Partial period")
+    stock = page.locator("#savings-inventory-chart")
+    expect(stock).to_be_visible()
+    plots = stock.evaluate(
+        """canvas => {
+            const stock = Chart.getChart(canvas);
+            const cash = Chart.getChart("savings-chart");
+            return {
+                stock: stock.data.datasets[0].data.slice(0, 3).map(point => point.y),
+                colors: stock.data.datasets[0].backgroundColor.slice(0, 2),
+                gap: Math.max(...cash.getDatasetMeta(0).data.map((bar, index) =>
+                    Math.abs(bar.x - stock.getDatasetMeta(0).data[index].x))),
+            };
+        }"""
+    )
+    assert plots["stock"] == [7.5, -5, None]
+    assert plots["colors"] == ["#439884", "#b76b4b"]
+    assert plots["gap"] < 1
+    screenshots = Path("results/ci/screenshots/savings-inventory")
+    screenshots.mkdir(parents=True, exist_ok=True)
+    page.locator("section[aria-labelledby=savings-daily-heading]").screenshot(
+        path=screenshots / f"savings-inventory-{width}.png"
+    )
+
+    stock.scroll_into_view_if_needed()
+    stock.focus()
+    page.keyboard.press("Home")
+    expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")
+    page.keyboard.press("ArrowRight")
+    expect(page.get_by_role("tooltip")).to_contain_text("-5 kWh")
+    page.keyboard.press("ArrowRight")
+    expect(page.get_by_role("tooltip")).to_contain_text("End measurement missing: Garage battery")
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("tooltip")).to_be_hidden()

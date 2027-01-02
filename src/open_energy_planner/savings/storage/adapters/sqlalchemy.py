@@ -137,7 +137,6 @@ def _advance_daily_progress(documents, report, next_day):
 
 def _add_cash_breakdown(totals):
     """Expose matched components only when the aggregate has shared evidence."""
-    totals.pop("period", None)
     breakdown = {}
     for scenario in CASH_SCENARIOS:
         components = {

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
 
+from .inventory import inventory_request, retain_inventory
 from .meter_timing import (
     TIMING_GAP,
     TIMING_ISSUE,
@@ -315,6 +316,24 @@ class SavingsRuntime:
         request["version"] = version(request)
         return request
 
+    def battery_inventory_request(self, arguments):
+        """Offer one independent inventory day for the paired Recorder."""
+        now, location = arguments.now, arguments.location
+        first = self.store.first_activation()
+        if first is None or location is None:
+            return None
+        request = inventory_request(
+            self.store,
+            self.documents,
+            self.plans,
+            datetime.fromisoformat(first),
+            now - SETTLEMENT_RECORDER_DELAY,
+            location.timezone,
+        )
+        if request is not None:
+            request["version"] = version(request)
+        return request
+
     def _capture_window(self, now, location):
         """Choose the next forward window, or a recoverable gap after catching up."""
         first = self.store.first_activation()
@@ -523,6 +542,9 @@ class SavingsRuntime:
         other transaction failures leave no durable partial frames or pointer
         advance. The caller serializes ingestion with other settlement mutations.
         """
+        if "battery_inventory" in pending:
+            retain_inventory(self.documents, pending, body)
+            return
         frames, start, scanned = _settlement_frames(pending, body, now)
         _validate_meter_bindings(pending["bindings"], body, frames)
         if pending.get("battery_timing"):

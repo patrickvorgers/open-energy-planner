@@ -293,3 +293,47 @@ def test_recorder_battery_timing_keeps_counter_step_and_requires_fresh_power(sta
                 assert witness[5:] == pytest.approx((0.6, 0.4), abs=0.002)
 
     asyncio.run(scenario())
+
+
+def test_inventory_recorder_preserves_the_last_boundary_state():
+    """The trusted bridge reads real Recorder state changes and never treats unavailable as zero."""
+
+    async def scenario():
+        """Store two sensors around local day edges and read both through the normal bridge."""
+        start = (dt_util.utcnow() - timedelta(days=2)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        end = start + timedelta(days=1)
+        first, second = "sensor.synthetic_first_soc", "sensor.synthetic_second_soc"
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            first_observation = start - timedelta(minutes=10)
+            latest_observation = end - timedelta(minutes=2)
+            for entity, state, at in (
+                (first, "35", first_observation),
+                (second, "72", first_observation),
+                (first, "58", latest_observation),
+                (second, "unavailable", end - timedelta(minutes=1)),
+            ):
+                hass.states.async_set(
+                    entity, state, {"unit_of_measurement": "%"}, timestamp=at.timestamp()
+                )
+            await hass.async_block_till_done()
+            await get_instance(hass).async_block_till_done()
+            request = {
+                "version": "synthetic",
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "battery_inventory": {"batteries": {"one": [first, 20], "two": [second, 12]}},
+            }
+            assert await SettlementBridge(hass).capture(request) == {
+                "request_version": "synthetic",
+                "battery_inventory": {
+                    first: [
+                        [first_observation.isoformat(), 35],
+                        [latest_observation.isoformat(), 58],
+                    ],
+                    second: [[first_observation.isoformat(), 72], None],
+                },
+            }
+
+    asyncio.run(scenario())
