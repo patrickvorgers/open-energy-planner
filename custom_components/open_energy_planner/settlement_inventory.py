@@ -2,35 +2,15 @@
 
 from datetime import UTC, datetime, timedelta
 
-from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import state_changes_during_period
 
-SAMPLE_MAX_AGE = timedelta(hours=1)
+from .recorder_evidence import recorder_run_start
+
 MAX_INVENTORY_DAY_HOURS = 26
 FIRST_RECORDED_INSTANT = datetime.fromtimestamp(0, UTC)
 
 
-def _can_carry_forward(runs, observed, boundary):
-    """Carry a stable state only within a known continuous Recorder run."""
-    for run in (runs.current, runs.first):
-        if run.closed_incorrect or run.start > observed:
-            continue
-        if run.end is None or boundary < run.end:
-            return True
-    return False
-
-
-def _trusted_observation(runs, observed, boundary):
-    """Keep recent observations, but do not cross a known restart or recorded stop."""
-    if observed > boundary or observed < runs.current.start <= boundary:
-        return False
-    first_run = runs.first
-    if first_run.end is not None and first_run.start <= observed < first_run.end <= boundary:
-        return False
-    return boundary - observed <= SAMPLE_MAX_AGE or _can_carry_forward(runs, observed, boundary)
-
-
-def _boundary_sample(hass, sensor, boundary, runs):
+def _boundary_sample(hass, sensor, boundary, run_start):
     """Read the recorded state at the boundary without carrying it across a known outage."""
     readings = state_changes_during_period(
         hass,
@@ -51,7 +31,7 @@ def _boundary_sample(hass, sensor, boundary, runs):
     except (ValueError, TypeError):
         return None
     observed = sample.last_updated
-    if not 0 <= value <= 100 or not _trusted_observation(runs, observed, boundary):
+    if not 0 <= value <= 100 or not run_start <= observed <= boundary:
         return None
     return [observed.isoformat(), value]
 
@@ -65,11 +45,16 @@ def read_inventory(hass, request, now):
         raise ValueError("Invalid battery inventory range")
     if not timedelta(0) < end - start <= timedelta(hours=MAX_INVENTORY_DAY_HOURS) or end > now:
         raise ValueError("Invalid battery inventory range")
-    runs = get_instance(hass).recorder_runs_manager
+    covered = []
+    if sensors:
+        covered = [(boundary, recorder_run_start(hass, boundary)) for boundary in (start, end)]
     return {
         "request_version": request["version"],
         "battery_inventory": {
-            sensor: [_boundary_sample(hass, sensor, boundary, runs) for boundary in (start, end)]
+            sensor: [
+                None if run_start is None else _boundary_sample(hass, sensor, boundary, run_start)
+                for boundary, run_start in covered
+            ]
             for sensor in sorted(sensors)
         },
     }

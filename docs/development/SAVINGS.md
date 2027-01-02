@@ -234,10 +234,11 @@ The overview cash response explicitly identifies `aggregation` as `day` or `mont
 ## Measured battery inventory
 
 The paired integration reads bounded Recorder state changes at each completed
-installation-local day boundary. The last valid percentage observation is
-used. Values older than one hour carry forward only when a known continuous
-Recorder run covers both timestamps. The bridge never carries a value across a
-known restart or substitutes a value for an unavailable reading. The app uses
+installation-local day boundary. A percentage observation is valid only when
+the same continuously recorded run covers the observation and the boundary.
+This includes historical runs between the oldest run and the active run.
+An unclean run closure, a restart between the observation and the boundary,
+or an unavailable state leaves a gap. The app uses
 the battery IDs, SoC sensors and capacities from the
 archived configuration for that day. A configuration change or one missing
 battery boundary suppresses the complete kWh total.

@@ -295,10 +295,11 @@ def test_recorder_battery_timing_keeps_counter_step_and_requires_fresh_power(sta
     asyncio.run(scenario())
 
 
-def test_inventory_recorder_preserves_the_last_boundary_state(monkeypatch):
+def test_inventory_recorder_preserves_the_last_boundary_state():
     """The trusted bridge reads real Recorder state changes and never treats unavailable as zero."""
 
-    from custom_components.open_energy_planner import settlement_inventory
+    from homeassistant.components.recorder.db_schema import RecorderRuns
+    from homeassistant.components.recorder.util import session_scope
 
     async def scenario():
         """Store two sensors around local day edges and read both through the normal bridge."""
@@ -309,13 +310,23 @@ def test_inventory_recorder_preserves_the_last_boundary_state(monkeypatch):
         first, second = "sensor.synthetic_first_soc", "sensor.synthetic_second_soc"
         async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
             first_observation = start - timedelta(hours=4)
-            run = SimpleNamespace(start=start - timedelta(days=1), end=None, closed_incorrect=False)
-            runs = SimpleNamespace(current=run, first=run)
-            monkeypatch.setattr(
-                settlement_inventory,
-                "get_instance",
-                lambda _hass: SimpleNamespace(recorder_runs_manager=runs),
-            )
+            recorder = get_instance(hass)
+
+            def add_historical_runs():
+                """Place both boundaries in a real intermediate run before the active run."""
+                with session_scope(hass=hass) as session:
+                    session.add_all(
+                        [
+                            RecorderRuns(
+                                start=start - timedelta(days=2), end=start - timedelta(days=1)
+                            ),
+                            RecorderRuns(
+                                start=start - timedelta(hours=12), end=end + timedelta(hours=1)
+                            ),
+                        ]
+                    )
+
+            await recorder.async_add_executor_job(add_historical_runs)
             latest_observation = end - timedelta(minutes=2)
             for entity, state, at in (
                 (first, "35", first_observation),
@@ -344,12 +355,23 @@ def test_inventory_recorder_preserves_the_last_boundary_state(monkeypatch):
                     second: [[first_observation.isoformat(), 72], None],
                 },
             }
-            runs.first = SimpleNamespace(
-                start=run.start, end=start - timedelta(minutes=20), closed_incorrect=False
-            )
-            runs.current.start = start + timedelta(minutes=30)
+
+            def insert_restart():
+                """A more recent run owns the end boundary even with an unclean prior stop."""
+                with session_scope(hass=hass) as session:
+                    previous = (
+                        session.query(RecorderRuns)
+                        .filter_by(
+                            start=start - timedelta(hours=12),
+                        )
+                        .one()
+                    )
+                    previous.closed_incorrect = True
+                    previous.end = end - timedelta(minutes=1)
+                    session.add(RecorderRuns(start=previous.end, end=end + timedelta(hours=1)))
+
+            await recorder.async_add_executor_job(insert_restart)
             after_gap = await SettlementBridge(hass).capture(request)
-            assert after_gap["battery_inventory"][first][0] is None
-            assert after_gap["battery_inventory"][second] == [None, None]
+            assert after_gap["battery_inventory"] == {first: [None, None], second: [None, None]}
 
     asyncio.run(scenario())

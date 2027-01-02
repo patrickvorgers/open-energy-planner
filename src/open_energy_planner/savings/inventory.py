@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta
 from itertools import pairwise
-from math import fsum
+from math import fsum, isfinite
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
@@ -169,10 +169,40 @@ def _bin_inventory(row, days):
     )
     if not _covers_bin(selected, left, right):
         return {"issue": MISSING_HISTORY}
-    for day in selected:
-        if "kwh" not in day:
-            return {key: day[key] for key in ("issue", "missing") if key in day}
-    return {"kwh": fsum(day["kwh"] for day in selected)}
+    results = [_archived_result(day) for day in selected]
+    for result in results:
+        if "kwh" not in result:
+            return result
+    return {"kwh": fsum(result["kwh"] for result in results)}
+
+
+def _archived_result(day):
+    """Validate the stored result before exposing it to the chart and tooltip."""
+    results = day.keys() - {"start", "end"}
+    if results == {"kwh"} and type(day["kwh"]) in (int, float) and isfinite(day["kwh"]):
+        return {"kwh": day["kwh"]}
+    if results == {"issue"} and day["issue"] in (CHANGED_BATTERIES, NO_BATTERIES):
+        return {"issue": day["issue"]}
+    if results == {"missing"} and _valid_missing_boundaries(day["missing"]):
+        return {"missing": day["missing"]}
+    return {"issue": MISSING_HISTORY}
+
+
+def _valid_missing_boundaries(missing):
+    """Allow only nonempty sensor mappings with known, distinct day edges."""
+    return (
+        isinstance(missing, dict)
+        and bool(missing)
+        and all(
+            isinstance(sensor, str)
+            and sensor.startswith("sensor.")
+            and isinstance(edges, list)
+            and 0 < len(edges) <= 2
+            and all(edge in ("start", "end") for edge in edges)
+            and len(set(edges)) == len(edges)
+            for sensor, edges in missing.items()
+        )
+    )
 
 
 def _covers_bin(days, start, end):
@@ -196,5 +226,5 @@ def chart_inventory(row, days):
     try:
         candidates = days.values() if len(period) == 7 else (days[period],)
         return _bin_inventory(row, candidates)
-    except (ValueError, TypeError, LookupError, AttributeError):
+    except (ValueError, TypeError, LookupError, AttributeError, OverflowError):
         return {"issue": MISSING_HISTORY}
