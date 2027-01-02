@@ -399,6 +399,9 @@ def _inventory_display_names(rows, current_names):
                 {"sensor": sensor, "name": current_names.get(sensor, sensor), "edges": edges}
                 for sensor, edges in missing.items()
             ]
+        flow = row.get("battery_energy", {})
+        if missing := flow.get("missing"):
+            flow["missing"] = [current_names.get(sensor, sensor) for sensor in missing]
 
 
 def _cached_capture_current(cache, arguments):

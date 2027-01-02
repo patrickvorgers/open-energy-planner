@@ -1822,19 +1822,31 @@ double-counting after retries or restart.
 | `encoding` | SmallInteger, default 0 | Continuous evaluation state encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Continuous actual/reference battery inventory, bonus counters and other continuation state used by the evaluator. |
 
-Battery inventory uses the existing Savings document namespace in
-`oep_documents`. Keys are `battery-inventory-YYYY-MM.json` and
-`battery-inventory-progress.json`. Each monthly document is keyed by local date
-and retains aware start and end instants plus either signed net stored energy
-in kWh, an owned unavailable reason or missing SoC sensor and boundary keys.
-The progress document stores the installation timezone and next forward and
-older local dates. Progress and the corresponding month commit together. The
-normal document transfer includes these rows across database backends.
+Battery activity uses the existing Savings document namespace in `oep_documents`.
+The monthly keys remain `battery-inventory-YYYY-MM.json`. Each document is keyed
+by local date and retains aware start and end instants plus the existing signed
+SoC-derived change in kWh, an owned unavailable reason or missing sensor edges.
+The optional `energy` record contains `in_kwh`, `out_kwh` and an `estimated` flag,
+an owned unavailable reason, or the IDs of missing energy meters. The chart
+computes net energy from the two measured totals. Legacy days may contain
+only the measured inventory result.
+
+The `battery-energy-progress.json` cursor stores the installation timezone
+and next forward and older local dates, plus a bounded retry map keyed by local
+date. Each retry retains its attempt and next eligible instant, and the cursor
+records whether the last receipt was a retry. It starts independently of the older
+`battery-inventory-progress.json` cursor so that existing installations can
+fill historical meter totals while retaining measured inventory. The cursor
+and month commit together. Document transfer includes these rows across
+database backends.
 
 ### `oep_savings_days`
 
 Owned by `savings/daily.py` and `SettlementStore`. One HA local calendar day per
-UTC start key. Publication updates provisional reports only. A non-null
+UTC start key. New sealed reports can include `battery_sources` with compact
+historical SoC and meter bindings. This field is hash-verified with the daily
+report and remains available after full calculation contexts expire.
+Publication updates provisional reports only. A non-null
 `finalized_at` makes the row immutable. Its report/checkpoint and ingestion cursor
 commit together. There is no dependency on a complete original plan or raw frame.
 All monetary columns use `currency`. Energy is kWh and coverage is elapsed seconds.

@@ -231,26 +231,37 @@ Capture batches stop at changes to either the measured bindings or the historica
 
 The overview cash response explicitly identifies `aggregation` as `day` or `month`. The calendar returns `has_completed_days: false` with null bounds until the first eligible day completes.
 
-## Measured battery inventory
+## Battery energy and measured inventory
 
-The paired integration reads bounded Recorder state changes at each completed
-installation-local day boundary. A percentage observation is valid only when
-the same continuously recorded run covers the observation and the boundary.
-This includes historical runs between the oldest run and the active run.
-An unclean run closure, a restart between the observation and the boundary,
-or an unavailable state leaves a gap. The app uses
-the battery IDs, SoC sensors and capacities from the
-archived configuration for that day. A configuration change or one missing
-battery boundary suppresses the complete kWh total.
+The paired integration reads normalized hourly cumulative charge and discharge
+statistics from Home Assistant's Recorder. The original plan bindings identify
+the meter pair for each home battery. For each completed local day, subtract
+the opening sum from the closing sum for every meter, then sum charge and
+discharge separately. The main kWh series is charge minus discharge. Missing
+or decreasing cumulative evidence leaves a gap. Fractional-hour timezones
+require both sides of each hourly bracket, and the tooltip identifies the
+interpolated result. The request keeps 23- and 25-hour calendar days intact.
 
-Settlement's existing trusted channel offers the inventory work separately from
-meter capture. The peer requests response includes the optional inventory field
-only when work is offered. After the measured Savings calendar has been established, the
-app prioritizes the latest completed day, then scans previous and new days. A
-Home Assistant timezone change pauses inventory capture and leaves the original
-daily keys intact. Unavailable inventory documents leave gaps while the cash
-results remain readable. The daily and monthly chart bins use the same
-timeline. The chart SELECT joins each returned bin to its optional month without
-adding a query to the three-query overview. A monthly inventory bar requires all
-daily inventory results within
-its bin.
+Measured inventory is independent. A recorded percentage observation is
+valid only when the same continuously recorded run covers the observation
+and the boundary. An unclean closure, an intervening restart or an unavailable
+state leaves a gap in measured inventory. The app uses the archived SoC entity
+and battery capacity for each day, independent of the archived energy meters.
+The tooltip can show the measured change when every battery boundary is known.
+
+Settlement offers this work separately from cash meter capture. After the
+Savings calendar is established, the app reads the latest completed day, then
+works through prior and newly completed dates. The new battery-energy cursor
+allows existing installations to fill older meter days. Incomplete meter results
+can be retried after 30 minutes and again six hours later. Newly completed days
+always have priority and retries alternate with older backfill. The cursor holds
+at most 24 retry dates, giving priority to recent days. New finalized days
+keep compact battery bindings in their hash-verified report before temporary
+contexts expire. Older sealed days can use a surviving original plan for
+the same recorded configuration. Unrecoverable bindings leave a gap.
+Previously archived
+SoC results survive a repeat read after raw Recorder history expires. A Home
+Assistant timezone change pauses capture and retains the original date keys.
+Both chart series share timeline bins. The optional month still joins the
+existing chart SELECT in the three-query overview. Monthly totals require
+complete daily results within the selected bin.

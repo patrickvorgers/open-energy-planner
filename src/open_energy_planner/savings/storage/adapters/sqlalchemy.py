@@ -8,7 +8,7 @@ from itertools import batched
 from sqlalchemy import String, func, literal, null, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_inventory
+from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_battery_activity
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
@@ -184,7 +184,9 @@ def _cash_chart(connection, bins):
         encoding, payload = row.pop("inventory_encoding"), row.pop("inventory_payload")
         if month_key not in months:
             months[month_key] = _optional_inventory_month(encoding, payload)
-        row["battery_inventory"] = chart_inventory(row, months[month_key])
+        row["battery_inventory"], row["battery_energy"] = chart_battery_activity(
+            row, months[month_key]
+        )
         row.pop("period")
         chart.append(row)
     return chart
@@ -297,12 +299,14 @@ class SettlementStore:
             _replace_daily_cash(connection, day_id, report, values)
             _advance_daily_progress(documents, report, next_day)
 
-    def activations(self, start, end):
+    def activations(self, start, end, *, planned_only=False):
         """Read the last advice state and subsequent changes for one metering interval."""
         history = activation_history()
         query = select(
             history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
         )
+        if planned_only:
+            query = query.where(history.c.plan_id.is_not(None))
         with self._capture_connection() as connection:
             initial = (
                 connection.execute(

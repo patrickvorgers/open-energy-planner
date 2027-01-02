@@ -173,6 +173,7 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
             "start": day.isoformat(),
             "end": (day + timedelta(days=1)).isoformat(),
             "kwh": 2,
+            "energy": {"in_kwh": 8, "out_kwh": 5, "estimated": False},
         }
     documents.write("battery-inventory-2023-01.json", stock)
 
@@ -189,6 +190,14 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
     assert year["cash"]["chart"][0]["battery_inventory"] == {"kwh": 2}
     assert full["cash"]["chart"][60]["battery_inventory"] == {"kwh": 62}
     assert "issue" in full["cash"]["chart"][61]["battery_inventory"]
+    assert year["cash"]["chart"][0]["battery_energy"] == {
+        "kwh": 3,
+        "in_kwh": 8,
+        "out_kwh": 5,
+        "estimated": False,
+    }
+    assert full["cash"]["chart"][60]["battery_energy"]["kwh"] == 93
+    assert "issue" in full["cash"]["chart"][61]["battery_energy"]
     # Totals, calendar bins and bounded daily details each need one SELECT.
     assert query_count(annual_sql) == query_count(full_sql) == 3
     assert elapsed < 30  # Detect an unbounded read regression, not a hardware benchmark.

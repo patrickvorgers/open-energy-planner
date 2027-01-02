@@ -1,18 +1,20 @@
 /** A measured battery cash comparison, independent of Planning's economic forecasts. */
 import {message as translate} from "./app-language.js";
-import {dateLabel, localDate, money, percentage, when} from "./display.js";
+import {currencySymbol, dateLabel, localDate, money, percentage, when} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {createPeriodSelector, shiftDay} from "./period-selector.js";
 
 const MAX_PARTIAL_COVERAGE_PERCENT = 99.9;
 const VALUE_LABEL_FONT_PX = 13;
+const COMPACT_LABEL_FONT_PX = 11;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
-const LINKED_AXIS_WIDTH_PX = 62;
+const MIN_LINKED_AXIS_WIDTH_PX = 62;
 const DATE_TICK_WIDTH_PX = 72;
-const STORAGE_LABEL = "Change in battery inventory (kWh)";
+const ENERGY_LABEL = "Net battery energy (kWh)";
 const STORAGE_UNAVAILABLE = "Battery inventory history is unavailable for this period.";
 const BAR_COLORS = {positive: "#439884", negative: "#b76b4b"};
+const unsignedKwhFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const kwhFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1, signDisplay: "exceptZero"});
 
 /** Use the same signed colors and date coordinates for both sets of bars. */
@@ -26,6 +28,56 @@ function inventoryExplanation(stock) {
     if (!stock?.missing?.length) return translate(stock?.issue || STORAGE_UNAVAILABLE);
     const labels = {start: "Start measurement missing", end: "End measurement missing"};
     return stock.missing.flatMap(({name, edges}) => edges.map(edge => translate(labels[edge]) + ": " + name)).join("\n");
+}
+
+/** Give every Savings amount the same contract symbol and one separating space. */
+function savingsMoney(currency) {
+    if (!/^[A-Z]{3}$/.test(currency)) return money;
+    const symbol = currencySymbol(currency);
+    return value => symbol + " " + money(value);
+}
+
+/** Explain gaps in the meter series without substituting a stored-charge reading. */
+function energyExplanation(energy) {
+    if (energy?.kwh != null) return kwhFormat.format(energy.kwh) + " kWh";
+    if (energy?.missing?.length) return translate("Battery meter history missing") + ": " + energy.missing.join(", ");
+    return translate(energy?.issue || "Battery energy history is unavailable for this period.");
+}
+
+/** Show net, charge and discharge, and the optional independently measured stock change. */
+function batteryDetails(bin) {
+    const energy = bin.battery_energy, stock = bin.battery_inventory;
+    const lines = [translate(ENERGY_LABEL) + ": " + energyExplanation(energy)];
+    if (energy?.kwh != null) {
+        const unsigned = value => unsignedKwhFormat.format(value) + " kWh";
+        lines.push(translate("Battery in") + ": " + unsigned(energy.in_kwh));
+        lines.push(translate("Battery out") + ": " + unsigned(energy.out_kwh));
+        if (energy.estimated) lines.push(translate("Includes reconstructed measurements."));
+    }
+    if (stock?.kwh != null || stock?.missing?.length) {
+        lines.push(translate("Measured change in battery inventory") + ": " + inventoryExplanation(stock));
+    }
+    return lines.join("\n");
+}
+
+/** Place values on visible bars when they fit without covering their neighbours. */
+function barAmounts(points, format) {
+    return {id: "savingsAmounts", afterDatasetsDraw(instance) {
+        const context = instance.ctx, bars = instance.getDatasetMeta(0).data;
+        const fontSize = instance.width < 500 ? COMPACT_LABEL_FONT_PX : VALUE_LABEL_FONT_PX;
+        context.save(); context.font = `${fontSize}px ${Chart.defaults.font.family}`;
+        context.textAlign = "center"; context.textBaseline = "bottom";
+        let previousRight = -Infinity;
+        points.forEach((point, index) => {
+            if (point.y == null || !bars[index]) return;
+            const bar = bars[index], label = format(point.y), half = context.measureText(label).width / 2;
+            if (bar.x - half < instance.chartArea.left || bar.x + half > instance.chartArea.right || bar.x - half < previousRight + CHART_LABEL_GAP_PX) return;
+            context.fillStyle = point.y < 0 ? "#a34e30" : getComputedStyle(instance.canvas).color;
+            context.fillText(label, bar.x, Math.min(bar.y, bar.base) - CHART_LABEL_GAP_PX);
+            previousRight = bar.x + half;
+        });
+        context.restore();
+    }};
 }
 
 /** Detect unavailable backend cost components for the comparable period. */
@@ -69,8 +121,26 @@ function coverageStatus(data) {
     return details.join(" ");
 }
 
+/** Let Chart.js measure actual tick text and share the wider fitted axis. */
+function linkedYAxisFit() {
+    const widths = new Map();
+    let gutter = MIN_LINKED_AXIS_WIDTH_PX;
+    return axis => {
+        widths.set(axis.chart, axis.width);
+        const required = Math.max(MIN_LINKED_AXIS_WIDTH_PX, ...widths.values());
+        axis.width = required;
+        if (required === gutter) return;
+        gutter = required;
+        queueMicrotask(() => {
+            for (const chart of widths.keys()) {
+                if (chart.canvas && chart.scales.y.width !== gutter) chart.update("none");
+            }
+        });
+    };
+}
+
 /** Share date bounds and a fixed left gutter so both plots align at every viewport. */
-function chartOptions(points, start, end, axisDate) {
+function chartOptions(points, start, end, axisDate, fitYAxis) {
     return {
         responsive: true, maintainAspectRatio: false, animation: false,
         scales: {
@@ -83,7 +153,7 @@ function chartOptions(points, start, end, axisDate) {
                 grid: {display: false},
                 ticks: {maxRotation: 0, autoSkip: false, callback: axisDate},
             },
-            y: {beginAtZero: true, afterFit: axis => {axis.width = LINKED_AXIS_WIDTH_PX;}, ticks: {callback: money}},
+            y: {beginAtZero: true, afterFit: fitYAxis, ticks: {callback: money}},
         },
     };
 }
@@ -158,11 +228,11 @@ export function createSavingsView(host, api) {
         for (const id of ["savings-actual", "savings-without"]) find(id).textContent = translate("Unavailable");
         for (const id of ["savings-actual-bar", "savings-without-bar"]) find(id).style.width = "0%";
         find("savings-selected").textContent = "";
-        renderBreakdown(null, "");
+        renderBreakdown(null, money);
         find("savings-chart").setAttribute("aria-label", translate("Daily battery savings unavailable"));
     }
     /** Show only backend-verified components. Broader scenario coverage never explains a matched net cost. */
-    function breakdownRows(body, cash, currency) {
+    function breakdownRows(body, cash, amount) {
         body.replaceChildren();
         for (const [key, label] of [["purchase", "Import cost"], ["sale", "Export income"], ["bonus", "Bonus income"], [null, translate("Net electricity cost")]]) {
             const row = document.createElement("tr"), heading = document.createElement("th");
@@ -170,15 +240,15 @@ export function createSavingsView(host, api) {
             for (const kind of ["actual", "without_battery"]) {
                 const cell = document.createElement("td");
                 const value = key ? cash?.breakdown?.[kind]?.[key] : cash?.[`${kind}_cost`];
-                cell.textContent = value == null ? translate("Unavailable") : `${money(value)} ${currency}`.trim(); row.append(cell);
+                cell.textContent = value == null ? translate("Unavailable") : amount(value); row.append(cell);
             }
             body.append(row);
         }
     }
     /** Keep the period disclosure on the same backend components as each bar tooltip. */
-    function renderBreakdown(cash, currency) {
-        breakdownRows(find("savings-breakdown-values"), cash, currency);
-        find("savings-breakdown-total").textContent = cash?.savings == null ? translate("Savings unavailable") : `${translate("Saving")}: ${money(cash.savings)} ${currency}`.trim();
+    function renderBreakdown(cash, amount) {
+        breakdownRows(find("savings-breakdown-values"), cash, amount);
+        find("savings-breakdown-total").textContent = cash?.savings == null ? translate("Savings unavailable") : `${translate("Saving")}: ${amount(cash.savings)}`;
         find("savings-breakdown-status").textContent = hasMissingComponents(cash) ? translate("Some component details are unavailable for the same comparable time. The net costs and saving still use only matching measurements.") : "";
     }
     /** Initialize once in the confirmed HA timezone. Today is not a completed Savings day. */
@@ -201,8 +271,7 @@ export function createSavingsView(host, api) {
         return period.value.start !== start || period.value.end !== end;
     }
     /** Display signed comparable costs and scale both bars to the larger magnitude. */
-    function renderCosts(cash, currency, known) {
-        const amount = value => `${money(value)} ${currency}`.trim();
+    function renderCosts(cash, amount, known) {
         find("savings-total").textContent = known ? amount(Math.abs(cash.savings)) : translate("Not available");
         const loss = known && cash.savings < 0;
         find("savings-total").classList.toggle("savings-loss", loss);
@@ -219,11 +288,12 @@ export function createSavingsView(host, api) {
     /** Render comparable costs, coverage guidance and the retained chart bins. */
     function renderResults(data, start, end) {
         const cash = data.cash, currency = cash?.currency || data.currency || "";
+        const amount = savingsMoney(currency);
         const known = cash?.savings != null && cash.coverage_seconds > 0;
-        renderCosts(cash, currency, known);
-        renderBreakdown(cash, currency);
+        renderCosts(cash, amount, known);
+        renderBreakdown(cash, amount);
         find("savings-status").textContent = [resultStatus(cash, known, data.issue), coverageStatus(data)].filter(Boolean).join(" ");
-        draw(cash?.chart || [], currency, start, end, cash?.aggregation);
+        draw(cash?.chart || [], amount, start, end, cash?.aggregation);
     }
     /** Read only stored results. Date changes never start a simulation or reset a bonus counter. */
     async function read(signal) {
@@ -248,14 +318,14 @@ export function createSavingsView(host, api) {
         }
     }
     /** Expose each signed daily/monthly amount through tooltips and native keyboard inspection. */
-    function draw(bins, currency, start, end, aggregation) {
+    function draw(bins, amount, start, end, aggregation) {
         const [canvas, stockCanvas] = chartCanvases;
         const points = bins.map(bin => ({x: (Date.parse(bin.start) + Date.parse(bin.end)) / 2, y: bin.savings, bin}));
         selectedIndex = 0;
         canvas.tabIndex = stockCanvas.tabIndex = points.length ? 0 : -1;
         const monthly = aggregation === "month";
         find("savings-daily-heading").textContent = monthly ? translate("Savings by month") : translate("Daily savings");
-        find("savings-chart-basis").textContent = `${translate("Compared with without a battery")}${currency ? ": " + currency : ""}`;
+        find("savings-chart-basis").textContent = translate("Compared with without a battery");
         const yearsDiffer = start.slice(0, 4) !== end.slice(0, 4);
         const axisDate = value => when(value, monthly ? {month: "short", year: "numeric"} : {day: "numeric", month: "short", ...(yearsDiffer ? {year: "numeric"} : {})});
         canvas.setAttribute("aria-label", translate("Battery savings. Use Left and Right to inspect values."));
@@ -263,19 +333,19 @@ export function createSavingsView(host, api) {
         /** Present the selected bar's retained costs without calculating financial values in the browser. */
         function renderTooltip(bin) {
             const heading = document.createElement("p");
-            heading.className = "chart-tooltip-title"; heading.textContent = `${title(bin)}: ${currency}`;
+            heading.className = "chart-tooltip-title"; heading.textContent = title(bin);
             const table = document.createElement("table"), body = document.createElement("tbody");
             table.setAttribute("aria-label", translate("Savings breakdown for selected bar"));
             table.append(find("savings-breakdown").querySelector("thead").cloneNode(true), body);
-            breakdownRows(body, bin, currency);
+            breakdownRows(body, bin, amount);
             const total = document.createElement("p"); total.className = "chart-tooltip-explanation";
-            total.textContent = bin.savings == null ? translate("No comparable measurements") : `${translate("Saving")}: ${money(bin.savings)} ${currency}`;
+            total.textContent = bin.savings == null ? translate("No comparable measurements") : `${translate("Saving")}: ${amount(bin.savings)}`;
             if (hasMissingComponents(bin)) total.textContent += "\n" + translate("Some component details are unavailable for the same comparable time.");
             if (bin.estimated_seconds) total.textContent += "\n" + translate("Includes reconstructed measurements.");
             if (bin.savings != null) total.textContent += "\n" + find("savings-bonus-basis").textContent;
             const inventory = document.createElement("p");
             inventory.className = "chart-tooltip-explanation";
-            inventory.textContent = translate(STORAGE_LABEL) + ": " + inventoryExplanation(bin.battery_inventory);
+            inventory.textContent = batteryDetails(bin);
             const timing = document.createElement("p");
             timing.className = "chart-tooltip-explanation";
             timing.textContent = translate("Charging counts when electricity is purchased. Stored energy may reduce costs later.");
@@ -309,38 +379,27 @@ export function createSavingsView(host, api) {
             if (!state.dataPoints?.length) { hideTooltip(); return; }
             showBin(canvas, state.dataPoints[0].raw.bin, state.caretX, state.caretY);
         }
-        const options = chartOptions(points, start, end, axisDate);
-        const stockPoints = points.map(point => ({...point, y: point.bin.battery_inventory?.kwh ?? null}));
+        const options = chartOptions(points, start, end, axisDate, linkedYAxisFit());
+        const stockPoints = points.map(point => ({...point, y: point.bin.battery_energy?.kwh ?? null}));
+        const barLabelLayout = {padding: {top: VALUE_LABEL_FONT_PX + CHART_LABEL_GAP_PX}};
         inventoryChart = new Chart(stockCanvas, {
             type: "bar",
-            data: {datasets: [barDataset(translate(STORAGE_LABEL), stockPoints)]},
+            data: {datasets: [barDataset(translate(ENERGY_LABEL), stockPoints)]},
+            plugins: [barAmounts(stockPoints, value => kwhFormat.format(value))],
             options: {
                 ...options,
+                layout: barLabelLayout,
                 scales: {...options.scales, y: {...options.scales.y, ticks: {maxTicksLimit: 5, callback: value => kwhFormat.format(value)}}},
                 plugins: {legend: {display: false}, tooltip: {enabled: false}},
             },
         });
         chart = new Chart(canvas, {
-            type: "bar", data: {datasets: [barDataset(translate("Battery saving") + " (" + currency + ")", points)]},
-            plugins: [{id: "savingsAmounts", afterDatasetsDraw(instance) {
-                const context = instance.ctx, bars = instance.getDatasetMeta(0).data;
-                context.save(); context.font = `${VALUE_LABEL_FONT_PX}px ${Chart.defaults.font.family}`;
-                context.textAlign = "center"; context.textBaseline = "bottom";
-                let previousRight = -Infinity;
-                points.forEach((point, index) => {
-                    if (point.y == null || !bars[index]) return;
-                    const bar = bars[index], label = money(point.y), half = context.measureText(label).width / 2;
-                    if (bar.x - half < instance.chartArea.left || bar.x + half > instance.chartArea.right || bar.x - half < previousRight + CHART_LABEL_GAP_PX) return;
-                    context.fillStyle = point.y < 0 ? "#a34e30" : getComputedStyle(canvas).color;
-                    context.fillText(label, bar.x, Math.min(bar.y, bar.base) - CHART_LABEL_GAP_PX);
-                    previousRight = bar.x + half;
-                });
-                context.restore();
-            }}],
+            type: "bar", data: {datasets: [barDataset(translate("Battery saving"), points)]},
+            plugins: [barAmounts(points, amount)],
             options: {
                 ...options,
-                layout: {padding: {top: VALUE_LABEL_FONT_PX + CHART_LABEL_GAP_PX}},
-                scales: {...options.scales, x: {...options.scales.x, border: {display: false}, ticks: {...options.scales.x.ticks, color: "transparent"}}},
+                layout: barLabelLayout,
+                scales: {...options.scales, y: {...options.scales.y, ticks: {callback: amount}}, x: {...options.scales.x, border: {display: false}, ticks: {...options.scales.x.ticks, color: "transparent"}}},
                 plugins: {legend: {display: false}, tooltip: {enabled: false, external: showBreakdown}},
             },
         });
@@ -357,8 +416,8 @@ export function createSavingsView(host, api) {
                 chart.setActiveElements(active);
                 chart.update("none");
             }
-            const value = point.y == null ? translate("No comparable measurements") : money(point.y) + " " + currency;
-            find("savings-selected").textContent = title(point.bin) + ": " + (instance === chart ? value : inventoryExplanation(point.bin.battery_inventory));
+            const value = point.y == null ? translate("No comparable measurements") : amount(point.y);
+            find("savings-selected").textContent = title(point.bin) + ": " + (instance === chart ? value : energyExplanation(point.bin.battery_energy));
             showBin(instance.canvas, point.bin, bar.x, Number.isFinite(bar.y) ? bar.y : instance.scales.y.getPixelForValue(0), keyboard);
         }
 

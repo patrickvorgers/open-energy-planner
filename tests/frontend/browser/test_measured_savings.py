@@ -168,11 +168,11 @@ def _verify_pointer_tooltip(page, url, canvas, aggregation, directory):
     tooltip = page.get_by_role("tooltip")
     expect(tooltip).to_be_visible()
     table = tooltip.get_by_role("table", name="Savings breakdown for selected bar")
-    expect(table.get_by_role("row", name="Import cost 9.75 EUR 14.25 EUR")).to_be_visible()
-    expect(table.get_by_role("row", name="Export income 5.50 EUR 1.75 EUR")).to_be_visible()
-    expect(table.get_by_role("row", name="Bonus income 0.25 EUR 0.50 EUR")).to_be_visible()
-    expect(table.get_by_role("row", name="Net electricity cost 4.00 EUR 12.00 EUR")).to_be_visible()
-    expect(tooltip).to_contain_text("Saving: 8.00 EUR")
+    expect(table.get_by_role("row", name="Import cost € 9.75 € 14.25")).to_be_visible()
+    expect(table.get_by_role("row", name="Export income € 5.50 € 1.75")).to_be_visible()
+    expect(table.get_by_role("row", name="Bonus income € 0.25 € 0.50")).to_be_visible()
+    expect(table.get_by_role("row", name="Net electricity cost € 4.00 € 12.00")).to_be_visible()
+    expect(tooltip).to_contain_text("Saving: € 8.00")
     expect(tooltip).to_contain_text("Export bonus volume caps are ignored in these estimates.")
     if page.viewport_size["width"] >= 500:
         bounds = tooltip.bounding_box()
@@ -180,11 +180,11 @@ def _verify_pointer_tooltip(page, url, canvas, aggregation, directory):
             bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, steps=24
         )
         expect(tooltip).to_be_visible()
-        expect(tooltip).to_contain_text("Saving: 8.00 EUR")
+        expect(tooltip).to_contain_text("Saving: € 8.00")
         page.mouse.move(1, 1)
         expect(tooltip).not_to_be_visible()
         page.mouse.move(coordinates["x"], coordinates["y"])
-        expect(tooltip).to_contain_text("Saving: 8.00 EUR")
+        expect(tooltip).to_contain_text("Saving: € 8.00")
         page.keyboard.press("Escape")
         expect(tooltip).not_to_be_visible()
         expect(page.get_by_role("button", name="Refresh overview", exact=True)).to_be_focused()
@@ -210,15 +210,15 @@ def _verify_keyboard_tooltip(page, canvas, tooltip):
     page.keyboard.press("Escape")
     expect(tooltip).not_to_be_visible()
     page.keyboard.press("Home")
-    expect(tooltip.get_by_role("row", name="Export income 0.00 EUR 0.00 EUR")).to_be_visible()
+    expect(tooltip.get_by_role("row", name="Export income € 0.00 € 0.00")).to_be_visible()
     page.keyboard.press("ArrowRight")
     page.keyboard.press("ArrowRight")
-    expect(tooltip).to_contain_text("Saving: 8.00 EUR")
+    expect(tooltip).to_contain_text("Saving: € 8.00")
     page.keyboard.press("ArrowRight")
-    expect(tooltip).not_to_contain_text("9.75 EUR")
+    expect(tooltip).not_to_contain_text("€ 9.75")
     page.keyboard.press("ArrowRight")
-    expect(tooltip).to_contain_text("Saving: -4.56 EUR")
-    expect(tooltip.get_by_role("row", name="Export income -2.00 EUR 0.00 EUR")).to_be_visible()
+    expect(tooltip).to_contain_text("Saving: € -4.56")
+    expect(tooltip.get_by_role("row", name="Export income € -2.00 € 0.00")).to_be_visible()
 
 
 def _verify_partial_refresh(page, canvas, tooltip):
@@ -235,7 +235,7 @@ def _verify_partial_refresh(page, canvas, tooltip):
     expect(tooltip.get_by_role("row", name="Import cost Unavailable", exact=False)).to_be_visible()
     expect(tooltip).to_contain_text("same comparable time")
     expect(tooltip).to_contain_text("Export bonus volume caps are ignored")
-    expect(tooltip).not_to_contain_text("9.75 EUR")
+    expect(tooltip).not_to_contain_text("€ 9.75")
     if page.viewport_size["width"] >= 500:
         page.keyboard.press("PageDown")
         expect(tooltip).not_to_be_visible()
@@ -385,7 +385,7 @@ def test_negative_savings_and_failed_refresh_never_show_stale_money(app_page):
     expect(page.locator("#savings-outcome")).to_have_text("Estimated extra electricity cost")
     expect(page.locator("#savings-total")).to_contain_text("4.56")
     page.get_by_text("Savings breakdown", exact=True).click()
-    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: -4.56 EUR")
+    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: € -4.56")
     failed = True
     page.get_by_role("button", name="Refresh overview", exact=True).click()
     expect(page.locator("#savings-total")).to_have_text("Not available")
@@ -470,13 +470,11 @@ def _verify_period_breakdown(page):
     expect(page.locator(".savings-cost-label").first).to_contain_text("With your battery")
     page.get_by_text("Savings breakdown", exact=True).click()
     table = page.get_by_role("table", name="Savings breakdown")
-    expect(table.get_by_role("row", name="Import cost 25.50 EUR 38.90 EUR")).to_be_visible()
-    expect(table.get_by_role("row", name="Export income 4.00 EUR 5.00 EUR")).to_be_visible()
-    expect(table.get_by_role("row", name="Bonus income 1.00 EUR 1.00 EUR")).to_be_visible()
-    expect(
-        table.get_by_role("row", name="Net electricity cost 20.50 EUR 32.90 EUR")
-    ).to_be_visible()
-    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: 12.40 EUR")
+    expect(table.get_by_role("row", name="Import cost € 25.50 € 38.90")).to_be_visible()
+    expect(table.get_by_role("row", name="Export income € 4.00 € 5.00")).to_be_visible()
+    expect(table.get_by_role("row", name="Bonus income € 1.00 € 1.00")).to_be_visible()
+    expect(table.get_by_role("row", name="Net electricity cost € 20.50 € 32.90")).to_be_visible()
+    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: € 12.40")
     return table
 
 
@@ -487,7 +485,7 @@ def _verify_painted_cash_labels(painted, savings):
         matches = [
             call
             for call in painted["calls"]
-            if call["text"] == f"{amount:.2f}" and abs(call["x"] - bar["x"]) < 0.1
+            if call["text"] == f"€ {amount:.2f}" and abs(call["x"] - bar["x"]) < 0.1
         ]
         assert matches and matches[-1]["y"] < min(bar["y"], bar["base"])
         labels.append(matches[-1])
@@ -583,8 +581,8 @@ def test_savings_breakdown_and_bar_labels_follow_the_selected_period(app_page, a
     directory = _capture_breakdown_evidence(page, url, aggregation)
     data["cash"]["breakdown"]["actual"] = None
     page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: 12.40 EUR")
-    expect(table.get_by_role("row", name="Import cost Unavailable 38.90 EUR")).to_be_visible()
+    expect(page.locator("#savings-breakdown-total")).to_have_text("Saving: € 12.40")
+    expect(table.get_by_role("row", name="Import cost Unavailable € 38.90")).to_be_visible()
     expect(page.locator("#savings-breakdown-status")).to_contain_text("same comparable time")
     if aggregation == "day" and "hassio_ingress" in url:
         page.evaluate("window.scrollTo(0,0)")

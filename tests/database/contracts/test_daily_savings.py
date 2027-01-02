@@ -1179,16 +1179,32 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     first = start - timedelta(days=2)
     now = end + timedelta(hours=1)
     monkeypatch.setattr(store, "first_activation", lambda: first.isoformat())
-    monkeypatch.setattr(store, "context_plan", lambda _instant: "archived")
-    monkeypatch.setattr(store, "activations", lambda *_window: [])
+    first_binding = {
+        "activated_at": first.isoformat(),
+        "plan_id": "archived",
+        "context_hash": "archived-binding",
+    }
+    monkeypatch.setattr(store, "activations", lambda *_window, **_options: [first_binding])
     monkeypatch.setattr(
         plans,
         "get_context",
         lambda _plan_id: {
             "comparison_bindings": {
                 "batteries": [
-                    {"device_id": "home_a", "soc_entity": "sensor.home_a", "capacity_kwh": 12},
-                    {"device_id": "home_b", "soc_entity": "sensor.home_b", "capacity_kwh": 20},
+                    {
+                        "device_id": "home_a",
+                        "soc_entity": "sensor.home_a",
+                        "capacity_kwh": 12,
+                        "charge_energy_entity": "sensor.a_in",
+                        "energy_entity": "sensor.a_out",
+                    },
+                    {
+                        "device_id": "home_b",
+                        "soc_entity": "sensor.home_b",
+                        "capacity_kwh": 20,
+                        "charge_energy_entity": "sensor.b_in",
+                        "energy_entity": "sensor.b_out",
+                    },
                 ],
             }
         },
@@ -1205,11 +1221,28 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
         "home_a": ["sensor.home_a", 12],
         "home_b": ["sensor.home_b", 20],
     }
+    assert inventory["battery_inventory"]["energy_meters"] == {
+        "home_a": ["sensor.a_in", "sensor.a_out"],
+        "home_b": ["sensor.b_in", "sensor.b_out"],
+    }
+    # Keep a measured stock result from the previous archive, even after raw history expires.
+    documents.write(
+        "battery-inventory-progress.json",
+        {"timezone": "Europe/Amsterdam", "forward": end.date().isoformat(), "older": "2026-10-23"},
+    )
+    documents.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-25": {"start": start.isoformat(), "end": end.isoformat(), "kwh": 3},
+        },
+    )
+    readings = {"sensor.a_in": 20, "sensor.a_out": 12, "sensor.b_in": 10, "sensor.b_out": 14}
     runtime.receive(
         inventory,
         {
             "request_version": inventory["version"],
             "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+            "battery_energy": readings,
         },
         now,
         arguments.location,
@@ -1217,6 +1250,9 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     assert not documents.exists("capture.json")
     assert runtime.battery_inventory_request(arguments)["battery_inventory"]["day"] == "2026-10-24"
     preserved = documents.read("battery-inventory-2026-10.json")
+    recorded = preserved["2026-10-25"]
+    assert recorded["kwh"] == 3
+    assert recorded["energy"] == {"in_kwh": 30, "out_kwh": 26, "estimated": False}
     switched = replace(arguments, location=SiteLocation(52, 5, "UTC"))
     assert runtime.battery_inventory_request(switched) is None
     mismatched = {
@@ -1229,6 +1265,7 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
             {
                 "request_version": inventory["version"],
                 "battery_inventory": {"sensor.home_a": [None, None], "sensor.home_b": [None, None]},
+                "battery_energy": readings,
             },
             now,
             switched.location,
@@ -1238,7 +1275,14 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     monkeypatch.setattr(
         store,
         "activations",
-        lambda *_window: [{"plan_id": "changed", "context_hash": "different-batteries"}],
+        lambda window_start, _window_end, **_options: [
+            first_binding,
+            {
+                "activated_at": (window_start + timedelta(hours=2)).isoformat(),
+                "plan_id": "changed",
+                "context_hash": "different-batteries",
+            },
+        ],
     )
     monkeypatch.setattr(
         plans,
@@ -1253,7 +1297,7 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
     assert changed["battery_inventory"]["batteries"] is None
     runtime.receive(
         changed,
-        {"request_version": changed["version"], "battery_inventory": {}},
+        {"request_version": changed["version"], "battery_inventory": {}, "battery_energy": {}},
         now,
         arguments.location,
     )
@@ -1284,3 +1328,189 @@ def test_monthly_inventory_requires_all_selected_days(settlement):
     documents.write("battery-inventory-2026-10.json", {**month, "2026-10-26": middle})
     complete = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
     assert complete == {"kwh": -1}
+
+
+def test_energy_history_gap_preserves_measured_inventory(settlement):
+    """Missing or malformed meter data leaves a gap independently of real stock evidence."""
+    from open_energy_planner.savings.inventory import chart_battery_activity
+
+    _runtime, _store, documents, _engine, _plans = settlement
+    start, end = day_window("2026-10-25", "Europe/Amsterdam")
+    report = {"period": "2026-10-25", "start": start.isoformat(), "end": end.isoformat()}
+    for energy, expected in (
+        ({"missing": ["sensor.fixture_charge"]}, {"missing": ["sensor.fixture_charge"]}),
+        (
+            {"in_kwh": "invalid", "out_kwh": 2},
+            {"issue": "Battery energy history is unavailable for this period."},
+        ),
+    ):
+        month = {"2026-10-25": {**report, "kwh": 3, "energy": energy}}
+        del month["2026-10-25"]["period"]
+        documents.write("battery-inventory-2026-10.json", month)
+        stock, flow = chart_battery_activity(
+            report, documents.read("battery-inventory-2026-10.json")
+        )
+        assert stock == {"kwh": 3}
+        assert flow == expected
+
+
+def _seed_historical_battery_plan(plans, engine, start):
+    """Provide one original battery configuration throughout an archived calendar day."""
+    original_id = "fixture-expired-battery-plan"
+    original = {
+        **plans.get_plan("original-plan"),
+        "plan_id": original_id,
+        "comparison_bindings": {
+            "batteries": [
+                {
+                    "device_id": "home",
+                    "soc_entity": "sensor.fixture_soc",
+                    "capacity_kwh": 20,
+                    "energy_entity": "sensor.fixture_out",
+                    "charge_energy_entity": "sensor.fixture_in",
+                }
+            ],
+        },
+    }
+    plans.state["plan"] = original
+    plans.save()
+    with engine.begin() as connection:
+        historical_key = connection.scalar(select(plan_key(original_id)))
+        connection.execute(
+            ACTIVATIONS.insert().values(
+                id=next_archive_id(connection, ACTIVATIONS),
+                activated_at=stamp(start),
+                plan_id=historical_key,
+            )
+        )
+        connection.execute(
+            ACTIVATIONS.update()
+            .where(ACTIVATIONS.c.activated_at == stamp(START))
+            .values(plan_id=historical_key)
+        )
+    return original_id
+
+
+def _expire_battery_calculation_context(engine, original_id):
+    """Reproduce compact archive retention while leaving the original leaf available."""
+    from open_energy_planner.storage.adapters.lifecycle.schema import PLAN_CONTEXTS
+
+    with engine.begin() as connection:
+        connection.execute(
+            PLAN_CONTEXTS.update()
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key(original_id))
+            .values(payload=None)
+        )
+
+
+def test_finalized_battery_bindings_survive_expired_calculation_context(settlement, monkeypatch):
+    """Recover a finalized day's original meter leaf after calculation context expiry."""
+    runtime, store, documents, engine, plans = settlement
+    start, end = day_window(START.date().isoformat(), "UTC")
+    original_id = _seed_historical_battery_plan(plans, engine, start)
+    _expire_battery_calculation_context(engine, original_id)
+    assert plans.get_context(original_id) is None
+    report = DailySavings(runtime).calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), end, START)
+    )
+    report["day_plan_id"] = original_id
+    report["finalized_at"] = end.isoformat()
+    store.put_day(report, documents, end.date().isoformat())
+    arguments = _empty_request(end + timedelta(hours=1))
+    request = runtime.battery_inventory_request(arguments)
+    assert request["battery_inventory"]["energy_meters"] == {
+        "home": ["sensor.fixture_in", "sensor.fixture_out"],
+    }
+    documents.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-22": {"start": start.isoformat(), "end": end.isoformat(), "kwh": 2},
+        },
+    )
+    monkeypatch.setattr(plans, "get_plan", lambda *_args, **_kwargs: None)
+    unavailable = runtime.battery_inventory_request(arguments)
+    assert unavailable["battery_inventory"]["energy_meters"] is None
+    assert unavailable["battery_inventory"]["meters_changed"] is False
+    runtime.receive(
+        unavailable,
+        {"request_version": unavailable["version"], "battery_inventory": {}, "battery_energy": {}},
+        end + timedelta(hours=1),
+        None,
+    )
+    archived = documents.read("battery-inventory-2026-10.json")["2026-10-22"]
+    assert archived["kwh"] == 2
+    assert archived["energy"] == {"issue": "Battery energy history is unavailable for this period."}
+
+
+def test_new_savings_day_seals_meter_bindings_before_context_expiry(settlement, monkeypatch):
+    """A newly sealed day supplies the exact old meter bindings after both plan sources expire."""
+    runtime, store, documents, engine, plans = settlement
+    day = START.date().isoformat()
+    start, end = day_window(day, "UTC")
+    original_id = _seed_historical_battery_plan(plans, engine, start)
+    documents.write("daily-upgrade.json", {"day": day, "timezone": "UTC"})
+    documents.write("daily-progress.json", {"next": day, "timezone": "UTC"})
+    report = DailySavings(runtime).process(
+        contract(), end + timedelta(days=4), SiteLocation(52, 5, "UTC")
+    )
+    assert report["finalized_at"]
+    assert store.day(after=start, before=end, finalized=True)["battery_sources"][
+        "energy_meters"
+    ] == {
+        "home": ["sensor.fixture_in", "sensor.fixture_out"],
+    }
+    assert "battery_sources" not in DailySavings(runtime).overview(start, end)["days"][0]
+    _expire_battery_calculation_context(engine, original_id)
+    monkeypatch.setattr(plans, "get_plan", lambda *_args, **_kwargs: None)
+    offer = runtime.battery_inventory_request(_empty_request(end + timedelta(hours=1)))
+    assert offer["battery_inventory"]["energy_meters"] == {
+        "home": ["sensor.fixture_in", "sensor.fixture_out"],
+    }
+
+
+@pytest.mark.parametrize("eventually_available", [True, False])
+def test_late_battery_statistics_retry_without_stopping_backfill(settlement, eventually_available):
+    """Retry a missing meter twice while older days continue to be recorded."""
+    from open_energy_planner.savings.inventory import inventory_request
+
+    runtime, _store, documents, _engine, _plans = settlement
+    first = datetime(2026, 10, 20, tzinfo=UTC)
+    now = datetime(2026, 10, 26, 12, tzinfo=UTC)
+    documents.write("daily-progress.json", {"next": "2026-10-26", "timezone": "UTC"})
+
+    def receive(moment, day, attempt, charge):
+        """Pass the selected completed day through the regular report intake."""
+        request = inventory_request(documents, (first, moment), "UTC")
+        details = request["battery_inventory"]
+        assert details["day"] == day
+        assert details["attempt"] == attempt
+        request["version"] = "fixture"
+        details.update(
+            batteries={},
+            energy_meters={"home": ["sensor.fixture_in", "sensor.fixture_out"]},
+        )
+        runtime.receive(
+            request,
+            {
+                "request_version": "fixture",
+                "battery_inventory": {},
+                "battery_energy": {"sensor.fixture_in": charge, "sensor.fixture_out": 4},
+            },
+            moment,
+            None,
+        )
+
+    receive(now, "2026-10-25", 0, None)
+    receive(now + timedelta(minutes=5), "2026-10-24", 0, 7)
+    receive(now + timedelta(minutes=31), "2026-10-25", 1, None)
+    receive(now + timedelta(hours=7), "2026-10-23", 0, 7)
+    receive(now + timedelta(hours=7), "2026-10-25", 2, 8 if eventually_available else None)
+    progress = documents.read("battery-energy-progress.json")
+    assert progress["older"] == "2026-10-22"
+    assert progress["retries"] == {}
+    result = documents.read("battery-inventory-2026-10.json")["2026-10-25"]["energy"]
+    assert result == (
+        {"in_kwh": 8, "out_kwh": 4, "estimated": False}
+        if eventually_available
+        else {"missing": ["sensor.fixture_in"]}
+    )

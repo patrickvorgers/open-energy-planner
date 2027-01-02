@@ -119,6 +119,52 @@ def _recorder_endpoints(
     return usable, datasets
 
 
+def _read_battery_activity(hass, request, now):
+    """Use the same HA cumulative statistics as Energy, separately from optional SoC."""
+    report = read_inventory(hass, request, now)
+    details = request["battery_inventory"]
+    if "energy_meters" in details:
+        report["battery_energy"] = _long_term_battery_energy(
+            hass, request, details["energy_meters"]
+        )
+    return report
+
+
+def _long_term_battery_energy(hass, request, meters):
+    """Read the exact hourly sums at the day edges, with brackets for fractional-hour zones."""
+    entities = {entity for pair in (meters or {}).values() for entity in pair if entity}
+    if not entities:
+        return {}
+    start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+    rounded_end = end + timedelta(seconds=(-end.timestamp()) % HOUR_SECONDS)
+    _, ((rows, _seconds),) = _recorder_endpoints(
+        hass, sorted(entities), start, rounded_end, periods=(("hour", HOUR_SECONDS),)
+    )
+    return {
+        entity: _daily_energy_delta(rows[entity], start.timestamp(), end.timestamp())
+        for entity in sorted(entities)
+    }
+
+
+def _hour_sum(rows, target):
+    """Require both statistics when the requested boundary falls between hours."""
+    if target in rows:
+        return rows[target]["sum"]
+    bracket = _interpolated_endpoint(rows, target, HOUR_SECONDS)
+    return bracket[0] if bracket else None
+
+
+def _daily_energy_delta(rows, start, end):
+    """Reject missing, decreasing or unbounded cumulative evidence."""
+    opening, closing = _hour_sum(rows, start), _hour_sum(rows, end)
+    if opening is None or closing is None:
+        return None
+    delta = closing - opening
+    if isfinite(delta) and -COUNTER_ROUNDING_KWH <= delta <= MAX_SETTLEMENT_ENERGY_KWH:
+        return max(0, delta)
+    return None
+
+
 def _interpolated_endpoint(rows, target, seconds):
     """Use a complete counter bracket without interpolating across a reset."""
     left = target // seconds * seconds
@@ -321,14 +367,20 @@ class SettlementBridge:
 
     async def _read_inventory(self, request, now):
         """Keep optional boundary reads in the Recorder executor and outside cash capture."""
-        if not request["battery_inventory"]["batteries"]:
-            return {"request_version": request["version"], "battery_inventory": {}}
+        details = request["battery_inventory"]
+        if not details["batteries"] and not any(
+            entity for pair in (details.get("energy_meters") or {}).values() for entity in pair
+        ):
+            report = {"request_version": request["version"], "battery_inventory": {}}
+            if "energy_meters" in details:
+                report["battery_energy"] = {}
+            return report
         if "recorder" not in self.hass.config.components:
             raise SettlementCaptureError("Battery inventory Recorder is unavailable")
         try:
             return await asyncio.wait_for(
                 get_instance(self.hass).async_add_executor_job(
-                    read_inventory, self.hass, request, now
+                    _read_battery_activity, self.hass, request, now
                 ),
                 CAPTURE_TIMEOUT_SECONDS,
             )
