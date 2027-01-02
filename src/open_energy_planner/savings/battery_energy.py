@@ -23,10 +23,10 @@ def _validate_meter_receipt(observations, channels):
         raise ValueError("Invalid battery energy response")
 
 
-def _meter_issue(meters, channels):
+def _meter_issue(meters, channels, *, changed):
     """Require full, nonoverlapping meter bindings for the historical configuration."""
     if meters is None:
-        return CHANGED_METERS
+        return CHANGED_METERS if changed else MISSING_ENERGY
     if not meters:
         return NO_METERS
     if len(set(channels)) != len(meters) * 2:
@@ -34,11 +34,12 @@ def _meter_issue(meters, channels):
     return None
 
 
-def energy_result(meters, observations, boundaries):
+def energy_result(details, observations, boundaries):
     """Require one valid charge and discharge delta for each distinct home battery meter."""
+    meters = details["energy_meters"]
     channels = [entity for pair in (meters or {}).values() for entity in pair if entity]
     _validate_meter_receipt(observations, channels)
-    if issue := _meter_issue(meters, channels):
+    if issue := _meter_issue(meters, channels, changed=details.get("meters_changed", False)):
         return {"issue": issue}
     missing = sorted(entity for entity, value in observations.items() if value is None)
     if missing:
@@ -51,7 +52,7 @@ def energy_result(meters, observations, boundaries):
 
 def _archived_energy(result):
     """Validate the optional stored answer before it can affect the explanation."""
-    if result.get("issue") in (CHANGED_METERS, NO_METERS, UNCONFIGURED_METERS):
+    if result.get("issue") in (MISSING_ENERGY, CHANGED_METERS, NO_METERS, UNCONFIGURED_METERS):
         return {"issue": result["issue"]}
     if "missing" in result:
         sensors = result["missing"]

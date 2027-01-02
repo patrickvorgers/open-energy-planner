@@ -299,12 +299,14 @@ class SettlementStore:
             _replace_daily_cash(connection, day_id, report, values)
             _advance_daily_progress(documents, report, next_day)
 
-    def activations(self, start, end):
+    def activations(self, start, end, *, planned_only=False):
         """Read the last advice state and subsequent changes for one metering interval."""
         history = activation_history()
         query = select(
             history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
         )
+        if planned_only:
+            query = query.where(history.c.plan_id.is_not(None))
         with self._capture_connection() as connection:
             initial = (
                 connection.execute(

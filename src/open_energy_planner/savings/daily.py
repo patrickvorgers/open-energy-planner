@@ -16,6 +16,7 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.prices.model import PriceBasis
 
 from .accounting import bill, measured_cash_flows
+from .inventory import historical_batteries
 from .meter_timing import read_timing, timed_rows
 from .model import (
     CASH_COMPONENTS,
@@ -310,7 +311,11 @@ class DailySavings:
         """Read matching measured-cash totals without mixing legacy economic/reference policies."""
         cash, reports, count = self.store.daily_overview(start, end)
         reports = [
-            {key: value for key, value in report.items() if key != "checkpoint"}
+            {
+                key: value
+                for key, value in report.items()
+                if key not in {"checkpoint", "battery_sources"}
+            }
             for report in reports
         ]
         return {
@@ -347,8 +352,21 @@ class DailySavings:
         calculation = DailyCalculation(day.isoformat(), timezone, contract, now, initial)
         report = self._report_for_day(calculation, start, _end)
         _finalize_report(report, upgrade, previous, now)
+        self._retain_battery_sources(report, start, _end)
         self._publish_day(day, _end, report)
         return report
+
+    def _retain_battery_sources(self, report, start, end):
+        """Seal compact battery bindings before temporary calculation contexts expire."""
+        if report["finalized_at"] is None:
+            return
+        try:
+            sources = historical_batteries(self.store, self.runtime.plans, start, end, report)
+        except (OSError, ValueError, TypeError, LookupError, AttributeError):
+            return
+        if sources["batteries"] is not None or sources["energy_meters"] is not None:
+            report["battery_sources"] = sources
+            report["evidence_version"] = version([report["evidence_version"], sources])
 
     def _report_for_day(self, calculation, start, end):
         """Refresh measured energy while preserving cash already priced under a market source."""

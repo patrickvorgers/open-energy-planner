@@ -241,3 +241,31 @@ def test_savings_contract_currency_and_bar_labels(app_page):
     labels = page.evaluate("window.savingsPaintedLabels")
     assert any(label.startswith("£ ") for label in labels["savings-chart"])
     assert "+7.5" in labels["savings-inventory-chart"]
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+def test_savings_currency_gutter_keeps_chf_and_kwh_aligned(app_page):
+    """Large signed CHF tick labels fit and keep the two date axes aligned."""
+    from tests.frontend.browser.helpers import choose_period
+
+    page, url = app_page
+    data = measured_response()
+    data["cash"]["currency"] = "CHF"
+    for index, row in enumerate(data["cash"]["chart"]):
+        row["savings"] = 12100 if index % 2 else -12400
+        row["battery_energy"] = {"kwh": 7.5, "in_kwh": 12.5, "out_kwh": 5}
+    page.route("**/v1/savings?**", lambda route: route.fulfill(json=data))
+    page.goto(url + "/overview#savings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    choose_period(page, "2026-09-30", "2026-10-06", host="#savings-period")
+    expect(page.locator("#savings-total")).to_contain_text("CHF ")
+    axes = page.locator("#savings-chart").evaluate("""canvas => {
+        const cash = Chart.getChart(canvas);
+        const energy = Chart.getChart("savings-inventory-chart");
+        return {cash: cash.chartArea.left, energy: energy.chartArea.left,
+            ticks: cash.scales.y.ticks.map(tick => tick.label)};
+    }""")
+    assert axes["cash"] > 85
+    assert axes["cash"] == axes["energy"]
+    assert any(label.startswith("CHF -") for label in axes["ticks"])

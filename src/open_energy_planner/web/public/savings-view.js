@@ -9,7 +9,7 @@ const VALUE_LABEL_FONT_PX = 13;
 const COMPACT_LABEL_FONT_PX = 11;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
-const LINKED_AXIS_WIDTH_PX = 62;
+const MIN_LINKED_AXIS_WIDTH_PX = 62;
 const DATE_TICK_WIDTH_PX = 72;
 const ENERGY_LABEL = "Net battery energy (kWh)";
 const STORAGE_UNAVAILABLE = "Battery inventory history is unavailable for this period.";
@@ -121,8 +121,26 @@ function coverageStatus(data) {
     return details.join(" ");
 }
 
+/** Let Chart.js measure actual tick text and share the wider fitted axis. */
+function linkedYAxisFit() {
+    const widths = new Map();
+    let gutter = MIN_LINKED_AXIS_WIDTH_PX;
+    return axis => {
+        widths.set(axis.chart, axis.width);
+        const required = Math.max(MIN_LINKED_AXIS_WIDTH_PX, ...widths.values());
+        axis.width = required;
+        if (required === gutter) return;
+        gutter = required;
+        queueMicrotask(() => {
+            for (const chart of widths.keys()) {
+                if (chart.canvas && chart.scales.y.width !== gutter) chart.update("none");
+            }
+        });
+    };
+}
+
 /** Share date bounds and a fixed left gutter so both plots align at every viewport. */
-function chartOptions(points, start, end, axisDate) {
+function chartOptions(points, start, end, axisDate, fitYAxis) {
     return {
         responsive: true, maintainAspectRatio: false, animation: false,
         scales: {
@@ -135,7 +153,7 @@ function chartOptions(points, start, end, axisDate) {
                 grid: {display: false},
                 ticks: {maxRotation: 0, autoSkip: false, callback: axisDate},
             },
-            y: {beginAtZero: true, afterFit: axis => {axis.width = LINKED_AXIS_WIDTH_PX;}, ticks: {callback: money}},
+            y: {beginAtZero: true, afterFit: fitYAxis, ticks: {callback: money}},
         },
     };
 }
@@ -361,7 +379,7 @@ export function createSavingsView(host, api) {
             if (!state.dataPoints?.length) { hideTooltip(); return; }
             showBin(canvas, state.dataPoints[0].raw.bin, state.caretX, state.caretY);
         }
-        const options = chartOptions(points, start, end, axisDate);
+        const options = chartOptions(points, start, end, axisDate, linkedYAxisFit());
         const stockPoints = points.map(point => ({...point, y: point.bin.battery_energy?.kwh ?? null}));
         const barLabelLayout = {padding: {top: VALUE_LABEL_FONT_PX + CHART_LABEL_GAP_PX}};
         inventoryChart = new Chart(stockCanvas, {

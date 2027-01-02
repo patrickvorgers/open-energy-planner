@@ -39,27 +39,54 @@ def _battery_bindings(plan, *, meters):
     }
 
 
-def historical_batteries(store, plans, start, end):
-    """Require a stable archived battery configuration across the complete day."""
-    plan_id = store.context_plan(start)
-    initial = plans.get_context(plan_id) if plan_id else None
-    if initial is None:
-        return None, None
-    stock = _battery_bindings(initial, meters=False)
-    energy = _battery_bindings(initial, meters=True)
-    context_hashes = set()
-    for activation in store.activations(start, end):
-        context_hash = activation["context_hash"]
-        plan_id = activation["plan_id"]
-        if not plan_id or context_hash in context_hashes:
-            continue
-        context_hashes.add(context_hash)
-        context = plans.get_context(plan_id)
-        if stock != _battery_bindings(context, meters=False):
-            stock = None
-        if energy != _battery_bindings(context, meters=True):
-            energy = None
-    return stock, energy
+def _binding_groups(activations):
+    """Reuse an original plan only for activations with identical recorded bindings."""
+    groups = {}
+    for item in activations:
+        plan_id = item["plan_id"]
+        groups.setdefault(item["context_hash"] or plan_id, []).append(plan_id)
+    return groups.values()
+
+
+def _surviving_bindings(plans, identities, day_plan_id):
+    """Recover a compact projection or an independently verified original plan leaf."""
+    ordered = list(reversed(identities))
+    if day_plan_id in ordered:
+        ordered.remove(day_plan_id)
+        ordered.insert(0, day_plan_id)
+    for plan_id in dict.fromkeys(ordered):
+        if (context := plans.get_context(plan_id)) and "comparison_bindings" in context:
+            return context
+        original = plans.get_plan(plan_id, fields=("comparison_bindings",))
+        if original and "comparison_bindings" in original:
+            return original
+    return None
+
+
+def _unchanged_bindings(contexts, *, meters):
+    """Return one verified binding map and distinguish an observed change from absent evidence."""
+    values = [_battery_bindings(context, meters=meters) for context in contexts]
+    if not values or None in values:
+        return None, False
+    if any(value != values[0] for value in values[1:]):
+        return None, True
+    return values[0], False
+
+
+def historical_batteries(store, plans, start, end, retained):
+    """Read sealed binding evidence or reconstruct it from each historical configuration."""
+    if "battery_sources" in retained:
+        return retained["battery_sources"]
+    activations = store.activations(start, end, planned_only=True)
+    if not activations or datetime.fromisoformat(activations[0]["activated_at"]) > start:
+        return {"batteries": None, "energy_meters": None, "meters_changed": False}
+    contexts = [
+        _surviving_bindings(plans, identities, retained.get("day_plan_id"))
+        for identities in _binding_groups(activations)
+    ]
+    stock, _stock_changed = _unchanged_bindings(contexts, meters=False)
+    energy, meters_changed = _unchanged_bindings(contexts, meters=True)
+    return {"batteries": stock, "energy_meters": energy, "meters_changed": meters_changed}
 
 
 def _calendar_matches(checkpoint, timezone):
@@ -157,7 +184,7 @@ def _inventory_results(pending, body, boundaries):
         raise ValueError("Invalid battery inventory response")
     result = _inventory_result(pending, body["battery_inventory"])
     energy = (
-        energy_result(details["energy_meters"], body["battery_energy"], boundaries)
+        energy_result(details, body["battery_energy"], boundaries)
         if "battery_energy" in body
         else None
     )
@@ -169,7 +196,7 @@ def _retained_day(previous, result, energy, boundaries):
     if energy is None:
         return {**result, **boundaries}
     if (
-        "missing" in result
+        "kwh" not in result
         and isinstance(previous, dict)
         and all(previous.get(key) == value for key, value in boundaries.items())
     ):

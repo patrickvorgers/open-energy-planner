@@ -1841,7 +1841,10 @@ database backends.
 ### `oep_savings_days`
 
 Owned by `savings/daily.py` and `SettlementStore`. One HA local calendar day per
-UTC start key. Publication updates provisional reports only. A non-null
+UTC start key. New sealed reports can include `battery_sources` with compact
+historical SoC and meter bindings. This field is hash-verified with the daily
+report and remains available after full calculation contexts expire.
+Publication updates provisional reports only. A non-null
 `finalized_at` makes the row immutable. Its report/checkpoint and ingestion cursor
 commit together. There is no dependency on a complete original plan or raw frame.
 All monetary columns use `currency`. Energy is kWh and coverage is elapsed seconds.
