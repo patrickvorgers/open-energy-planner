@@ -33,7 +33,12 @@ from open_energy_planner.contracts.wire import (
     parse_counters,
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
-from open_energy_planner.home_assistant.routes import TARIFF_SCRIPTS_PATH, authorized_recorder_peer
+from open_energy_planner.home_assistant.plan_status_watch import PlanStatusWatch
+from open_energy_planner.home_assistant.routes import (
+    TARIFF_SCRIPTS_PATH,
+    TARIFF_TEST_WATCH_PATH,
+    authorized_recorder_peer,
+)
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.prices.adapters.home_assistant_tariffs import catalogue_document
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
@@ -262,6 +267,7 @@ class ContractAPI:
         self.pending_contract_id = pending_contract_id
         self.planning_status = planning_status
         self.tariff_scripts = tariff_scripts
+        self.tariff_test_watch = PlanStatusWatch()
         self.can_manage_tariff_script = can_manage_tariff_script
         self.history_issue = None
         self.history_diagnostic = None
@@ -275,6 +281,8 @@ class ContractAPI:
         app.router.add_post("/v1/contracts/script-test", self.start_script_test)
         app.router.add_get("/v1/contracts/script-test/{request_id}", self.read_script_test)
         app.router.add_post(TARIFF_SCRIPTS_PATH, self.receive_tariff_scripts)
+        app.router.add_get(TARIFF_TEST_WATCH_PATH, self.watch_script_test)
+        app.on_shutdown.append(self.tariff_test_watch.shutdown)
         app.router.add_put("/v1/contracts", self.configure_contract)
         app.router.add_get("/v1/bonus-counters", self.counter_settings)
         app.router.add_put("/v1/bonus-counters", self.configure_counters)
@@ -316,7 +324,22 @@ class ContractAPI:
                     fallback="The Home Assistant script test could not be started.",
                 )
             ) from None
+        self.tariff_test_watch.publish((request_id,))
         return web.json_response({"request_id": request_id})
+
+    async def watch_script_test(self, request):
+        """Offer queued manual script work only to the paired Home Assistant peer."""
+        if self.tariff_scripts is None or not authorized_recorder_peer(request):
+            raise web.HTTPForbidden()
+        response = await self.tariff_test_watch.response(request, fields=self._script_test_work)
+        if not authorized_recorder_peer(request):
+            raise web.HTTPForbidden()
+        return response
+
+    def _script_test_work(self):
+        """Expose only the still-pending explicit test after each wake."""
+        job = self.tariff_scripts.test
+        return {"jobs": [job.document()] if job and job.pending(datetime.now(UTC)) else []}
 
     def _queue_script_test(self, body):
         """Bind the test to the saved revision and current Home Assistant currency."""

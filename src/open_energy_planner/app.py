@@ -640,6 +640,7 @@ def _register_planning_activity(wiring):
 def _create_http_application(token, repository, lock, save_state):
     """Compose request authentication, revocation durability and timing in order."""
     from .home_assistant.plan_status_watch import WATCH_PATH
+    from .home_assistant.routes import TARIFF_TEST_WATCH_PATH
     from .runtime.diagnostics.http import phase, timed_lock
     from .runtime.diagnostics.http import register as register_request_timing
 
@@ -712,6 +713,7 @@ def _create_http_application(token, repository, lock, save_state):
                     "/v1/ha/plan-status",
                     "/v1/ha/measurement-config",
                     WATCH_PATH,
+                    TARIFF_TEST_WATCH_PATH,
                 }
             )
         ):

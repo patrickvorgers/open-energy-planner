@@ -117,3 +117,68 @@ def test_paired_gateway_delivers_home_assistant_tariff_catalogue():
                 assert response.status == 403
 
     asyncio.run(scenario())
+
+
+async def _start_contract_script_test(session, url, entity, currency):
+    """Queue the same manual test used by the contract editor."""
+    async with session.get(url + "/v1/contracts") as response:
+        version = (await response.json())["version"]
+    async with session.post(
+        url + "/v1/contracts/script-test",
+        json={"entity_id": entity, "currency": currency, "expected_version": version},
+    ) as response:
+        assert response.ok, await response.text()
+        return (await response.json())["request_id"]
+
+
+def test_manual_tariff_test_wakes_paired_peer_once_without_service_poll(monkeypatch):
+    """Wake through paired TLS while the service lock is held and deduplicate a competing offer."""
+
+    async def scenario():
+        async with (
+            running_chain(live=True, peer_gateway=True) as (hass, entry, url, _root),
+            ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
+        ):
+            hass.config.currency = "EUR"
+            script = yaml.safe_load(
+                Path("docs/assets/oep-night-and-day-tariffs.yaml").read_text(encoding="utf-8")
+            )
+            assert await async_setup_component(hass, "script", {"script": {"wake_tariff": script}})
+            await hass.async_block_till_done()
+            coordinator = entry.runtime_data
+            bridge = coordinator.tariff_scripts
+            await bridge.transfer(True, (), coordinator.client)
+            async with session.get(url + "/v1/ha/tariff-scripts/test/watch") as response:
+                assert response.status == 403
+
+            entered, release = asyncio.Event(), asyncio.Event()
+            call = AsyncMock(side_effect=bridge.call)
+
+            async def hold_action(job):
+                """Allow the timer's matching offer to arrive while the real action is running."""
+                entered.set()
+                await release.wait()
+                return await call(job)
+
+            monkeypatch.setattr(bridge, "call", hold_action)
+            async with coordinator.services_lock:
+                test_id = await _start_contract_script_test(
+                    session, url, "script.wake_tariff", "EUR"
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), 5)
+                    offered = (await coordinator.client.service_requests())["tariff_script_request"]
+                    running = bridge.task
+                    bridge.start(offered, coordinator.client)
+                    assert bridge.task is running
+                finally:
+                    release.set()
+                await asyncio.wait_for(running, 5)
+                bridge.start({"jobs": []}, coordinator.client)
+                bridge.start(offered, coordinator.client)
+                assert bridge.task is running
+                call.assert_awaited_once()
+                async with session.get(url + "/v1/contracts/script-test/" + test_id) as response:
+                    assert len((await response.json())["prices"]) == 4
+
+    asyncio.run(scenario())

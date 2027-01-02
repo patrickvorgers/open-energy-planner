@@ -22,6 +22,7 @@ RESPONSE_READ_CHUNK_BYTES = 16384
 
 HTTP_TIMEOUT_SECONDS = 5
 HA_REQUESTS_PATH = "/v1/ha/requests"
+TARIFF_TEST_WATCH_PATH = "/v1/ha/tariff-scripts/test/watch"
 FORECAST_HISTORY_PATH = "/v1/forecast-quality/history"
 FAILURE_LOG_INTERVAL_SECONDS = 300
 OPTIONAL_HISTORY_OPERATIONS = {
@@ -283,7 +284,8 @@ class LocalClient:
         """Perform one HTTP exchange and validate the bounded response and release."""
         timeout = (
             WATCH_TIMEOUT_SECONDS
-            if method == "GET" and path.startswith(WATCH_PATH + "?cursor=")
+            if method == "GET"
+            and path.startswith((WATCH_PATH + "?cursor=", TARIFF_TEST_WATCH_PATH + "?cursor="))
             else HTTP_TIMEOUT_SECONDS
         )
         async with self.session.request(
@@ -313,6 +315,14 @@ class LocalClient:
     async def plan_status(self):
         """Read the current app installation and authoritative command identity."""
         return await self.request("GET", "/v1/ha/plan-status")
+
+    async def watch_tariff_test(self, cursor):
+        """Wait for a manual tariff test on the authenticated peer connection."""
+        suffix = "?" + urlencode({"cursor": cursor}) if cursor is not None else ""
+        report = await self.request("GET", TARIFF_TEST_WATCH_PATH + suffix)
+        if set(report) != {"cursor", "jobs"} or not isinstance(report["jobs"], list):
+            raise ValueError("Invalid tariff test watch response")
+        return plan_status_cursor({"cursor": report["cursor"]}), report["jobs"]
 
     async def plan(self, plan_id):
         """Fetch commands only for the still-current plan identity."""

@@ -444,3 +444,32 @@ def test_http_script_source_requires_a_current_paired_preview(
                 assert saved["market_currency"] == "EUR"
 
     asyncio.run(scenario())
+
+
+def test_tariff_watch_rechecks_peer_after_wait(tmp_path, monkeypatch):
+    """A peer that loses authorization while waiting cannot receive script work."""
+    from open_energy_planner import app as app_module
+    from open_energy_planner.home_assistant.plan_status_watch import PlanStatusWatch
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+        authorized = True
+
+        async def hold(_watch, _cursor):
+            entered.set()
+            await release.wait()
+            return "a" * 32
+
+        monkeypatch.setattr(PlanStatusWatch, "wait", hold)
+        monkeypatch.setattr(app_module, "_authorized_recorder_peer", lambda _request: authorized)
+        async with running(tmp_path) as (session, url):
+            pending = asyncio.create_task(session.get(url + "/v1/ha/tariff-scripts/test/watch"))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                authorized = False
+            finally:
+                release.set()
+            async with await pending as response:
+                assert response.status == 403
+
+    asyncio.run(scenario())
