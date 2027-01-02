@@ -213,7 +213,7 @@ def test_inventory_database_failure_keeps_successful_cash_offer(tmp_path, monkey
 
     from open_energy_planner.savings.api import CAPTURE_REQUEST_FAILURE, register
 
-    def unavailable(_arguments):
+    def unavailable():
         """Simulate a SQL read failing before the adapter produces an offer."""
         raise SQLAlchemyError("synthetic archive failure")
 
@@ -224,20 +224,19 @@ def test_inventory_database_failure_keeps_successful_cash_offer(tmp_path, monkey
             repository,
             SimpleNamespace(current=None),
             SimpleNamespace(current=None),
-            SimpleNamespace(current=None),
-            SimpleNamespace(configuration=None),
-            SimpleNamespace(configuration=None),
+            SimpleNamespace(current=SimpleNamespace(batteries=[])),
+            SimpleNamespace(configuration=SimpleNamespace(sources=[])),
+            SimpleNamespace(configuration=SimpleNamespace(terms=[])),
             asyncio.Lock(),
             SimpleNamespace(value=None),
             lambda: SiteLocation(52, 5, "UTC"),
             mutation_lock=asyncio.Lock(),
         )
-        monkeypatch.setattr(runtime, "request", unavailable)
+        monkeypatch.setattr(runtime.store.engine, "connect", unavailable)
         assert await capture() is None
         assert runtime.issue == CAPTURE_REQUEST_FAILURE and runtime.attention
         expected = {"version": "cash-offer"}
         monkeypatch.setattr(runtime, "request", lambda _arguments: expected)
-        monkeypatch.setattr(runtime, "battery_inventory_request", unavailable)
         async with asyncio.timeout(2):
             while (actual := cached())[0] is None:
                 await asyncio.sleep(0.01)
@@ -246,5 +245,5 @@ def test_inventory_database_failure_keeps_successful_cash_offer(tmp_path, monkey
 
     with closing(SqlPlanRepository(tmp_path)) as repository:
         asyncio.run(scenario(repository))
-    assert "SQLAlchemyError" in caplog.text
+    assert "OSError" in caplog.text
     assert "synthetic archive failure" not in caplog.text

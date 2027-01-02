@@ -1,7 +1,7 @@
 """Portable indexed settlement reads and atomic evidence/state commits on the app engine."""
 
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from itertools import batched
 
@@ -173,6 +173,19 @@ class SettlementStore:
         """Keep native connections inside the storage boundary."""
         self.engine = engine
 
+    @contextmanager
+    def _capture_connection(self, connection=None):
+        """Keep failed settlement evidence reads inside the storage error contract."""
+        try:
+            with (
+                nullcontext(connection)
+                if connection is not None
+                else self.engine.connect() as active
+            ):
+                yield active
+        except SQLAlchemyError:
+            raise OSError("Settlement evidence archive unavailable") from None
+
     def day(self, *, after=None, before=None, finalized=None, latest=False):
         """Read one calendar checkpoint, with its independently verified report and continuation."""
         query = select(SAVINGS_DAYS)
@@ -189,7 +202,7 @@ class SettlementStore:
         query = query.order_by(
             SAVINGS_DAYS.c.start.desc() if latest else SAVINGS_DAYS.c.start
         ).limit(1)
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             row = connection.execute(query).mappings().first()
         return self._day_report(row) if row else None
 
@@ -246,7 +259,7 @@ class SettlementStore:
         query = select(
             history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
         )
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             initial = (
                 connection.execute(
                     query.where(history.c.activated_at <= stamp(start))
@@ -403,7 +416,7 @@ class SettlementStore:
             query = query.where(SETTLEMENT_FRAMES.c.start >= stamp(after))
         if end is not None:
             query = query.where(SETTLEMENT_FRAMES.c.start < stamp(end))
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return [
                 json.loads(unpack_binary_payload(row.encoding, row.payload))
                 for row in connection.execute(query)
@@ -412,7 +425,7 @@ class SettlementStore:
     def first_activation(self):
         """Start comparisons only after an actual plan publication, never from a historical forecast."""
         history = activation_history()
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return connection.scalar(
                 select(history.c.activated_at)
                 .where(history.c.plan_id.is_not(None))
@@ -423,11 +436,7 @@ class SettlementStore:
     def context_plan(self, instant, *, _connection=None):
         """Resolve recorded activation chronology independently of solver generation time."""
         history = activation_history()
-        with (
-            nullcontext(_connection)
-            if _connection is not None
-            else self.engine.connect() as connection
-        ):
+        with self._capture_connection(_connection) as connection:
             return connection.scalar(
                 select(history.c.plan_id)
                 .where(history.c.activated_at <= stamp(instant), history.c.plan_id.is_not(None))
@@ -438,7 +447,7 @@ class SettlementStore:
     def next_configuration(self, start, end, bindings):
         """Split only at actual physical/binding changes, using indexed activation chronology."""
         history = activation_history()
-        with self.engine.connect() as connection:
+        with self._capture_connection() as connection:
             return connection.scalar(
                 select(history.c.activated_at)
                 .where(

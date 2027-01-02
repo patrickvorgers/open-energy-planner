@@ -9,7 +9,6 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
-from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.home_assistant.names import display_plan, energy_source_names, source_names
 from open_energy_planner.installation.battery_flows import battery_flow_attribution
@@ -510,7 +509,6 @@ def register(
             LookupError,
             AttributeError,
             RuntimeError,
-            SQLAlchemyError,
         ) as error:
             if inventory:
                 _LOGGER.debug("Battery inventory request unavailable: %s", type(error).__name__)
