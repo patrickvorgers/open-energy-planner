@@ -1045,13 +1045,8 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
             mutation_lock=asyncio.Lock(),
         )
         async with TestClient(TestServer(app)) as client:
-            response = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            params = {"start": report["start"], "end": report["end"]}
+            response = await client.get("/v1/savings", params=params)
             assert response.status == 200
             data = await response.json()
             assert data["daily"] is True
@@ -1071,24 +1066,12 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
                 {"sensor": "sensor.synthetic_soc", "name": "Storage cabinet", "edges": ["end"]},
             ]
             catalogue.value["entities"][0]["energy_name"] = "Renamed battery"
-            renamed = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            renamed = await client.get("/v1/savings", params=params)
             renamed_data = await renamed.json()
             assert renamed_data["days"][0]["device_names"]["battery"] == "Renamed battery"
             assert renamed_data["cash"] == data["cash"]
             catalogue.value["suggestions"]["batteries"] = []
-            removed = await client.get(
-                "/v1/savings",
-                params={
-                    "start": START.replace(hour=0).isoformat(),
-                    "end": (START.replace(hour=0) + timedelta(days=1)).isoformat(),
-                },
-            )
+            removed = await client.get("/v1/savings", params=params)
             assert (await removed.json())["days"][0]["device_names"][
                 "battery"
             ] == "Archived battery"
