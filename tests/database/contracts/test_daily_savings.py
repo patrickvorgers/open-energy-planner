@@ -1008,13 +1008,26 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
     report["device_names"] = {"battery": "Archived battery"}
     report["display_sources"] = {"battery": "sensor.discharge"}
     store.put_day(report, docs, "2026-10-23")
+    docs.write(
+        "battery-inventory-2026-10.json",
+        {
+            "2026-10-22": {
+                "start": report["start"],
+                "end": report["end"],
+                "missing": {"sensor.synthetic_soc": ["end"]},
+            },
+        },
+    )
 
     async def request_report():
         """Keep the actual financial worker and HTTP response projection on the same isolated database."""
         app = web.Application()
         catalogue = SimpleNamespace(
             value={
-                "entities": [{"entity_id": "sensor.discharge", "energy_name": "Current battery"}],
+                "entities": [
+                    {"entity_id": "sensor.discharge", "energy_name": "Current battery"},
+                    {"entity_id": "sensor.synthetic_soc", "device_name": "Storage cabinet"},
+                ],
                 "suggestions": {"batteries": [{"energy_entity": "sensor.discharge"}]},
             }
         )
@@ -1054,6 +1067,9 @@ def test_daily_http_projection_returns_matching_cash_without_internal_checkpoint
             assert "checkpoint" not in data["days"][0]
             assert response.headers["Cache-Control"] == "no-store"
             assert data["days"][0]["device_names"]["battery"] == "Current battery"
+            assert data["cash"]["chart"][0]["battery_inventory"]["missing"] == [
+                {"sensor": "sensor.synthetic_soc", "name": "Storage cabinet", "edges": ["end"]},
+            ]
             catalogue.value["entities"][0]["energy_name"] = "Renamed battery"
             renamed = await client.get(
                 "/v1/savings",

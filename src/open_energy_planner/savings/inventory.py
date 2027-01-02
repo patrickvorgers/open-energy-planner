@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
 
-SAMPLE_MAX_AGE = timedelta(hours=1)
 ONE_DAY = timedelta(days=1)
 PROGRESS = "battery-inventory-progress.json"
 DOCUMENT_BATCH_SIZE = 128
@@ -81,7 +80,7 @@ def _valid_sample(sample, boundary):
         return False
     observed, value = sample
     observed = datetime.fromisoformat(observed)
-    if observed.utcoffset() is None or not boundary - SAMPLE_MAX_AGE <= observed <= boundary:
+    if observed.utcoffset() is None or observed > boundary:
         raise ValueError("Invalid battery inventory response")
     if type(value) not in (int, float) or not 0 <= value <= 100:
         raise ValueError("Invalid battery inventory response")

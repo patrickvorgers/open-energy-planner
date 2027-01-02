@@ -9,8 +9,9 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
+from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.home_assistant.names import display_plan, energy_source_names
+from open_energy_planner.home_assistant.names import display_plan, energy_source_names, source_names
 from open_energy_planner.installation.battery_flows import battery_flow_attribution
 from open_energy_planner.runtime.diagnostics.http import phase
 from open_energy_planner.runtime.diagnostics.logging import (
@@ -502,13 +503,25 @@ def register(
         reader = runtime.battery_inventory_request if inventory else runtime.request
         try:
             result = await _drain_archive_read(reader, arguments)
-        except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError) as error:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            LookupError,
+            AttributeError,
+            RuntimeError,
+            SQLAlchemyError,
+        ) as error:
             if inventory:
                 _LOGGER.debug("Battery inventory request unavailable: %s", type(error).__name__)
             else:
                 runtime.issue = CAPTURE_REQUEST_FAILURE
                 runtime.attention = True
-                _LOGGER.exception("Settlement request failed. Planning remains independent")
+                _LOGGER.error(
+                    "Settlement request failed (%s). Planning remains independent.\n%s",
+                    type(error).__name__,
+                    failure_trace(error),
+                )
             result, confirmed = None, False
         else:
             confirmed = True
@@ -533,9 +546,8 @@ def register(
     async def refresh_capture(arguments, generation):
         """Publish only a bounded read of the current bindings and archive generation."""
         nonlocal cached_request
-        (cash, confirmed), (inventory, _inventory_confirmed) = await asyncio.gather(
-            read_request(arguments), read_request(arguments, inventory=True)
-        )
+        cash, confirmed = await read_request(arguments)
+        inventory, _inventory_confirmed = await read_request(arguments, inventory=True)
         offer = {**(cash or {}), "inventory_offer": inventory} if inventory else cash
         async with lock:
             if (
@@ -619,7 +631,7 @@ def register(
                 "max_day": yesterday.isoformat() if completed else None,
             }
         current_names = energy_source_names(catalogue.value)
-        _inventory_display_names(result["cash"]["chart"], current_names)
+        _inventory_display_names(result["cash"]["chart"], source_names(catalogue.value))
         for day in result["days"]:
             day["device_names"] = {
                 **day.get("device_names", {}),

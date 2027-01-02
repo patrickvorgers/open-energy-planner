@@ -165,6 +165,22 @@ def test_battery_inventory_alignment_and_missing_boundary(app_page):
     )
 
     stock.scroll_into_view_if_needed()
+    cash = page.locator("#savings-chart")
+    cash.evaluate("canvas => canvas.focus({preventScroll: true})")
+    page.keyboard.press("Home")
+    expect(page.get_by_role("tooltip")).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(stock).to_be_focused()
+    expect(page.get_by_role("tooltip")).to_be_hidden()
+    cash.evaluate("canvas => canvas.focus({preventScroll: true})")
+    first = stock.evaluate(
+        "canvas => {const chart = Chart.getChart(canvas); return {x: chart.getDatasetMeta(0).data[0].x, y: chart.chartArea.top + 6}}"
+    )
+    if width < 500:
+        stock.tap(position=first)
+    else:
+        stock.click(position=first)
+    expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")
     stock.focus()
     page.keyboard.press("Home")
     expect(page.get_by_role("tooltip")).to_contain_text("+7.5 kWh")

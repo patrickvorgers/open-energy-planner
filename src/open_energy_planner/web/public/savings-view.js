@@ -370,8 +370,13 @@ export function createSavingsView(host, api) {
                 event.preventDefault();
                 select(nextBin(event.key, selectedIndex, series.length), true);
             };
-            element.onblur = hideTooltip;
-            element.onpointerleave = event => { if (!tooltip.contains(event.relatedTarget) && document.activeElement !== element) hideTooltip(); };
+            element.onblur = () => {
+                if (element.getAttribute("aria-describedby") === tooltip.id) hideTooltip();
+            };
+            element.onpointerleave = event => {
+                if (event.pointerType === "touch" || element.getAttribute("aria-describedby") !== tooltip.id) return;
+                if (!tooltip.contains(event.relatedTarget) && document.activeElement !== element) hideTooltip();
+            };
             if (stock) element.onpointermove = element.onpointerdown = event => {
                 if (series.length && event.offsetX >= instance.chartArea.left && event.offsetX <= instance.chartArea.right) {
                     const timestamp = instance.scales.x.getValueForPixel(event.offsetX);
