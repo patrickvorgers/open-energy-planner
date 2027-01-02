@@ -244,7 +244,8 @@ archived configuration for that day. A configuration change or one missing
 battery boundary suppresses the complete kWh total.
 
 Settlement's existing trusted channel offers the inventory work separately from
-meter capture. After the measured Savings calendar has been established, the
+meter capture. The peer requests response includes the optional inventory field
+only when work is offered. After the measured Savings calendar has been established, the
 app prioritizes the latest completed day, then scans previous and new days. A
 Home Assistant timezone change pauses inventory capture and leaves the original
 daily keys intact. Unavailable inventory documents leave gaps while the cash

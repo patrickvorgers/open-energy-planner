@@ -277,7 +277,7 @@ def create_snapshot_handler(
                 "release": RELEASE,
                 **({"background_paused": True} if background_paused else {}),
                 "settlement_request": settlement_offer,
-                "battery_inventory_request": inventory_offer,
+                **({"battery_inventory_request": inventory_offer} if inventory_offer else {}),
                 **monthly_peak_offer(
                     installation, live, now, ha_requests and authorized_recorder_peer(request)
                 ),
