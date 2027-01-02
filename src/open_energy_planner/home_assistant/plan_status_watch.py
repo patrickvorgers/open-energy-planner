@@ -44,8 +44,8 @@ class PlanStatusWatch:
         self._closing = True
         self._changed.set()
 
-    async def response(self, request: web.Request) -> web.Response:
-        """Return only the advisory cursor through the existing authenticated API."""
+    async def response(self, request: web.Request, *, fields=dict) -> web.Response:
+        """Return the advisory cursor and any route-owned advisory fields after waking."""
         cursor = request.query.get("cursor")
         if cursor is not None and not _CURSOR.fullmatch(cursor):
             raise web.HTTPBadRequest(text="Invalid plan status cursor")
@@ -53,6 +53,6 @@ class PlanStatusWatch:
         if self._closing:
             raise web.HTTPServiceUnavailable(text="Restart in progress")
         return web.json_response(
-            {"cursor": observed},
+            {**fields(), "cursor": observed},
             headers={"Cache-Control": "no-store"},
         )

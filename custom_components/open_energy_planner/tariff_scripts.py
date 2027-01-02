@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import datetime
 from re import fullmatch
+from time import monotonic
 
 from aiohttp import ClientError
 from homeassistant.exceptions import HomeAssistantError
@@ -15,6 +16,9 @@ MAX_REQUEST_QUARTERS = 200
 MAX_DISCOVERED_SCRIPTS = 1024
 MAX_JOBS_PER_POLL = 2
 SCRIPT_ACTION_TIMEOUT_SECONDS = 15
+WATCH_RETRY_SECONDS = 15
+# Retain acknowledgements longer than the app can offer a request.
+ACKNOWLEDGEMENT_SECONDS = 120
 
 
 def _script_period(job):
@@ -46,7 +50,32 @@ class TariffScriptBridge:
         """Keep process-local peer work and deduplicate acknowledged action requests."""
         self.hass = hass
         self.task = None
-        self.completed = set()
+        self.watch_task = None
+        self.completed = {}
+
+    def start_watch(self, work, client):
+        """Listen for explicit tests independently of the general service exchange."""
+        if self.watch_task is not None or not isinstance(work, dict):
+            return
+        self.watch_task = self.hass.async_create_background_task(
+            self.watch(client), "OEP tariff test watch"
+        )
+
+    async def watch(self, client):
+        """Read fresh test work after any existing script transfer has settled."""
+        cursor = None
+        while True:
+            try:
+                cursor, jobs = await client.watch_tariff_test(cursor)
+            except (ClientError, TimeoutError, ValueError, TypeError):
+                cursor = None
+                await asyncio.sleep(WATCH_RETRY_SECONDS)
+                continue
+            if jobs and self.task is not None and not self.task.done():
+                await asyncio.shield(self.task)
+                cursor = None
+                continue
+            self.start({"jobs": jobs}, client)
 
     def start(self, work, client):
         """Start one task without occupying the observation coordinator."""
@@ -60,18 +89,22 @@ class TariffScriptBridge:
             )
 
     def _pending_jobs(self, jobs):
-        """Keep only acknowledged request IDs still offered by the paired app."""
+        """Deduplicate overlapping watch and service responses for the request lifetime."""
         if not isinstance(jobs, list) or len(jobs) > MAX_JOBS_PER_POLL:
             return ()
         offers = {job["request_id"]: job for job in jobs if _valid_job(job)}
-        self.completed.intersection_update(offers)
+        now = monotonic()
+        self.completed = {
+            request_id: expires for request_id, expires in self.completed.items() if expires > now
+        }
         return tuple(offers[key] for key in offers if key not in self.completed)
 
     async def close(self):
         """Cancel and drain the tariff work on integration unload."""
-        if self.task is not None:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        tasks = [task for task in (self.watch_task, self.task) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def transfer(self, discover, jobs, client):
         """Report script names and return each response to the matching peer request."""
@@ -93,7 +126,7 @@ class TariffScriptBridge:
                 await client.request(
                     "POST", "/v1/ha/tariff-scripts", {"request_id": request_id, "response": reply}
                 )
-                self.completed.add(request_id)
+                self.completed[request_id] = monotonic() + ACKNOWLEDGEMENT_SECONDS
         except (ClientError, TimeoutError, ValueError, TypeError):
             # The shared app client owns request failure, retry and recovery logging.
             _LOGGER.debug("Tariff script transfer will retry on a subsequent request.")

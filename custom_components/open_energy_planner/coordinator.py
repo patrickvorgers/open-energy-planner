@@ -1350,7 +1350,9 @@ class PlanCoordinator:
             return
         self.measurement_health_sources = tuple(data.get("measurement_health_sources") or ())
         self.market_prices.start(data.get("market_price_request"), self.client)
-        self.tariff_scripts.start(data.get("tariff_script_request"), self.client)
+        tariff_work = data.get("tariff_script_request")
+        self.tariff_scripts.start_watch(tariff_work, self.client)
+        self.tariff_scripts.start(tariff_work, self.client)
         if not await self._sync_service_projections(data, intent_at_request, ev_intent_at_request):
             return
         self._publish_service_diagnostics(data)

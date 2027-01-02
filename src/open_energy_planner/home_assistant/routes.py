@@ -10,6 +10,7 @@ from .plan_status_watch import WATCH_PATH
 HA_REQUESTS_PATH = "/v1/ha/requests"
 MONTHLY_PEAK_PATH = "/v1/ha/monthly-peak"
 TARIFF_SCRIPTS_PATH = "/v1/ha/tariff-scripts"
+TARIFF_TEST_WATCH_PATH = TARIFF_SCRIPTS_PATH + "/test/watch"
 PEER_AUTHORIZATION = "X-OEP-Peer-Authorization"
 RECORDER_PEER_AUTH = web.AppKey("recorder_peer_authorization", Callable)
 
@@ -34,6 +35,7 @@ PEER_ROUTES = {
     ("POST", "/v1/ha/source-choices"),
     ("POST", "/v1/ha/market-prices"),
     ("POST", TARIFF_SCRIPTS_PATH),
+    ("GET", TARIFF_TEST_WATCH_PATH),
     ("PUT", "/v1/enabled"),
     ("POST", "/v1/ack"),
     ("POST", "/v1/appliances/tasks"),
