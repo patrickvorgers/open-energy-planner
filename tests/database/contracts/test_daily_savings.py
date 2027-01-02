@@ -1254,7 +1254,7 @@ def test_inventory_offer_keeps_dst_bounds_and_uses_archived_batteries(settlement
 
 def test_monthly_inventory_requires_all_selected_days(settlement):
     """A missing middle date leaves a monthly gap instead of displaying a partial signed total."""
-    from open_energy_planner.savings.inventory import attach_inventory
+    from open_energy_planner.savings.inventory import chart_inventory
 
     _runtime, _store, documents, _engine, _plans = settlement
     start, end = day_window("2026-10-25", "Europe/Amsterdam")
@@ -1266,12 +1266,10 @@ def test_monthly_inventory_requires_all_selected_days(settlement):
     month = {"2026-10-25": first, "2026-10-27": last}
     bin_row = {"period": "2026-10", "start": start.isoformat(), "end": final.isoformat()}
     documents.write("battery-inventory-2026-10.json", month)
-    missing = dict(bin_row)
-    attach_inventory(documents, [missing])
-    assert missing["battery_inventory"] == {
+    missing = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
+    assert missing == {
         "issue": "Battery inventory history is unavailable for this period.",
     }
     documents.write("battery-inventory-2026-10.json", {**month, "2026-10-26": middle})
-    complete = dict(bin_row)
-    attach_inventory(documents, [complete])
-    assert complete["battery_inventory"] == {"kwh": -1}
+    complete = chart_inventory(bin_row, documents.read("battery-inventory-2026-10.json"))
+    assert complete == {"kwh": -1}

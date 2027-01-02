@@ -1,7 +1,7 @@
 """Archive Home Assistant boundary observations for the explanatory Savings chart."""
 
 from datetime import date, datetime, timedelta
-from itertools import batched, pairwise
+from itertools import pairwise
 from math import fsum
 from zoneinfo import ZoneInfo
 
@@ -11,7 +11,7 @@ from .model import DAILY_PROGRESS_DOCUMENT
 
 ONE_DAY = timedelta(days=1)
 PROGRESS = "battery-inventory-progress.json"
-DOCUMENT_BATCH_SIZE = 128
+INVENTORY_DOCUMENT_PREFIX = "battery-inventory-"
 MISSING_HISTORY = "Battery inventory history is unavailable for this period."
 CHANGED_BATTERIES = "Historical battery configuration is unavailable or changed in this period."
 NO_BATTERIES = "No home batteries were configured for this period."
@@ -19,7 +19,7 @@ NO_BATTERIES = "No home batteries were configured for this period."
 
 def _month_document(day):
     """Keep archived observations in directly addressed calendar month documents."""
-    return f"battery-inventory-{day[:7]}.json"
+    return f"{INVENTORY_DOCUMENT_PREFIX}{day[:7]}.json"
 
 
 def _battery_bindings(plan):
@@ -190,27 +190,11 @@ def _covers_bin(days, start, end):
     )
 
 
-def attach_inventory(documents, rows):
-    """Expose gaps when optional inventory storage cannot explain available cash."""
+def chart_inventory(row, days):
+    """Explain one cash bin from its optional month without exposing a partial total."""
+    period = row["period"]
     try:
-        _attach_saved_inventory(documents, rows)
-    except (OSError, ValueError, TypeError, LookupError, AttributeError):
-        for row in rows:
-            row.pop("period", None)
-            row["battery_inventory"] = {"issue": MISSING_HISTORY}
-
-
-def _attach_saved_inventory(documents, rows):
-    """Read only the addressed inventory months for the returned chart bins."""
-    months = {}
-    names = dict.fromkeys(_month_document(row["period"]) for row in rows)
-    for batch in batched(names, DOCUMENT_BATCH_SIZE):
-        months.update(documents.read_many(batch))
-    for row in rows:
-        period = row["period"]
-        days = months.get(_month_document(period), {})
-        candidates = [days[period]] if period in days else ()
-        if len(period) == 7:
-            candidates = days.values()
-        row["battery_inventory"] = _bin_inventory(row, candidates)
-        row.pop("period")
+        candidates = days.values() if len(period) == 7 else (days[period],)
+        return _bin_inventory(row, candidates)
+    except (ValueError, TypeError, LookupError, AttributeError):
+        return {"issue": MISSING_HISTORY}

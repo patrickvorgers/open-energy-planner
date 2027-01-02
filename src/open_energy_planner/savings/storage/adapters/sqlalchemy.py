@@ -5,9 +5,10 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from itertools import batched
 
-from sqlalchemy import func, null, select
+from sqlalchemy import String, func, literal, null, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.savings.inventory import INVENTORY_DOCUMENT_PREFIX, chart_inventory
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
@@ -21,6 +22,7 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
 from open_energy_planner.storage.adapters.lifecycle.compact_types import UtcCalendarDay
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENTS,
     PRICE_VERSIONS,
     PUBLISHED_PRICES,
     SAVINGS_DAYS,
@@ -145,6 +147,47 @@ def _add_cash_breakdown(totals):
         }
         breakdown[scenario] = components if totals["coverage_seconds"] else None
     totals["breakdown"] = breakdown
+
+
+def _optional_inventory_month(encoding, payload):
+    """Decode a standalone inventory document without making cash depend on its health."""
+    if payload is None:
+        return {}
+    try:
+        return json.loads(unpack_binary_payload(encoding, payload))
+    except (ValueError, TypeError):
+        return {}
+
+
+def _cash_chart(connection, bins):
+    """Read each calendar bin and its optional inventory with the existing chart SELECT."""
+    month = func.substr(bins.c.period, 1, 7).cast(String)
+    name = literal(INVENTORY_DOCUMENT_PREFIX) + month + literal(".json")
+    inventory = DOCUMENTS.alias("inventory_month")
+    joined = bins.outerjoin(
+        inventory, (inventory.c.namespace == "savings") & (inventory.c.name == name)
+    )
+    query = (
+        select(
+            bins,
+            inventory.c.encoding.label("inventory_encoding"),
+            inventory.c.payload.label("inventory_payload"),
+        )
+        .select_from(joined)
+        .order_by(bins.c.period)
+    )
+    chart = []
+    months = {}
+    for result in connection.execute(query).mappings():
+        row = dict(result)
+        month_key = row["period"][:7]
+        encoding, payload = row.pop("inventory_encoding"), row.pop("inventory_payload")
+        if month_key not in months:
+            months[month_key] = _optional_inventory_month(encoding, payload)
+        row["battery_inventory"] = chart_inventory(row, months[month_key])
+        row.pop("period")
+        chart.append(row)
+    return chart
 
 
 def _prepare_frame_batch(stamped, retained, context):
@@ -324,21 +367,19 @@ class SettlementStore:
         month = end - start > timedelta(days=DAILY_CHART_WINDOW_DAYS)
         summary["aggregation"] = "month" if month else "day"
         calendar_bin = func.substr(table.c.day, 1, 7 if month else 10)
-        summary["chart"] = [
-            dict(row)
-            for row in connection.execute(
-                select(
-                    calendar_bin.label("period"),
-                    func.min(SAVINGS_DAYS.c.start).label("start"),
-                    func.max(table.c.end).label("end"),
-                    *amounts,
-                )
-                .select_from(joined)
-                .where(*bounds)
-                .group_by(calendar_bin)
-                .order_by(calendar_bin)
-            ).mappings()
-        ]
+        bins = (
+            select(
+                calendar_bin.label("period"),
+                func.min(SAVINGS_DAYS.c.start).label("start"),
+                func.max(table.c.end).label("end"),
+                *amounts,
+            )
+            .select_from(joined)
+            .where(*bounds)
+            .group_by(calendar_bin)
+            .subquery()
+        )
+        summary["chart"] = _cash_chart(connection, bins)
         summary["expected_seconds"] = (end - start).total_seconds()
         summary["coverage_seconds"] = summary["coverage_seconds"] or 0.0
         summary["estimated_seconds"] = summary["estimated_seconds"] or 0.0

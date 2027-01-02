@@ -248,5 +248,7 @@ app prioritizes the latest completed day, then scans previous and new days. A
 Home Assistant timezone change pauses inventory capture and leaves the original
 daily keys intact. Unavailable inventory documents leave gaps while the cash
 results remain readable. The daily and monthly chart bins use the same
-timeline. A monthly inventory bar requires all daily inventory results within
+timeline. The chart SELECT joins each returned bin to its optional month without
+adding a query to the three-query overview. A monthly inventory bar requires all
+daily inventory results within
 its bin.

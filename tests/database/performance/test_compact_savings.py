@@ -162,9 +162,19 @@ def _assert_full_reports(full):
 
 def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlement):
     """A year costs 219 with storage and 292 without, saving 73. Eight years retain 366 details and 96 monthly bins."""
-    runtime, _store, _docs, engine, _plans = settlement
+    runtime, _store, documents, engine, _plans = settlement
     first, end = datetime(2018, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
     _seed_daily_reports(engine, first, end)
+    january = datetime(2023, 1, 1, tzinfo=UTC)
+    stock = {}
+    for offset in range(31):
+        day = january + timedelta(days=offset)
+        stock[day.date().isoformat()] = {
+            "start": day.isoformat(),
+            "end": (day + timedelta(days=1)).isoformat(),
+            "kwh": 2,
+        }
+    documents.write("battery-inventory-2023-01.json", stock)
 
     began = perf_counter()
     daily = DailySavings(runtime)
@@ -176,6 +186,9 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
 
     _assert_year_reports(year)
     _assert_full_reports(full)
+    assert year["cash"]["chart"][0]["battery_inventory"] == {"kwh": 2}
+    assert full["cash"]["chart"][60]["battery_inventory"] == {"kwh": 62}
+    assert "issue" in full["cash"]["chart"][61]["battery_inventory"]
     # Totals, calendar bins and bounded daily details each need one SELECT.
     assert query_count(annual_sql) == query_count(full_sql) == 3
     assert elapsed < 30  # Detect an unbounded read regression, not a hardware benchmark.
