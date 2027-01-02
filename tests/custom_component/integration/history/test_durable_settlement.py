@@ -375,3 +375,38 @@ def test_inventory_recorder_preserves_the_last_boundary_state():
             assert after_gap["battery_inventory"] == {first: [None, None], second: [None, None]}
 
     asyncio.run(scenario())
+
+
+def test_inventory_recorder_error_stays_an_optional_capture_failure(monkeypatch):
+    """Translate a native Recorder database failure before it reaches the peer sync."""
+    from sqlalchemy.exc import OperationalError
+
+    from custom_components.open_energy_planner import recorder_evidence
+    from custom_components.open_energy_planner.settlement import SettlementCaptureError
+
+    failure = OperationalError("read Recorder runs", {}, RuntimeError("fixture connection lost"))
+
+    def unavailable(**_options):
+        """Fail inside Recorder's executor without changing its test database."""
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        raise failure
+
+    async def scenario():
+        """Preserve the read failure as the cause and respect the normal retry reservation."""
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
+            monkeypatch.setattr(recorder_evidence, "session_scope", unavailable)
+            bridge = SettlementBridge(hass)
+            now = dt_util.utcnow()
+            request = {
+                "version": "fixture",
+                "start": (now - timedelta(days=2)).isoformat(),
+                "end": (now - timedelta(days=1)).isoformat(),
+                "battery_inventory": {"batteries": {"one": ["sensor.fixture_soc", 10]}},
+            }
+            with pytest.raises(SettlementCaptureError, match="Battery inventory history") as caught:
+                await bridge.capture(request)
+            assert caught.value.__cause__ is failure
+            assert await bridge.capture(request) is None
+
+    asyncio.run(scenario())

@@ -332,5 +332,5 @@ class SettlementBridge:
                 ),
                 CAPTURE_TIMEOUT_SECONDS,
             )
-        except (OSError, ValueError, TypeError, LookupError, RuntimeError) as error:
+        except Exception as error:
             raise SettlementCaptureError("Battery inventory history could not be read") from error
